@@ -3,7 +3,9 @@ from __future__ import annotations
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
+import os
 import re
+import socket
 import threading
 import time
 from pathlib import Path
@@ -11,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args
+from hub import cli_args, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -52,6 +54,23 @@ _services_refresh_serial = 0
 #: already allows.
 _INTERFACE_CACHE_TTL = 6.0
 _ORDER_CACHE_TTL = 6.0
+
+#: How long the alias/failover loop may keep answering from one static
+#: listing while its fingerprint holds (see :func:`_static_listing`).
+#: A backstop for a change the fingerprint cannot see, not the expected
+#: path: the listing is re-read as soon as the fingerprint moves.
+_STATIC_REUSE_MAX = 600.0
+#: Where SystemConfiguration keeps every network service: its name, order,
+#: enabled flag and the device it is bound to.  ``-listnetworkserviceorder``
+#: prints that file's content, and every change to it, from System Settings
+#: or from ``networksetup -set*``, rewrites the file.
+_SC_PREFERENCES = "/Library/Preferences/SystemConfiguration/preferences.plist"
+
+_static_lock = threading.Lock()
+#: kind -> (fingerprint, listing, monotonic time it was read)
+_static_store: dict[str, tuple] = {}
+#: ``reuse`` is set only on the alias/failover loop's own thread.
+_loop_local = threading.local()
 
 NS = "/usr/sbin/networksetup"
 #: Module-level so the vanished-CLI probe re-checks the exact path the
@@ -449,15 +468,87 @@ def _hardware_ports_uncached() -> list:
     return items
 
 
+def _interface_names() -> tuple | None:
+    """Every interface name the kernel has, sorted; None when unreadable."""
+    try:
+        return tuple(sorted(name for _index, name in socket.if_nameindex()))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+
+
+def _static_fingerprint(kind: str) -> tuple | None:
+    """What has to change before *kind*'s listing can print something new.
+
+    The hardware ports are a description of the hardware, so the set of
+    interfaces is enough: an adapter that comes or goes adds or drops one.
+    The service order is a dump of :data:`_SC_PREFERENCES`, and its device
+    column depends on the interfaces too.  None when either cannot be read,
+    which turns reuse off.
+    """
+    names = _interface_names()
+    if names is None:
+        return None
+    if kind == "hardware_ports":
+        return names
+    try:
+        st = os.stat(_SC_PREFERENCES)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    return (names, st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _static_listing(kind: str, read):
+    """``read()``, or on the alias/failover loop its last answer.
+
+    The loop wakes every minute or so for the failover tick and every
+    ``ip_aliases.interval`` for the alias pass.  Each wake found the 6 s
+    memos long expired, so each one ran ``-listallhardwareports`` and
+    ``-listnetworkserviceorder`` again: about 3.3 networksetup spawns a
+    minute (14 ms of child CPU and 40 ms of wall time each), all for output
+    that only changes when the user edits the network settings or plugs in
+    an adapter.  The loop now keeps the listing
+    while :func:`_static_fingerprint` holds, for at most
+    :data:`_STATIC_REUSE_MAX`.  Requests are unchanged: they neither reuse
+    nor store, so the Network page still reads the host.  :func:`_bust`
+    drops what is stored, so the loop re-reads after every network change
+    the panel makes itself.  Empty listings are not kept: one may be a
+    failed or vanished networksetup, which the next wake must see.
+    """
+    if not getattr(_loop_local, "reuse", False):
+        return read()
+    # Taken before the read: a change between the two then leaves a stored
+    # fingerprint that no longer matches, so the next wake reads again.
+    fingerprint = _static_fingerprint(kind)
+    if fingerprint is not None:
+        with _static_lock:
+            hit = _static_store.get(kind)
+        if (
+            hit is not None
+            and hit[0] == fingerprint
+            and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+        ):
+            return hit[1]
+    value = read()
+    if fingerprint is not None and type(value) is list and value:
+        with _static_lock:
+            _static_store[kind] = (fingerprint, value, time.monotonic())
+    return value
+
+
 @ttl_memo(_INTERFACE_CACHE_TTL)
 def hardware_ports() -> list:
     """Physical ports and their device names, from one ``networksetup`` call.
 
     Three call sites, two of them inside loops, so this had the same duplication
     as :func:`interfaces`.  The output is a static description of the hardware, not
-    live state, which is why a short TTL is enough.
+    live state, which is why a short TTL is enough, and why the alias/failover
+    loop keeps it across wakes (:func:`_static_listing`).
     """
-    return _hardware_ports_uncached()
+    return _static_listing("hardware_ports", _hardware_ports_uncached)
 
 
 @ttl_memo(_ORDER_CACHE_TTL)
@@ -473,8 +564,11 @@ def _network_service_order_entries() -> list[dict]:
     ``networksetup -listnetworkserviceorder`` three times with the old memo in
     place -- better than the six it was written to fix, but the remaining three were
     pure duplication.
+
+    The alias/failover loop also keeps it across wakes while the preferences
+    file and the interface set are unchanged (:func:`_static_listing`).
     """
-    return _network_service_order_uncached()
+    return _static_listing("service_order", _network_service_order_uncached)
 
 
 def _network_service_order_uncached() -> list[dict]:
@@ -712,6 +806,17 @@ def wifi_power_status() -> dict:
     if not devices:
         return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found"}
     device = devices[0]
+    # configd's dynamic store holds the field networksetup prints; reading it
+    # in-process saves a spawn on every failover tick.  None means "could not
+    # tell", and networksetup answers as before.
+    native = wifi_native.airport_power(device)
+    if native is not None:
+        return {
+            "ok": True,
+            "on": native,
+            "device": device,
+            "message": f"Wi-Fi Power ({device}): {'On' if native else 'Off'}",
+        }
     rc, out, err = _sh([NS, "-getairportpower", device], timeout=8)
     if rc != 0:
         rc, out, err = _sh(["/usr/bin/sudo", "-n", NS, "-getairportpower", device], timeout=8)
@@ -1447,6 +1552,17 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
         "errors": [],
         "skipped": False,
     }
+    # Devices an add or remove ran on during this pass (see the end).
+    changed: list[str] = []
+
+    def add(device, ip, netmask):
+        changed.append(device)
+        return add_ip_alias(device, ip, netmask)
+
+    def remove(device, ip):
+        changed.append(device)
+        return remove_ip_alias(device, ip)
+
     if not conf["auto_bind"] and not force:
         result["skipped"] = True
         result["message"] = "Auto-bind is disabled"
@@ -1481,7 +1597,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
             # A /32 may remain visible in ifconfig while macOS has lost its
             # LOCAL/lo0 route.  Recreate it so local sockets stop hitting a
             # rejected ARP route on the physical interface.
-            removed = remove_ip_alias(target, ip)
+            removed = remove(target, ip)
             if not removed.get("ok"):
                 result["ok"] = False
                 result["errors"].append(removed.get("message") or f"failed to remove {ip} before recreating it")
@@ -1490,7 +1606,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
                     "message": removed.get("message") or "failed to remove the broken alias",
                 })
                 continue
-            added = add_ip_alias(target, ip, netmask)
+            added = add(target, ip, netmask)
             repaired_route = _alias_local_route(ip) if added.get("ok") else {"ok": False}
             repaired = bool(added.get("ok") and repaired_route.get("ok"))
             result["actions"].append({
@@ -1514,7 +1630,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
             continue
         # add on target if missing
         if not on_target:
-            r = add_ip_alias(target, ip, netmask)
+            r = add(target, ip, netmask)
             added_route = _alias_local_route(ip) if r.get("ok") else {"ok": False}
             result["actions"].append({
                 "ip": ip, "status": "added" if r.get("ok") and added_route.get("ok") else "error",
@@ -1537,7 +1653,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
                     "message": f"primary address on {L['device']}; not removed",
                 })
                 continue
-            r = remove_ip_alias(L["device"], ip)
+            r = remove(L["device"], ip)
             result["actions"].append({
                 "ip": ip,
                 "status": "moved" if r.get("ok") else "error",
@@ -1553,8 +1669,8 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
         if on_others:
             final_route = _alias_local_route(ip)
             if not final_route.get("ok"):
-                removed = remove_ip_alias(target, ip)
-                added = add_ip_alias(target, ip, netmask) if removed.get("ok") else {"ok": False}
+                removed = remove(target, ip)
+                added = add(target, ip, netmask) if removed.get("ok") else {"ok": False}
                 final_route = _alias_local_route(ip) if added.get("ok") else {"ok": False}
                 repaired = bool(added.get("ok") and final_route.get("ok"))
                 result["actions"].append({
@@ -1572,7 +1688,13 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
         f"Preferred interface {target} ({preferred.get('service')}) · "
         + ("done" if result["ok"] else "partially failed")
     )
-    _bust()
+    # Only after a pass that changed something (add/remove already bust on
+    # their own; this keeps the sweep after the last one).  The loop runs a
+    # pass every ``ip_aliases.interval``, and almost every pass finds the
+    # alias where it belongs: busting after those threw away the Network
+    # page's caches and the loop's own static listings for nothing.
+    if changed:
+        _bust()
     return result
 
 
@@ -1904,6 +2026,16 @@ def start_alias_autobind(interval: int | None = None) -> None:
         # initial settle after boot
         if _alias_stop.wait(8):
             return
+        # Only this thread reuses the static listings across wakes
+        # (``_static_listing``).  Reset on the way out: a test runs this body
+        # on its own thread, which must not keep the flag afterwards.
+        _loop_local.reuse = True
+        try:
+            _loop_body()
+        finally:
+            _loop_local.reuse = False
+
+    def _loop_body():
         next_alias = 0.0
         next_failover = 0.0
         while not _alias_stop.is_set():
@@ -2452,6 +2584,11 @@ def _bust():
     _network_service_order_entries.invalidate()
     interfaces.invalidate()
     hardware_ports.invalidate()
+    # And the alias/failover loop's copies of the two static listings, so a
+    # change made through the panel is read back on the loop's next wake
+    # rather than waiting for the fingerprint to notice it.
+    with _static_lock:
+        _static_store.clear()
     # The routing table and the per-interface addresses belong in the same sweep:
     # switching to DHCP, setting a manual address or reordering services changes
     # which interface holds the default route and what address it carries, and every
