@@ -79,3 +79,7 @@ if "SERVERHUB_TESTS_KEEP_HOME" not in os.environ:
     _home = Path(_root) / "home"
     _home.mkdir(parents=True, exist_ok=True)
     os.environ["HOME"] = str(_home)
+# The Wi-Fi power check reads configd's dynamic store instead of running
+# `networksetup -getairportpower`; tests stub networksetup's answer.
+# tests/test_wifi_power_native.py turns the native read back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_WIFI", "1")

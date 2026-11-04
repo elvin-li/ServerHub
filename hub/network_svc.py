@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args
+from hub import cli_args, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -806,6 +806,17 @@ def wifi_power_status() -> dict:
     if not devices:
         return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found"}
     device = devices[0]
+    # configd's dynamic store holds the field networksetup prints; reading it
+    # in-process saves a spawn on every failover tick.  None means "could not
+    # tell", and networksetup answers as before.
+    native = wifi_native.airport_power(device)
+    if native is not None:
+        return {
+            "ok": True,
+            "on": native,
+            "device": device,
+            "message": f"Wi-Fi Power ({device}): {'On' if native else 'Off'}",
+        }
     rc, out, err = _sh([NS, "-getairportpower", device], timeout=8)
     if rc != 0:
         rc, out, err = _sh(["/usr/bin/sudo", "-n", NS, "-getairportpower", device], timeout=8)
