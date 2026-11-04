@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from hub import cli_args
+from hub import cli_args, docker_api
 from hub.config import cfg, maintenance_env, override
 from hub.errors import api_error, soft_fail
 from hub.docker_cli import (
@@ -794,6 +794,27 @@ def _friendly_container(name: str, ov: dict) -> dict:
     }
 
 
+def _inspect(names: list[str]) -> tuple[int, str, str]:
+    """``(rc, text, err)`` of ``docker inspect <names>``, from the socket if it can.
+
+    ``docker inspect`` prints exactly the documents the engine API hands over,
+    so hub/docker_api.py reads them directly: no spawn, where the CLI costs
+    about 33 ms of child CPU and 35 ms of wall time for four containers.  The
+    answer is handed back as the CLI's own JSON text so the guarded decode
+    below -- the digit cap, the shape checks -- stays the only one.  Anything
+    the socket cannot answer falls through to the spawn.
+    """
+    try:
+        docs = docker_api.inspect_containers(names, timeout=15)
+        if docs is not None:
+            return 0, json.dumps(docs, allow_nan=False), ""
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    return docker("inspect", *names, timeout=15)
+
+
 def _build_container_list() -> tuple[bool, list]:
     """ps + inspect (no stats). ~50–100ms typical."""
     if not engine_up():
@@ -895,7 +916,7 @@ def _build_container_list() -> tuple[bool, list]:
     upd = _load_update_status()
     names = [i["id"] for i in items]
     if names:
-        rc2, jout, _ = docker("inspect", *names, timeout=15)
+        rc2, jout, _ = _inspect(names)
         if rc2 == 0:
             try:
                 # parse_int_capped: one leftover >4300-digit number anywhere

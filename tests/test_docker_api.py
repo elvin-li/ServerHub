@@ -354,3 +354,89 @@ class DiscoveryUsesTheSocketTests(_ApiOn):
                 mock.patch.object(self.containers, "sh", return_value=(0, line, "")):
             from_cli, _ = self.containers.discover_containers(force=True)
         self.assertEqual(from_socket, from_cli)
+
+
+class InspectTests(_ApiOn):
+    def test_one_document_per_name_in_order(self):
+        docs = {"a": {"Name": "/a"}, "b": {"Name": "/b"}}
+        with mock.patch.object(docker_api, "get_json",
+                               side_effect=lambda path, _t=None: docs[path.split("/")[2]]) as get:
+            self.assertEqual(docker_api.inspect_containers(["a", "b"]),
+                             [{"Name": "/a"}, {"Name": "/b"}])
+        self.assertEqual([call.args[0] for call in get.call_args_list],
+                         ["/containers/a/json", "/containers/b/json"])
+
+    def test_a_name_that_is_not_a_container_name_is_never_requested(self):
+        for name in ("../images/json", "a/b", "a b", "-leading", "", "a" * 200,
+                     "a?b", "a%2fb", None, 7):
+            with self.subTest(name=repr(name)):
+                with mock.patch.object(docker_api, "get_json") as get:
+                    self.assertIsNone(docker_api.inspect_containers([name]))
+                get.assert_not_called()
+
+    def test_an_unreadable_name_drops_the_whole_batch(self):
+        for answer in (None, [], "x", 7):
+            with self.subTest(answer=repr(answer)):
+                with mock.patch.object(docker_api, "get_json",
+                                       side_effect=[{"Name": "/a"}, answer]):
+                    self.assertIsNone(docker_api.inspect_containers(["a", "b"]))
+
+    def test_odd_name_lists_answer_none(self):
+        for names in (None, "abc", (), [], {}):
+            with self.subTest(names=repr(names)):
+                self.assertIsNone(docker_api.inspect_containers(names))
+
+    def test_it_matches_the_cli_on_this_host(self):
+        if docker_api.endpoint() is None:
+            self.skipTest("no local docker socket")
+        rows = docker_api.container_rows()
+        if not rows:
+            self.skipTest("no containers to inspect")
+        names = [row[0] for row in rows if "," not in row[0]]
+        from hub.paths import DOCKER
+
+        try:
+            done = subprocess.run([DOCKER, "inspect", *names], capture_output=True,
+                                  text=True, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            self.skipTest("docker CLI cannot inspect here")
+        if done.returncode != 0:
+            self.skipTest("docker CLI cannot inspect here")
+        self.assertEqual(docker_api.inspect_containers(names), json.loads(done.stdout))
+
+
+class ContainersSvcInspectTests(_ApiOn):
+    """hub/containers_svc.py hands the socket's documents to its own decoder."""
+
+    DOCS = [{"Name": "/immich_redis", "HostConfig": {"NetworkMode": "bridge"}}]
+
+    def setUp(self):
+        super().setUp()
+        from hub import containers_svc
+
+        self.svc = containers_svc
+
+    def test_a_socket_answer_costs_no_spawn(self):
+        with mock.patch.object(docker_api, "inspect_containers", return_value=self.DOCS), \
+                mock.patch.object(self.svc, "docker", side_effect=AssertionError("spawned")):
+            rc, text, err = self.svc._inspect(["immich_redis"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(json.loads(text), self.DOCS)
+
+    def test_without_the_socket_the_cli_answers(self):
+        for answer in (None, AssertionError("no socket")):
+            with self.subTest(answer=repr(answer)):
+                patch = (mock.patch.object(docker_api, "inspect_containers", side_effect=answer)
+                         if isinstance(answer, BaseException)
+                         else mock.patch.object(docker_api, "inspect_containers", return_value=answer))
+                with patch, mock.patch.object(self.svc, "docker",
+                                              return_value=(0, "[]", "")) as cli:
+                    self.assertEqual(self.svc._inspect(["a"]), (0, "[]", ""))
+                cli.assert_called_once_with("inspect", "a", timeout=15)
+
+    def test_documents_json_cannot_render_fall_back_to_the_cli(self):
+        with mock.patch.object(docker_api, "inspect_containers",
+                               return_value=[{"n": float("inf")}]), \
+                mock.patch.object(self.svc, "docker", return_value=(0, "[]", "")) as cli:
+            self.assertEqual(self.svc._inspect(["a"]), (0, "[]", ""))
+        cli.assert_called_once()
