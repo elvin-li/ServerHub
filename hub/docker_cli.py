@@ -608,6 +608,18 @@ def _timeouts_int(value) -> int:
     return _TIMEOUT_TOLERANCE
 
 
+def _api_engine_up() -> bool | None:
+    """What the engine socket says about the daemon, or None when it cannot say."""
+    try:
+        from hub import docker_api
+
+        return docker_api.ping()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+
+
 def engine_up(force: bool = False) -> bool:
     if not force:
         cached, fresh = _cache_view()
@@ -621,6 +633,14 @@ def engine_up(force: bool = False) -> bool:
         cached, fresh = _cache_view()
         if not force and cached is not None and fresh:
             return cached
+        # The engine's own socket answers this without a spawn, where
+        # `docker info` costs 32-34 ms of child CPU for one bit of news.  It
+        # answers None when it cannot tell, and the spawn below decides.
+        probe = _api_engine_up()
+        if probe is not None:
+            _engine_timeouts = 0
+            _engine_cache.update(t=time.time(), v=probe)
+            return probe
         rc, _, err = docker("info", timeout=8)
         if rc == -1 and err == "timeout":
             # No evidence either way: keep the last real observation alive for

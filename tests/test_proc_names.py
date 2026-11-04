@@ -78,7 +78,10 @@ class SameAnswerAsPgrepTests(_NativeOn):
             proc_names.process_named("ZshProbeLive") and _pgrep("ZshProbeLive")
         ):
             time.sleep(0.05)
-        time.sleep(0.2)
+        # "At once" is not instant: on a loaded host the first exec of a freshly
+        # built binary can outlast the wait above.  Block until the child has
+        # exited, without reaping it, so it is a zombie when it is checked.
+        os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
         self.assertIs(proc_names.process_named("ZshProbeLive"), True)
         self.assertIs(_pgrep("ZshProbeLive"), True)
         self.assertIs(proc_names.process_named("ZshProbeDead"), False)

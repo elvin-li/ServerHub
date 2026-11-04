@@ -136,3 +136,83 @@ def process_named(name: str) -> bool | None:
     # This process is always in the table; when it is not, the layout is not
     # the one these offsets describe.
     return found if seen_me else None
+
+
+_KERN_PROCARGS2 = 49
+
+
+def live_pids() -> list[int] | None:
+    """PIDs in the process table, minus the ones :func:`process_named` skips.
+
+    No kernel processes, none that are exiting, no zombies.  None when the read
+    fails or the table does not contain this process.
+    """
+    libc = _load()
+    if libc is None:
+        return None
+    try:
+        data = _table(libc)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    if data is None:
+        return None
+    me = os.getpid()
+    pids: list[int] = []
+    unpack_int = struct.Struct("<i").unpack_from
+    for off in range(0, len(data), _KINFO_PROC_SIZE):
+        if unpack_int(data, off + _OFF_FLAG)[0] & (_P_SYSTEM | _P_WEXIT):
+            continue
+        if data[off + _OFF_STAT] == _SZOMB:
+            continue
+        pids.append(unpack_int(data, off + _OFF_PID)[0])
+    return pids if me in pids else None
+
+
+def process_command(pid: int) -> str | None:
+    """*pid*'s arguments joined by spaces, as ``ps`` prints its command column.
+
+    One ``sysctl({CTL_KERN, KERN_PROCARGS2, pid})``, the argument area ``ps``
+    reads too: the argument count, the saved exec path and its NUL padding,
+    then the arguments, then the environment.  The kernel answers only for
+    processes this user owns (EINVAL for the rest, root's launchd included).
+    None when it does not answer or the area holds no argument, which is where
+    ``ps`` falls back to printing ``(p_comm)``.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    libc = _load()
+    if libc is None:
+        return None
+    mib = (ctypes.c_int * 3)(_CTL_KERN, _KERN_PROCARGS2, pid)
+    try:
+        size = ctypes.c_size_t(0)
+        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return None
+        raw = ctypes.string_at(buf, size.value)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    if len(raw) < 4:
+        return None
+    argc = struct.unpack_from("<i", raw, 0)[0]
+    pos = raw.find(b"\0", 4)  # end of the saved exec path
+    if pos < 0:
+        return None
+    while pos < len(raw) and raw[pos] == 0:
+        pos += 1
+    args: list[bytes] = []
+    while len(args) < argc:
+        end = raw.find(b"\0", pos)
+        if end < 0:
+            break  # unterminated: ps stops at the last complete argument too
+        args.append(raw[pos:end])
+        pos = end + 1
+    if not args:
+        return None
+    return b" ".join(args).decode("utf-8", "replace")

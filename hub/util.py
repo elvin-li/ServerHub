@@ -1032,6 +1032,37 @@ class SpawnCounts:
 spawn_counts = SpawnCounts()
 
 
+class discard_on_exit:
+    """Context manager that empties *files* on exit, before they are closed.
+
+    The capture helpers below send a child's stdout and stderr into
+    ``tempfile.TemporaryFile`` rather than a pipe, so a chatty command cannot
+    grow the panel's memory.  On APFS, closing an unlinked temp file that a
+    child wrote into still pushes its dirty pages to the disk: 4 KiB per
+    command with output, charged to this process (``ri_diskio_byteswritten``),
+    and the dashboard runs about 17 commands a minute.  Truncating first leaves
+    nothing to write.  Errors are ignored: the answer has been read by then.
+    """
+
+    __slots__ = ("_files",)
+
+    def __init__(self, *files):
+        self._files = files
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        for fh in self._files:
+            try:
+                os.ftruncate(fh.fileno(), 0)
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                pass
+        return False
+
+
 def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
     """Run *cmd* and keep at most *cap* trailing bytes of combined output.
 
@@ -1049,7 +1080,7 @@ def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
         raise
     except BaseException:
         pass
-    with tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile() as out, discard_on_exit(out):
         try:
             p = subprocess.run(
                 argv, stdout=out, stderr=subprocess.STDOUT,
@@ -1096,7 +1127,8 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
         return -1, b"", b"invalid argv"
     run = runner or subprocess.run
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
+                discard_on_exit(out, err):
             try:
                 r = run(
                     argv, stdout=out, stderr=err, timeout=timeout, check=False,
@@ -1320,7 +1352,8 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
     except BaseException:
         pass
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
+                discard_on_exit(out, err):
             try:
                 r = subprocess.run(
                     cmd, stdout=out, stderr=err,
