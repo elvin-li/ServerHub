@@ -1,0 +1,356 @@
+"""The Engine API client answers exactly what the docker CLI prints, or None.
+
+hub/docker_api.py reads the container listing over the local unix socket so the
+panel stops paying the docker CLI's ~30 ms of Go startup per poll.  Its rows
+must be indistinguishable from
+``docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}'``,
+and everything it is not sure about must answer None so the caller spawns the
+CLI as before.  The image column is the fiddly one: ``docker ps`` prints
+docker's *familiar* reference with the digest dropped, where the API hands over
+the fully qualified one.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BASE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE))
+
+from hub import docker_api  # noqa: E402
+
+FMT = ('{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}'
+       '\t{{.Label "com.docker.compose.project"}}')
+
+
+class _ApiOn(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("SERVERHUB_NO_DOCKER_API", None)
+        os.environ.pop("DOCKER_HOST", None)
+        os.environ.pop("DOCKER_CONTEXT", None)
+        docker_api.forget_endpoint()
+        self.addCleanup(docker_api.forget_endpoint)
+
+
+class FamiliarImageTests(unittest.TestCase):
+    def test_it_prints_what_the_cli_prints(self):
+        cases = [
+            # (API image, API image id) -> what `docker ps` shows
+            (("docker.io/valkey/valkey:9@sha256:" + "4" * 64, ""), "valkey/valkey:9"),
+            (("docker.io/library/redis:7@sha256:" + "a" * 64, ""), "redis:7"),
+            (("docker.io/library/redis:7", ""), "redis:7"),
+            (("index.docker.io/library/redis:7", ""), "redis:7"),
+            (("docker.io/valkey/valkey:9", ""), "valkey/valkey:9"),
+            (("ghcr.io/immich-app/immich-server:v3.0.3", ""), "ghcr.io/immich-app/immich-server:v3.0.3"),
+            (("teslamate/teslamate:latest", ""), "teslamate/teslamate:latest"),
+            (("redis:7", ""), "redis:7"),
+            (("localhost:5000/my/app:dev", ""), "localhost:5000/my/app:dev"),
+            (("registry.example.com:5000/team/app:1.2", ""), "registry.example.com:5000/team/app:1.2"),
+            (("nested/a/b/c:tag", ""), "nested/a/b/c:tag"),
+            # Docker's domain grammar allows upper case, so this parses with
+            # UPPER as the registry and is printed unchanged.
+            (("UPPER/case:1", ""), "UPPER/case:1"),
+            # No tag: docker trims nothing and prints the reference as it is.
+            (("docker.io/library/redis@sha256:" + "b" * 64, ""), "docker.io/library/redis@sha256:" + "b" * 64),
+            (("redis", ""), "redis"),
+            # The image *is* the id: the short id is printed.
+            (("sha256:" + "c" * 64, "sha256:" + "c" * 64), "c" * 12),
+            (("c" * 64, "sha256:" + "c" * 64), "c" * 12),
+            (("c" * 12, "sha256:" + "c" * 64), "c" * 12),
+            # No image at all.
+            (("", "sha256:" + "d" * 64), "<no image>"),
+        ]
+        for (image, image_id), expected in cases:
+            with self.subTest(image=image):
+                self.assertEqual(docker_api.familiar_image(image, image_id), expected)
+
+    def test_references_it_cannot_be_sure_about_answer_none(self):
+        # Each of these is one docker itself refuses to parse, so the CLI
+        # prints it verbatim; answering None spawns the CLI to do exactly that.
+        for image in ("Docker.IO/library/Redis:7", "docker.io/library/Redis:7",
+                      "docker.io//redis:7", "redis:" + "x" * 200, "a@b@c",
+                      "redis@notadigest", "docker.io/library/redis:tag@sha256:short"):
+            with self.subTest(image=image):
+                self.assertIsNone(docker_api.familiar_image(image, ""))
+
+    def test_odd_types_answer_none(self):
+        for image, image_id in ((None, ""), (b"redis:7", ""), ("redis:7", None), (7, "")):
+            with self.subTest(image=repr(image), image_id=repr(image_id)):
+                self.assertIsNone(docker_api.familiar_image(image, image_id))
+
+
+class NameColumnTests(unittest.TestCase):
+    def test_it_prints_what_the_cli_prints(self):
+        self.assertEqual(docker_api._names(["/immich_server"]), "immich_server")
+        # Only the first unlinked name, as `docker ps` shows it.
+        self.assertEqual(docker_api._names(["/other/alias", "/plain"]), "plain")
+        # Links only: every name, comma separated.
+        self.assertEqual(docker_api._names(["/a/alias", "/b/alias"]), "a/alias,b/alias")
+
+    def test_odd_payloads_answer_none(self):
+        for raw in ([], None, "x", ["/ok", 7], ["/ok", ""], {}):
+            with self.subTest(raw=repr(raw)):
+                self.assertIsNone(docker_api._names(raw))
+
+
+class EndpointTests(_ApiOn):
+    def test_a_unix_docker_host_is_used(self):
+        with mock.patch.object(docker_api, "_is_socket", return_value=True):
+            os.environ["DOCKER_HOST"] = "unix:///tmp/some-docker.sock"
+            self.assertEqual(docker_api.endpoint(), "/tmp/some-docker.sock")
+
+    def test_another_engine_or_context_leaves_it_to_the_cli(self):
+        cases = ({"DOCKER_HOST": "tcp://10.0.0.5:2375"},
+                 {"DOCKER_HOST": "ssh://host"},
+                 {"DOCKER_CONTEXT": "remote-prod"})
+        for env in cases:
+            with self.subTest(**env):
+                docker_api.forget_endpoint()
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(docker_api, "_is_socket", return_value=True):
+                    self.assertIsNone(docker_api.endpoint())
+
+    def test_a_selected_context_in_the_config_leaves_it_to_the_cli(self):
+        for current, used in (("default", True), ("orbstack", True), (None, True),
+                              ("remote-prod", False), (7, False)):
+            with self.subTest(currentContext=current):
+                docker_api.forget_endpoint()
+                body = json.dumps({} if current is None else {"currentContext": current})
+                with mock.patch("builtins.open", mock.mock_open(read_data=body.encode())), \
+                        mock.patch.object(docker_api.os.path, "exists", return_value=True), \
+                        mock.patch.object(docker_api, "_is_socket", return_value=True):
+                    self.assertEqual(docker_api.endpoint() is not None, used)
+
+    def test_an_unreadable_config_leaves_it_to_the_cli(self):
+        with mock.patch.object(docker_api.os.path, "exists", return_value=True), \
+                mock.patch("builtins.open", side_effect=PermissionError), \
+                mock.patch.object(docker_api, "_is_socket", return_value=True):
+            self.assertIsNone(docker_api.endpoint())
+
+    def test_the_env_flag_turns_it_off(self):
+        os.environ["SERVERHUB_NO_DOCKER_API"] = "1"
+        with mock.patch.object(docker_api, "_is_socket", return_value=True):
+            self.assertIsNone(docker_api.endpoint())
+
+    def test_no_socket_on_disk_leaves_it_to_the_cli(self):
+        with mock.patch.object(docker_api, "_is_socket", return_value=False):
+            self.assertIsNone(docker_api.endpoint())
+
+
+class _FakeEngine:
+    """A unix socket that answers one canned HTTP response."""
+
+    def __init__(self, tmp_dir, responder):
+        self.path = os.path.join(tmp_dir, "engine.sock")
+        self._responder = responder
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(self.path)
+        self._server.listen(4)
+        self.requests = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    request = conn.recv(65536).decode("utf-8", "replace")
+                    self.requests.append(request.splitlines()[0] if request else "")
+                    conn.sendall(self._responder())
+                except OSError:
+                    pass
+
+    def close(self):
+        self._server.close()
+
+
+class GetJsonTests(_ApiOn):
+    def _engine(self, responder):
+        tmp = self.enterContext(__import__("tempfile").TemporaryDirectory())
+        engine = _FakeEngine(tmp, responder)
+        self.addCleanup(engine.close)
+        os.environ["DOCKER_HOST"] = "unix://" + engine.path
+        docker_api.forget_endpoint()
+        return engine
+
+    @staticmethod
+    def _response(status: int, body: bytes) -> bytes:
+        head = (f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n")
+        return head.encode() + body
+
+    def test_a_200_body_is_parsed(self):
+        engine = self._engine(lambda: self._response(200, b'[{"Names":["/a"]}]'))
+        self.assertEqual(docker_api.get_json("/containers/json?all=1"), [{"Names": ["/a"]}])
+        self.assertIn("GET /containers/json?all=1", engine.requests[0])
+
+    def test_a_failure_answers_none(self):
+        for status, body in ((500, b'{"message":"boom"}'), (404, b""), (200, b"not json")):
+            with self.subTest(status=status):
+                self._engine(lambda: self._response(status, body))
+                self.assertIsNone(docker_api.get_json("/containers/json"))
+
+    def test_a_socket_that_refuses_answers_none(self):
+        engine = self._engine(lambda: b"")
+        engine.close()
+        self.assertIsNone(docker_api.get_json("/containers/json"))
+
+    def test_no_endpoint_means_no_request(self):
+        os.environ["SERVERHUB_NO_DOCKER_API"] = "1"
+        docker_api.forget_endpoint()
+        self.assertIsNone(docker_api.get_json("/containers/json"))
+
+
+class ContainerRowTests(_ApiOn):
+    PAYLOAD = [{
+        "Names": ["/immich_redis"], "State": "running", "Status": "Up 3 days (healthy)",
+        "Image": "docker.io/valkey/valkey:9@sha256:" + "4" * 64,
+        "ImageID": "sha256:" + "e" * 64,
+        "Labels": {"com.docker.compose.project": "immich", "other": "x"},
+    }]
+
+    def _rows(self, payload):
+        with mock.patch.object(docker_api, "get_json", return_value=payload):
+            return docker_api.container_rows()
+
+    def test_a_row_carries_the_cli_columns(self):
+        self.assertEqual(self._rows(self.PAYLOAD),
+                         [("immich_redis", "running", "Up 3 days (healthy)",
+                           "valkey/valkey:9", "immich")])
+
+    def test_a_container_outside_compose_has_an_empty_project(self):
+        payload = [dict(self.PAYLOAD[0], Labels={})]
+        self.assertEqual(self._rows(payload)[0][4], "")
+        payload = [dict(self.PAYLOAD[0], Labels=None)]
+        self.assertEqual(self._rows(payload)[0][4], "")
+
+    def test_an_empty_engine_is_an_empty_listing_not_a_failure(self):
+        self.assertEqual(self._rows([]), [])
+
+    def test_any_unexpected_payload_answers_none(self):
+        odd = [
+            None, {}, "x", [None], [7],
+            [dict(self.PAYLOAD[0], State=None)],
+            [dict(self.PAYLOAD[0], Status=7)],
+            [dict(self.PAYLOAD[0], Names=[])],
+            [dict(self.PAYLOAD[0], Labels=[("a", "b")])],
+            [dict(self.PAYLOAD[0], Labels={"com.docker.compose.project": 7})],
+            [dict(self.PAYLOAD[0], Image="docker.io/library/Redis:7")],
+            [dict(self.PAYLOAD[0], Image=None)],
+        ]
+        for payload in odd:
+            with self.subTest(payload=repr(payload)[:70]):
+                self.assertIsNone(self._rows(payload))
+
+
+def _cli_rows():
+    from hub.paths import DOCKER
+
+    try:
+        done = subprocess.run([DOCKER, "ps", "-a", "--format", FMT],
+                              capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return sorted(line for line in done.stdout.splitlines() if line)
+
+
+class LiveParityTests(_ApiOn):
+    """Against the engine on this host, when there is one."""
+
+    def test_the_api_rows_match_the_cli_rows(self):
+        if docker_api.endpoint() is None:
+            self.skipTest("no local docker socket")
+        cli = _cli_rows()
+        if cli is None:
+            self.skipTest("docker CLI cannot list containers here")
+        rows = docker_api.container_rows()
+        self.assertIsNotNone(rows)
+        self.assertEqual(sorted("\t".join(row) for row in rows), cli)
+
+    def test_the_socket_answers_a_version(self):
+        if docker_api.endpoint() is None:
+            self.skipTest("no local docker socket")
+        version = docker_api.get_json("/version")
+        self.assertIsInstance(version, dict)
+        self.assertTrue(version.get("ApiVersion"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class DiscoveryUsesTheSocketTests(_ApiOn):
+    """hub/discovery/containers.py prefers the socket and keeps the CLI ready."""
+
+    ROWS = [("immich_redis", "running", "Up 3 days (healthy)", "valkey/valkey:9", "immich")]
+
+    def setUp(self):
+        super().setUp()
+        from hub.discovery import containers
+
+        self.containers = containers
+        containers.invalidate_containers()
+        self.addCleanup(containers.invalidate_containers)
+        self.spawns = []
+        self.enterContext(mock.patch.object(containers, "sh", side_effect=self._sh))
+        self.enterContext(mock.patch.object(containers, "note_engine_up"))
+        self.enterContext(mock.patch.object(containers, "override", return_value={}))
+
+    def _sh(self, cmd, *args, **kwargs):
+        self.spawns.append(list(cmd))
+        return 0, "web\trunning\tUp 1 hour\tnginx:1\t", ""
+
+    def test_a_socket_answer_costs_no_spawn(self):
+        with mock.patch.object(docker_api, "container_rows", return_value=self.ROWS):
+            items, up = self.containers.discover_containers(force=True)
+        self.assertTrue(up)
+        self.assertEqual([item["id"] for item in items], ["immich_redis"])
+        self.assertEqual(items[0]["detail"], "Up 3 days (healthy)")
+        self.assertEqual(items[0]["image"], "valkey/valkey:9")
+        self.assertEqual(items[0]["compose_project"], "immich")
+        self.assertEqual(self.spawns, [])
+
+    def test_an_empty_engine_still_counts_as_up(self):
+        with mock.patch.object(docker_api, "container_rows", return_value=[]):
+            items, up = self.containers.discover_containers(force=True)
+        self.assertEqual((items, up), ([], True))
+        self.assertEqual(self.spawns, [])
+
+    def test_without_the_socket_the_cli_answers(self):
+        for answer in (None, AssertionError("no socket")):
+            with self.subTest(answer=repr(answer)):
+                self.containers.invalidate_containers()
+                self.spawns.clear()
+                patch = (mock.patch.object(docker_api, "container_rows", side_effect=answer)
+                         if isinstance(answer, BaseException)
+                         else mock.patch.object(docker_api, "container_rows", return_value=answer))
+                with patch:
+                    items, up = self.containers.discover_containers(force=True)
+                self.assertTrue(up)
+                self.assertEqual([item["id"] for item in items], ["web"])
+                self.assertEqual(len(self.spawns), 1)
+                self.assertEqual(self.spawns[0][1:3], ["ps", "-a"])
+
+    def test_the_socket_and_the_cli_are_parsed_by_the_same_code(self):
+        line = "\t".join(self.ROWS[0])
+        with mock.patch.object(docker_api, "container_rows", return_value=self.ROWS):
+            from_socket, _ = self.containers.discover_containers(force=True)
+        self.containers.invalidate_containers()
+        with mock.patch.object(docker_api, "container_rows", return_value=None), \
+                mock.patch.object(self.containers, "sh", return_value=(0, line, "")):
+            from_cli, _ = self.containers.discover_containers(force=True)
+        self.assertEqual(from_socket, from_cli)
