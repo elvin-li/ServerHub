@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from hub import gpu_native
+from hub import gpu_native, proc_names
 from hub.proc_cache import ps_lines
 from hub.util import LazyPool, sh, strftime_now
 
@@ -867,18 +867,72 @@ def _swap_used_bytes() -> int | None:
         return None
 
 
+#: Footprint below which a matched process is an adapter or a CLI, not the
+#: process that holds the weights.
+_MODEL_MIN_FOOTPRINT = 256 * 2**20
+
+
+def _native_model_rows() -> list[tuple[int, str]] | None:
+    """``(pid, command)`` rows for the model scan, read without ``ps aux``.
+
+    The scan counts a process only when ``proc_pid_rusage`` answers for it,
+    and that call answers only for this user's own processes (EPERM for the
+    rest).  The rows ``ps`` lists for other users' processes therefore never
+    reached the total.  Reading the footprint first leaves the few processes
+    above :data:`_MODEL_MIN_FOOTPRINT`, and only their arguments are read.
+
+    The dashboard's light sensors poll runs this scan every 20 s.  Through
+    ``ps aux`` that was a setuid spawn reading every process on the host, three
+    times a minute, because the shared table's 5 s TTL never spans two polls.
+
+    None, so the caller reads ``ps``, when the process table cannot be read,
+    when a large process's arguments cannot be, and under
+    ``SERVERHUB_NO_NATIVE_PROCARGS``, which the test bootstrap sets so stubbed
+    ``ps aux`` answers still reach the scan.
+    """
+    if _libc is None or os.environ.get("SERVERHUB_NO_NATIVE_PROCARGS"):
+        return None
+    pids = proc_names.live_pids()
+    if pids is None:
+        return None
+    rows: list[tuple[int, str]] = []
+    for pid in pids:
+        info = _RusageInfoV2()
+        try:
+            if _libc.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(_RUSAGE_INFO_V2), ctypes.byref(info)) != 0:
+                continue
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            continue
+        if int(info.ri_phys_footprint) < _MODEL_MIN_FOOTPRINT:
+            continue
+        command = proc_names.process_command(pid)
+        if command is None:
+            return None
+        rows.append((pid, command))
+    return rows
+
+
 def _local_model_memory() -> dict | None:
     """phys_footprint (= Activity Monitor's Memory column) of local LLM runtimes."""
     if _libc is None:
         return None
     try:
-        from hub.proc_cache import ps_pid_commands
-
-        rows = ps_pid_commands()
+        rows = _native_model_rows()
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        return None
+        rows = None
+    if rows is None:
+        try:
+            from hub.proc_cache import ps_pid_commands
+
+            rows = ps_pid_commands()
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            return None
     total = wired = 0
     names: list[str] = []
     pids: list[int] = []
@@ -896,7 +950,7 @@ def _local_model_memory() -> dict | None:
         except BaseException:
             continue
         foot = int(info.ri_phys_footprint)
-        if foot < 256 * 2**20:
+        if foot < _MODEL_MIN_FOOTPRINT:
             # adapters / CLIs, not the process that holds the weights
             continue
         total += foot

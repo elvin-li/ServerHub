@@ -1,0 +1,132 @@
+"""The memory card's local-model scan reads processes in-process, not via ``ps aux``.
+
+The dashboard's light sensors poll runs ``_local_model_memory`` every 20 s.  It
+used to read the shared ``ps aux`` table, whose 5 s TTL never spans two polls,
+so the poll cost a setuid ``ps`` spawn three times a minute.  The scan only
+counts processes ``proc_pid_rusage`` answers for, which are this user's own,
+so ``_native_model_rows`` reads the footprint first and the arguments of the
+few large processes through ``KERN_PROCARGS2``.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BASE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE))
+
+from hub import proc_cache, proc_names, sensors_svc  # noqa: E402
+
+_ON_MAC = sys.platform == "darwin"
+
+
+def _ps_must_not_run(*_args, **_kwargs):
+    raise AssertionError("the model scan ran ps")
+
+
+class _NativeOn(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("SERVERHUB_NO_NATIVE_PROCARGS", None)
+
+    def _child(self, *extra):
+        argv = [sys.executable, "-c", "import time; time.sleep(60)", *extra]
+        child = subprocess.Popen(argv)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        # The arguments are in place once exec has happened.
+        for _ in range(200):
+            if proc_names.process_command(child.pid) == " ".join(argv):
+                break
+            time.sleep(0.01)
+        return child, argv
+
+
+@unittest.skipUnless(_ON_MAC, "KERN_PROCARGS2 is macOS-only")
+class ProcessCommandTests(_NativeOn):
+    def test_reads_the_arguments_as_ps_prints_them(self):
+        child, argv = self._child("mlx_lm.server", "two words", "")
+        self.assertEqual(proc_names.process_command(child.pid), " ".join(argv))
+
+    def test_matches_ps_where_ps_can_run(self):
+        child, argv = self._child("--port", "8080")
+        try:
+            ps = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(child.pid)],
+                                capture_output=True, text=True, timeout=10, check=False)
+        except OSError:
+            self.skipTest("ps cannot run here")
+        if ps.returncode != 0:
+            self.skipTest("ps cannot run here")
+        self.assertEqual(proc_names.process_command(child.pid), ps.stdout.rstrip("\n"))
+
+    def test_other_users_and_missing_processes_are_unreadable(self):
+        self.assertIsNone(proc_names.process_command(1))  # launchd, root's
+        self.assertIsNone(proc_names.process_command(2**31 - 1))
+        for junk in (0, -5, "12", None, True):
+            with self.subTest(pid=junk):
+                self.assertIsNone(proc_names.process_command(junk))
+
+    def test_live_pids_hold_this_process_and_drop_a_reaped_child(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        pids = proc_names.live_pids()
+        self.assertIn(os.getpid(), pids)
+        self.assertNotIn(child.pid, pids)
+
+
+@unittest.skipUnless(_ON_MAC, "the native scan is macOS-only")
+class ModelScanTests(_NativeOn):
+    def test_finds_a_model_runtime_without_running_ps(self):
+        child, _argv = self._child("mlx_lm.server")
+        # Real reads, on two known processes, with a footprint floor the small
+        # child clears.
+        self.enterContext(mock.patch.object(proc_names, "live_pids",
+                                            return_value=[os.getpid(), child.pid]))
+        self.enterContext(mock.patch.object(sensors_svc, "_MODEL_MIN_FOOTPRINT", 1))
+        self.enterContext(mock.patch.object(proc_cache, "ps_pid_commands", _ps_must_not_run))
+        self.enterContext(mock.patch.object(proc_cache, "ps_lines", _ps_must_not_run))
+        self.enterContext(mock.patch.object(sensors_svc, "sh", _ps_must_not_run))
+        got = sensors_svc._local_model_memory()
+        self.assertIsNotNone(got)
+        self.assertIn(child.pid, got["pids"])
+        self.assertEqual(got["name"], "mlx-lm")
+
+    def test_only_large_processes_have_their_arguments_read(self):
+        read = []
+        real = proc_names.process_command
+
+        def spy(pid):
+            read.append(pid)
+            return real(pid)
+
+        self.enterContext(mock.patch.object(proc_names, "process_command", spy))
+        rows = sensors_svc._native_model_rows()
+        self.assertNotIn(os.getpid(), read)  # the test runner is far below 256 MiB
+        if rows is not None:  # None: a large process was unreadable, ps answers
+            self.assertEqual(sorted(read), sorted(pid for pid, _cmd in rows))
+
+    def test_an_unreadable_large_process_falls_back_to_ps(self):
+        self.enterContext(mock.patch.object(sensors_svc, "_MODEL_MIN_FOOTPRINT", 1))
+        self.enterContext(mock.patch.object(proc_names, "process_command", return_value=None))
+        self.assertIsNone(sensors_svc._native_model_rows())
+        fixture = ((4242, "/opt/ollama serve"),)
+        with mock.patch.object(proc_cache, "ps_pid_commands", return_value=fixture) as ps:
+            sensors_svc._local_model_memory()
+        ps.assert_called_once()
+
+    def test_the_env_flag_turns_the_native_read_off(self):
+        os.environ["SERVERHUB_NO_NATIVE_PROCARGS"] = "1"
+        self.assertIsNone(sensors_svc._native_model_rows())
+
+    def test_an_unreadable_process_table_falls_back_to_ps(self):
+        self.enterContext(mock.patch.object(proc_names, "live_pids", return_value=None))
+        self.assertIsNone(sensors_svc._native_model_rows())
+
+
+if __name__ == "__main__":
+    unittest.main()
