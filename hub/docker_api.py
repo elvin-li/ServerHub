@@ -16,6 +16,7 @@ bootstrap sets it so stubbed CLI answers still reach the parsers.
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -87,28 +88,29 @@ def _context_is_local() -> bool:
 def endpoint() -> str | None:
     """The unix socket to ask, or None when the CLI must answer instead.
 
-    Resolved once: the socket path does not change while the panel runs, and
-    a context switch is an operator action that restarts nothing -- but it
-    also cannot move the socket out from under a path that still exists.
+    Which socket the CLI would use is worked out once -- the environment and
+    ~/.docker/config.json are an operator's choice, not something that moves
+    under a running panel -- but whether that socket is there is checked on
+    every call: a panel that started before the container engine did would
+    otherwise keep spawning the CLI for the rest of its life.
     """
     if os.environ.get("SERVERHUB_NO_DOCKER_API"):
         return None
     with _endpoint_lock:
-        if "v" in _endpoint_cache:
-            return _endpoint_cache["v"]
-        value = None
-        try:
-            path, ok = _socket_from_env()
-            if ok and path is None and _context_is_local():
-                path = next((p for p in _DEFAULT_SOCKETS if _is_socket(p)), None)
-            if ok and path and _is_socket(path):
-                value = path
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            value = None
-        _endpoint_cache["v"] = value
-        return value
+        if "path" not in _endpoint_cache:
+            path = None
+            try:
+                configured, ok = _socket_from_env()
+                if ok and configured is None and _context_is_local():
+                    configured = _DEFAULT_SOCKETS[0]
+                path = configured if ok else None
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                path = None
+            _endpoint_cache["path"] = path
+        path = _endpoint_cache["path"]
+    return path if path and _is_socket(path) else None
 
 
 def _is_socket(path: str) -> bool:
@@ -163,6 +165,43 @@ def get_json(path: str, timeout: float = 5.0):
         if response.status != 200:
             return None
         return json.loads(body or b"null")
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except BaseException:
+                pass
+
+
+def ping(timeout: float = 4.0) -> bool | None:
+    """True when the engine answers, False when nothing is listening, else None.
+
+    ``docker info`` succeeds exactly when the CLI reaches the daemon, and a
+    socket that refuses the connection or is not there is the same state it
+    reports as a failure.  Anything else -- a timeout, a status that is not
+    200, a reply that makes no sense -- is no evidence at all: None, and the
+    caller's own ``docker info`` decides, keeping its timeout tolerance.
+    """
+    sock_path = endpoint()
+    if sock_path is None:
+        return None
+    conn = None
+    try:
+        conn = _UnixConnection(sock_path, timeout)
+        conn.request("GET", "/_ping", headers={"Host": "docker"})
+        response = conn.getresponse()
+        response.read(4096)
+        return True if response.status == 200 else None
+    except (ConnectionRefusedError, FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        # socket.timeout is an OSError subclass with no errno; a refused or
+        # absent socket is the engine being down, the rest is unknown.
+        return False if exc.errno in (errno.ECONNREFUSED, errno.ENOENT) else None
     except _CONTROL_FLOW:
         raise
     except BaseException:

@@ -11,6 +11,7 @@ the fully qualified one.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import socket
@@ -440,3 +441,131 @@ class ContainersSvcInspectTests(_ApiOn):
                 mock.patch.object(self.svc, "docker", return_value=(0, "[]", "")) as cli:
             self.assertEqual(self.svc._inspect(["a"]), (0, "[]", ""))
         cli.assert_called_once()
+
+
+class PingTests(_ApiOn):
+    def setUp(self):
+        super().setUp()
+        os.environ["DOCKER_HOST"] = "unix:///tmp/serverhub-ping-test.sock"
+        self.enterContext(mock.patch.object(docker_api, "_is_socket", return_value=True))
+        docker_api.forget_endpoint()
+
+    def _raising(self, exc):
+        class Conn:
+            def __init__(self, *_a, **_k):
+                pass
+
+            def request(self, *_a, **_k):
+                raise exc
+
+            def close(self):
+                pass
+
+        return mock.patch.object(docker_api, "_UnixConnection", Conn)
+
+    def _answering(self, status):
+        class Conn:
+            def __init__(self, *_a, **_k):
+                pass
+
+            def request(self, *_a, **_k):
+                pass
+
+            def getresponse(self):
+                return mock.Mock(status=status, read=lambda _n=0: b"OK")
+
+            def close(self):
+                pass
+
+        return mock.patch.object(docker_api, "_UnixConnection", Conn)
+
+    def test_a_200_means_the_engine_is_up(self):
+        with self._answering(200):
+            self.assertIs(docker_api.ping(), True)
+
+    def test_nothing_listening_means_the_engine_is_down(self):
+        for exc in (ConnectionRefusedError(), FileNotFoundError(),
+                    OSError(errno.ECONNREFUSED, "refused"),
+                    OSError(errno.ENOENT, "no such file")):
+            with self.subTest(exc=repr(exc)), self._raising(exc):
+                self.assertIs(docker_api.ping(), False)
+
+    def test_anything_else_is_no_evidence(self):
+        for exc in (socket.timeout(), TimeoutError(), OSError(errno.EPIPE, "pipe"),
+                    OSError(errno.EACCES, "denied"), ValueError("odd")):
+            with self.subTest(exc=repr(exc)), self._raising(exc):
+                self.assertIsNone(docker_api.ping())
+        for status in (500, 404, 401):
+            with self.subTest(status=status), self._answering(status):
+                self.assertIsNone(docker_api.ping())
+
+    def test_no_endpoint_means_no_evidence(self):
+        os.environ["SERVERHUB_NO_DOCKER_API"] = "1"
+        docker_api.forget_endpoint()
+        self.assertIsNone(docker_api.ping())
+
+    def test_the_live_engine_answers_up(self):
+        docker_api.forget_endpoint()
+        os.environ.pop("DOCKER_HOST", None)
+        mock.patch.stopall()
+        if docker_api.endpoint() is None:
+            self.skipTest("no local docker socket")
+        self.assertIs(docker_api.ping(), True)
+
+
+class EndpointRecheckTests(_ApiOn):
+    def test_a_socket_that_appears_later_is_picked_up(self):
+        os.environ["DOCKER_HOST"] = "unix:///tmp/serverhub-late.sock"
+        docker_api.forget_endpoint()
+        with mock.patch.object(docker_api, "_is_socket", return_value=False):
+            self.assertIsNone(docker_api.endpoint())
+        with mock.patch.object(docker_api, "_is_socket", return_value=True):
+            self.assertEqual(docker_api.endpoint(), "/tmp/serverhub-late.sock")
+
+    def test_the_configuration_is_only_read_once(self):
+        with mock.patch.object(docker_api, "_context_is_local", return_value=True) as ctx, \
+                mock.patch.object(docker_api, "_is_socket", return_value=True):
+            for _ in range(3):
+                self.assertIsNotNone(docker_api.endpoint())
+        ctx.assert_called_once()
+
+
+class EngineUpUsesThePingTests(_ApiOn):
+    def setUp(self):
+        super().setUp()
+        from hub import docker_cli
+
+        self.cli = docker_cli
+        docker_cli._engine_cache.update(t=0.0, v=None)
+        self.addCleanup(docker_cli._engine_cache.update, t=0.0, v=None)
+
+    def test_the_ping_answers_without_a_spawn(self):
+        for answer in (True, False):
+            with self.subTest(ping=answer):
+                self.cli._engine_cache.update(t=0.0, v=None)
+                with mock.patch.object(docker_api, "ping", return_value=answer), \
+                        mock.patch.object(self.cli, "docker",
+                                          side_effect=AssertionError("spawned")):
+                    self.assertIs(self.cli.engine_up(force=True), answer)
+                # and the answer is cached for the next caller
+                with mock.patch.object(docker_api, "ping",
+                                       side_effect=AssertionError("probed again")), \
+                        mock.patch.object(self.cli, "docker",
+                                          side_effect=AssertionError("spawned")):
+                    self.assertIs(self.cli.engine_up(), answer)
+
+    def test_no_evidence_falls_back_to_docker_info(self):
+        for rc, expected in ((0, True), (1, False)):
+            with self.subTest(rc=rc):
+                self.cli._engine_cache.update(t=0.0, v=None)
+                with mock.patch.object(docker_api, "ping", return_value=None), \
+                        mock.patch.object(self.cli, "docker",
+                                          return_value=(rc, "", "")) as spawn:
+                    self.assertIs(self.cli.engine_up(force=True), expected)
+                spawn.assert_called_once_with("info", timeout=8)
+
+    def test_a_raising_ping_falls_back_to_docker_info(self):
+        with mock.patch.object(docker_api, "ping", side_effect=RuntimeError("boom")), \
+                mock.patch.object(self.cli, "docker", return_value=(0, "", "")) as spawn:
+            self.assertIs(self.cli.engine_up(force=True), True)
+        spawn.assert_called_once()
