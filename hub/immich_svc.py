@@ -368,7 +368,40 @@ def _worker_check(pid: int | None, quarantined: bool) -> dict:
     )
 
 
-def _container_state(name: str) -> tuple[bool, str]:
+def _shared_container_states():
+    """Every container's State and Status from the shared ``docker ps -a``, or None."""
+    try:
+        from hub.discovery.containers import container_states
+
+        return container_states()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+
+
+def _container_state(name: str, states=None) -> tuple[bool, str]:
+    """Whether container *name* runs healthy, and its docker Status line.
+
+    *states* is the shared listing from :func:`_shared_container_states`.  It
+    lists stopped containers too, so a name missing from it does not exist,
+    exactly what the filtered ``docker ps -a`` below answers with no row.
+    Without it, the filtered spawn runs as before.
+    """
+    if states is not None:
+        try:
+            row = states.get(name)
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            row = None
+            states = None
+        if states is not None:
+            if row is None:
+                return False, "container not found"
+            state, status = row
+            return state == "running" and "unhealthy" not in status, status or state
+
     from hub.paths import DOCKER
 
     rc, out, _ = sh(
@@ -390,9 +423,12 @@ def run_checks(force: bool = False) -> dict:
 
     # --- containers ---
     if engine_up():
+        # One shared listing for both containers instead of one filtered
+        # `docker ps -a` each (hub/discovery/containers.py).
+        states = _shared_container_states()
         for cname, label in (("immich_server", "Immich Server container"),
                              ("immich_redis", "Immich Valkey container")):
-            ok, detail = _container_state(cname)
+            ok, detail = _container_state(cname, states)
             checks.append(_check(
                 f"immich_ct_{cname}", label, "error", ok, detail,
                 f"cd ~/Services/immich && docker compose up -d {cname}",

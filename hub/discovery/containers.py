@@ -1,8 +1,10 @@
 """OrbStack / docker container discovery."""
 from __future__ import annotations
 
+import os
 import threading
 import time
+from types import MappingProxyType
 
 from hub.config import override
 from hub.docker_cli import note_engine_up
@@ -74,12 +76,20 @@ def _aligned_container_name(name: str, image: str, sig: dict) -> bool:
     return False
 
 
+#: ``{name: (State, Status)}`` of every container in the listing behind
+#: `_cache`, hidden ones included; None when that listing found no engine.
+#: Published together with `_cache` under `_lock`, so the two always describe
+#: the same `docker ps -a`.
+_states: dict = {"v": None}
+
+
 def invalidate_containers():
     global _timeouts, _generation
     with _lock:
         _generation += 1
         _cache["t"] = 0
         _cache["v"] = None
+        _states["v"] = None
     _timeouts = 0
 
 
@@ -92,6 +102,34 @@ def _cached(force: bool):
             items, engine_up = _cache["v"]
             return list(items), engine_up
     return None
+
+
+def container_states(force: bool = False):
+    """``{name: (State, Status)}`` of every container, from the shared listing.
+
+    Immich's health checks asked a filtered ``docker ps -a --filter name=^X$``
+    for each of two containers.  This answers both from the one ``docker ps -a``
+    the status build, bookmarks and the container page already share: the cached
+    listing when it is within :data:`_TTL`, else one refresh that those readers
+    then reuse.  Hidden containers are included: the override only hides them
+    from the panel's list.
+
+    None when the listing found the engine down or holds no states, and under
+    ``SERVERHUB_NO_SHARED_CONTAINER_STATES``, which the test bootstrap sets so
+    stubbed per-container answers still reach their callers.
+    """
+    if os.environ.get("SERVERHUB_NO_SHARED_CONTAINER_STATES"):
+        return None
+    try:
+        _items, up = discover_containers(force=force)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    if up is not True:
+        return None
+    with _lock:
+        return _states["v"]
 
 
 def discover_containers(force: bool = False):
@@ -148,6 +186,7 @@ def _refresh():
     else:
         _timeouts = 0
     items, engine_up = [], rc == 0
+    states: dict[str, tuple[str, str]] = {}
     extras = configured_signatures() if rc == 0 else []
     rules = configured_group_rules() if rc == 0 else []
     if rc == 0:
@@ -163,6 +202,11 @@ def _refresh():
             if len(p) < 5:
                 continue
             name, st, status, image, project = p
+            # Before the hide check: hiding a container from the list does not
+            # make it absent for a health check that asks about it by name.
+            # `{{.Names}}` joins a container's names with commas.
+            for alias in name.split(","):
+                states[alias] = (st, status)
             ov = resolve_value(override(name))
             if not _isinst(ov, dict):
                 ov = {}
@@ -227,4 +271,5 @@ def _refresh():
     with _lock:
         if _generation == began:
             _cache.update(t=time.time(), v=(items, engine_up))
+            _states["v"] = MappingProxyType(states) if engine_up else None
     return list(items), engine_up

@@ -66,6 +66,10 @@ os.environ.setdefault("SERVERHUB_NO_NATIVE_IFADDR", "1")
 # instead of `ps aux`; tests feed canned ps tables through stubs.
 # tests/test_model_scan_native.py turns the native read back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_PROCARGS", "1")
+# Immich's container checks reuse a fresh shared `docker ps -a` listing; tests
+# stub the per-container filtered answers instead.
+# tests/test_immich_shared_listing.py turns the sharing back on.
+os.environ.setdefault("SERVERHUB_NO_SHARED_CONTAINER_STATES", "1")
 if "SERVERHUB_TESTS_KEEP_HOME" not in os.environ:
     _home = Path(_root) / "home"
     _home.mkdir(parents=True, exist_ok=True)
