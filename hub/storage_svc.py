@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
+import time
 
+from hub import disk_identity
 from hub.disk_snapshot import df_lines
 from hub.paths import SMARTCTL, user_home
 from hub.util import LazyPool, fan_out, sh, ttl_memo
@@ -858,6 +861,89 @@ def _probe_disk(d: str) -> dict:
 
 
 def _probe_disk_uncached(dev: str, info: dict) -> dict:
+    _apply_disk_info(dev, info)
+    return _probe_smart(dev, info)
+
+
+#: The row fields ``diskutil info`` fills.  All four facts it reads (media
+#: name, size, solid state, protocol) describe the disk itself.
+_DISK_INFO_FIELDS = ("name", "size", "size_bytes", "size_gb", "ssd", "protocol")
+#: A backstop for a change the IOMedia identity cannot see.  The expected
+#: re-read is a new identity: another disk, or the same one plugged back in.
+_DISK_INFO_REUSE_MAX = 6 * 3600.0
+_disk_info_lock = threading.Lock()
+#: device node -> (IOMedia identity, fields, monotonic time they were read)
+_disk_info_store: dict[str, tuple] = {}
+#: (whole-disk set, ``diskutil list physical`` output, monotonic time read)
+_physical_store: list = []
+
+
+def _physical_listing() -> tuple:
+    """``diskutil list physical``, or its last output while the same disks exist.
+
+    Every SMART refresh listed the physical disks again (17 ms of child CPU
+    here), though the answer only changes when a disk appears, goes or is
+    replaced.  :func:`disk_identity.whole_disks` names every whole disk the
+    kernel has -- physical, synthesized and disk images, with their registry
+    entry IDs -- in half a millisecond, so the last listing is kept while
+    that set holds.  The set is taken before the spawn; a failed listing is
+    never kept; :func:`invalidate_smart` drops it.
+    """
+    fingerprint = disk_identity.whole_disks()
+    if fingerprint is not None:
+        with _disk_info_lock:
+            hit = _physical_store[0] if _physical_store else None
+        if (
+            hit is not None
+            and hit[0] == fingerprint
+            and time.monotonic() - hit[2] < _DISK_INFO_REUSE_MAX
+        ):
+            return 0, hit[1], ""
+    rc, out, err = _spawn(["/usr/sbin/diskutil", "list", "physical"], 10)
+    if (
+        fingerprint is not None
+        and type(rc) is int and rc == 0
+        and type(out) is str and "/dev/disk" in out
+    ):
+        with _disk_info_lock:
+            _physical_store[:] = [(fingerprint, out, time.monotonic())]
+    return rc, out, err
+
+
+def _apply_disk_info(dev: str, info: dict) -> None:
+    """Fill *info* from ``diskutil info``, or from its last answer for this disk.
+
+    ``diskutil info`` costs about 65 ms of child CPU here, and every SMART
+    refresh ran it once per disk to learn the same four facts again.  The
+    last answer is kept while :func:`disk_identity.media_identity` names the
+    same IOMedia object (registry entry ID and size): a disk that is ejected
+    and plugged back in, or a different disk under the same name, is a new
+    object and is read again.  The identity is taken before the read, so a
+    swap between the two leaves a stored identity that no longer matches.
+    No identity (not macOS, the test switch) means no reuse, and only an
+    answer that carried the disk's size is kept.
+    """
+    identity = disk_identity.media_identity(dev)
+    if identity is not None:
+        with _disk_info_lock:
+            hit = _disk_info_store.get(dev)
+        if (
+            hit is not None
+            and hit[0] == identity
+            and time.monotonic() - hit[2] < _DISK_INFO_REUSE_MAX
+        ):
+            info.update(hit[1])
+            return
+    _read_disk_info(dev, info)
+    if identity is not None and info.get("size_bytes"):
+        fields = {key: info[key] for key in _DISK_INFO_FIELDS if key in info}
+        with _disk_info_lock:
+            if len(_disk_info_store) >= 64:
+                _disk_info_store.clear()
+            _disk_info_store[dev] = (identity, fields, time.monotonic())
+
+
+def _read_disk_info(dev: str, info: dict) -> None:
     # _sh3 on every leg, not the raise-absorbing _spawn: a wrong-shape
     # answer used to unwind out of the bare unpack into _probe_disk's
     # except arm and degrade the disk to an unpack-text row where the
@@ -896,6 +982,9 @@ def _probe_disk_uncached(dev: str, info: dict) -> dict:
                 info["ssd"] = "Yes" in line
             elif "Protocol:" in line:
                 info["protocol"] = _as_text(line.split(":", 1)[1].strip())
+
+
+def _probe_smart(dev: str, info: dict) -> dict:
     # Most macOS NVMe devices are readable as the login user.  Avoid a
     # failing sudo process on every disk; retry with passwordless sudo only
     # when the direct read clearly failed for permissions.
@@ -1047,7 +1136,7 @@ def smart_devices() -> list:
     """
     # _spawn as well as _rc_int: a raising runner (or a wrong-shape answer)
     # used to blow the bare unpack itself, one seam before the rc guard.
-    rc, out, _ = _spawn(["/usr/sbin/diskutil", "list", "physical"], 10)
+    rc, out, _ = _physical_listing()
     out = _as_text(out)
     disk_ids = []
     # _rc_int, not a bare compare: an rc-subclass ``__eq__`` bomb from a
@@ -1077,6 +1166,11 @@ def invalidate_smart() -> None:
     erased kept its old SMART row -- or kept appearing at all -- for that long.
     """
     smart_devices.invalidate()
+    # And the kept ``diskutil info`` answers: an erased or repartitioned disk
+    # keeps its IOMedia object, so its identity alone would not catch it.
+    with _disk_info_lock:
+        _disk_info_store.clear()
+        _physical_store.clear()
 
 
 def storage_overview() -> dict:

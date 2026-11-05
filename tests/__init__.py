@@ -83,3 +83,19 @@ if "SERVERHUB_TESTS_KEEP_HOME" not in os.environ:
 # `networksetup -getairportpower`; tests stub networksetup's answer.
 # tests/test_wifi_power_native.py turns the native read back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_WIFI", "1")
+# SMART probes reuse a disk's last `diskutil info` answer while IOKit names the
+# same IOMedia object; tests stub diskutil and expect it read on every call.
+# tests/test_disk_info_reuse.py turns the identity read back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_DISKID", "1")
+# The alias/failover loop keeps its last `ifconfig -a` output while a native
+# fingerprint of the interface state holds; tests stub ifconfig's answers.
+# tests/test_ifconfig_reuse.py turns the fingerprint back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_IFSTATE", "1")
+# The alias pass keeps `route -n get`'s last answer while the kernel's route
+# entry (one RTM_GET message) is unchanged; tests stub route's answers.
+# tests/test_route_get_reuse.py turns the native read back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_ROUTE", "1")
+# The failover loop's gateway check sends its ICMP echo in-process and only
+# runs `ping` when no reply came; tests stub ping's answers.
+# tests/test_failover_icmp_native.py turns the native echo back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_ICMP", "1")

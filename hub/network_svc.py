@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args, wifi_native
+from hub import cli_args, icmp_native, ifstate_native, route_native, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -330,9 +330,42 @@ def _hex_netmask_to_dotted(mask: str) -> str:
     return mask
 
 
+def _ifconfig_output() -> tuple:
+    """``ifconfig -a``'s exit code and output, or on the loop its last output.
+
+    The alias/failover loop reads the interface table on every wake, about
+    1.3 ``ifconfig -a`` spawns a minute, and almost every wake finds the same
+    table.  On the loop's thread the last output is kept while
+    :func:`ifstate_native.fingerprint` holds: the kernel state behind every
+    field the parser below reads (flags, MTU, addresses, media and status
+    words), read in-process in under a millisecond.  The fingerprint is taken
+    before the spawn, so a change between the two leaves a stored fingerprint
+    that no longer matches.  It shares the static listings' store, lock and
+    :data:`_STATIC_REUSE_MAX` backstop, so :func:`_bust` re-reads it after
+    every change the panel makes.  Requests neither reuse nor store.
+    """
+    fingerprint = None
+    if getattr(_loop_local, "reuse", False):
+        fingerprint = ifstate_native.fingerprint()
+        if fingerprint is not None:
+            with _static_lock:
+                hit = _static_store.get("ifconfig")
+            if (
+                hit is not None
+                and hit[0] == fingerprint
+                and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+            ):
+                return 0, hit[1]
+    rc, out, _ = _sh([IFCONFIG, "-a"], timeout=8)
+    if fingerprint is not None and type(rc) is int and rc == 0 and type(out) is str and out:
+        with _static_lock:
+            _static_store["ifconfig"] = (fingerprint, out, time.monotonic())
+    return rc, out
+
+
 def _interfaces_uncached() -> list:
     items = []
-    rc, out, _ = _sh([IFCONFIG, "-a"], timeout=8)
+    rc, out = _ifconfig_output()
     if rc != 0:
         return items
     cur = None
@@ -1494,9 +1527,42 @@ def find_ip_locations(ip: str, addresses: list | None = None) -> list[dict]:
     return found
 
 
+def _route_get(ip) -> tuple:
+    """``route -n get <ip>``'s answer, or on the loop its last one.
+
+    The alias pass asks this for every managed IP on every pass, and the
+    answer only changes when the kernel's route entry for the address does.
+    On the loop's thread the last answer is kept while
+    :func:`route_native.route_fingerprint` holds: the route's flags,
+    interface, gateway and addresses from one RTM_GET message, the same one
+    ``route`` sends (0.1 ms instead of a spawn).  The fingerprint is taken
+    before the spawn, a failed lookup is never kept, and the entry shares the
+    static listings' store, so :func:`_bust` drops it after every alias change
+    the panel makes.  Requests neither reuse nor store.
+    """
+    fingerprint = None
+    key = f"route:{ip}" if type(ip) is str else None
+    if key is not None and getattr(_loop_local, "reuse", False):
+        fingerprint = route_native.route_fingerprint(ip)
+        if fingerprint is not None:
+            with _static_lock:
+                hit = _static_store.get(key)
+            if (
+                hit is not None
+                and hit[0] == fingerprint
+                and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+            ):
+                return 0, hit[1], ""
+    rc, out, err = _sh([ROUTE, "-n", "get", ip], timeout=5)
+    if fingerprint is not None and type(rc) is int and rc == 0 and type(out) is str and out:
+        with _static_lock:
+            _static_store[key] = (fingerprint, out, time.monotonic())
+    return rc, out, err
+
+
 def _alias_local_route(ip: str) -> dict:
     """Return whether macOS considers an alias a real local address."""
-    rc, out, err = _sh([ROUTE, "-n", "get", ip], timeout=5)
+    rc, out, err = _route_get(ip)
     if _spawn_sentinel(rc, out, err) and _cli_gone(ROUTE):
         # A vanished /sbin/route made every lookup read "not found", so
         # POST /alias/auto/run tore the alias down and re-added it every
@@ -1808,7 +1874,9 @@ def _service_gateway_for_device(device: str) -> dict:
     return {"service": service_name, "gateway": gateway}
 
 
-def _probe_wired_device(device: str, timeout_ms: int, iface: dict | None = None) -> dict:
+def _probe_wired_device(
+    device: str, timeout_ms: int, iface: dict | None = None, *, native: bool = False,
+) -> dict:
     ip = _primary_ipv4_for_device(device, iface=iface)
     if not ip:
         return {"ok": False, "device": device, "ip": None, "gateway": None, "reason": "link or IPv4 not ready"}
@@ -1824,13 +1892,20 @@ def _probe_wired_device(device: str, timeout_ms: int, iface: dict | None = None)
             "reason": "the wired service has no valid gateway",
         }
     ms = _coerce_int(timeout_ms, 1200)
-    rc, out, err = _sh(
-        [
-            PING, "-c", "1", "-W", str(ms),
-            "-S", ip, gateway,
-        ],
-        timeout=max(3, ms // 1000 + 2),
-    )
+    if native and icmp_native.echo(ip, gateway, ms):
+        # The alias/failover loop's once-a-minute check: the same echo
+        # request ping would send, from the same source address, without the
+        # spawn.  Only a reply counts; anything else asks ping below, so a
+        # failed check keeps ping's own exit status and message.
+        rc, out, err = 0, "", ""
+    else:
+        rc, out, err = _sh(
+            [
+                PING, "-c", "1", "-W", str(ms),
+                "-S", ip, gateway,
+            ],
+            timeout=max(3, ms // 1000 + 2),
+        )
     return {
         "ok": rc == 0,
         "device": device,
@@ -1869,13 +1944,20 @@ def network_failover_tick(force: bool = False) -> dict:
             if name:
                 iface_map[name] = iface
 
+        # Read here, on the calling thread: fan_out may run the probes on pool
+        # threads, which never carry the loop's flag.  Passed only when set, so
+        # every other caller makes the same call as before (tests replace the
+        # probe with the old three-argument signature).
+        native_kwargs = {"native": True} if getattr(_loop_local, "reuse", False) else {}
+
         def probe(item) -> dict:
             """Never raises: `fan_out` re-raises on iteration, and losing the whole
             batch here would read as "no wired link" and switch Wi-Fi back on."""
             device = item["device"]
             try:
                 return _probe_wired_device(
-                    device, conf["probe_timeout_ms"], iface=iface_map.get(device)
+                    device, conf["probe_timeout_ms"], iface=iface_map.get(device),
+                    **native_kwargs,
                 )
             except _CONTROL_FLOW:
                 raise

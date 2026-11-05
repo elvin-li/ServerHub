@@ -1,4 +1,4 @@
-"""uvicorn with a one-second main-loop tick instead of uvicorn's tenth of a second.
+"""uvicorn with a one-minute main-loop tick instead of uvicorn's tenth of a second.
 
 ``uvicorn.Server.main_loop`` wakes every 0.1 s to run ``on_tick``.  The tick
 does two things the panel relies on: it refreshes the ``Date`` header once a
@@ -6,14 +6,17 @@ second (every tenth tick) and it notices ``should_exit`` after a signal.
 Waking ten times a second for that is most of an idle panel's CPU: bare
 uvicorn 0.51 with uvloop, 60 s idle, used 58.9 ms of CPU a minute with the
 stock tick and 8.6 ms with a one-second tick, and the live panel's event-loop
-thread used 96 ms a minute while nothing was connected.
+thread used 96 ms a minute while nothing was connected.  With a one-second
+tick the live panel's loop thread still used about 10 ms a minute at rest.
 
-:class:`QuietServer` waits a full second per tick and advances the tick
-counter by ten, so every tick refreshes the Date header on uvicorn's own
-schedule.  A signal does not wait for the tick: ``handle_exit`` wakes the loop
-at once, so SIGTERM and Ctrl-C stop the panel as quickly as before.  Only what
-the panel never uses is noticed later, within a second instead of a tenth of
-one: ``should_exit`` set by anything but a signal, and ``limit_max_requests``.
+The Date header is taken off the tick: :class:`_FreshDateState` dates each
+response when it starts, formatting the Date once per second.  A signal does
+not wait for the tick either: ``handle_exit`` wakes the loop at once, so
+SIGTERM and Ctrl-C stop the panel as quickly as before.  That leaves the tick
+with work the panel never uses, which is noticed within a minute instead of a
+tenth of a second: ``should_exit`` set by anything but a signal, and
+``limit_max_requests``.  :class:`QuietServer` still advances uvicorn's tick
+counter by ten per tick, so each tick runs ``on_tick``'s once-a-second branch.
 
 :func:`run` is :func:`uvicorn.run` for what ``app.py`` needs: an app object on
 one host and port, no reload, no workers.  Anything else, or a uvicorn whose
@@ -25,13 +28,18 @@ from __future__ import annotations
 import asyncio
 import inspect
 import sys
+import time
+from email.utils import formatdate
 
 import uvicorn
+from uvicorn.server import ServerState
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-#: Seconds between ticks.
-_TICK_S = 1.0
+#: Seconds between ticks.  The Date header no longer depends on the tick
+#: (:class:`_FreshDateState`), and a signal wakes the loop at once, so the
+#: tick is left with work the panel does not use.
+_TICK_S = 60.0
 #: ``on_tick`` counts in uvicorn's 0.1 s ticks and refreshes the Date header
 #: when ``counter % 10 == 0``: one quiet tick is ten of those.
 _STEP = 10
@@ -60,11 +68,50 @@ def compatible() -> bool:
         return False
 
 
+class _FreshDateState(ServerState):
+    """``ServerState`` whose ``default_headers`` carry the current second's Date.
+
+    uvicorn's protocols read ``server_state.default_headers`` when a request
+    (or a WebSocket handshake) starts, and stock uvicorn rewrites that list
+    from its tick.  Here the read itself supplies the Date, formatted once per
+    second, so a response is dated correctly however long the tick is.
+    ``on_tick`` still assigns the list: the Date it holds is dropped, and the
+    other headers it holds (``server``, configured ones) are kept and served
+    as before.  ``config.date_header`` off still means no Date header.
+    """
+
+    def __init__(self, config) -> None:
+        self._config = config
+        self._others: list = []
+        self._second = None
+        self._date = b""
+        super().__init__()
+
+    @property
+    def default_headers(self) -> list:
+        if not getattr(self._config, "date_header", True):
+            return list(self._others)
+        now = time.time()
+        second = int(now)
+        if second != self._second:
+            self._date = formatdate(now, usegmt=True).encode()
+            self._second = second
+        return [(b"date", self._date), *self._others]
+
+    @default_headers.setter
+    def default_headers(self, headers) -> None:
+        self._others = [
+            pair for pair in headers
+            if not (isinstance(pair[0], bytes) and pair[0].lower() == b"date")
+        ]
+
+
 class QuietServer(uvicorn.Server):
-    """``uvicorn.Server`` whose main loop ticks once a second."""
+    """``uvicorn.Server`` whose main loop ticks once a minute."""
 
     def __init__(self, config) -> None:
         super().__init__(config)
+        self.server_state = _FreshDateState(config)
         self._tick_loop = None
         self._tick_wake = None
 

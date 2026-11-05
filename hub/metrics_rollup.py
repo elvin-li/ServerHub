@@ -464,13 +464,18 @@ def _rows_since(path, since_ts: int) -> list[dict]:
             t = _sample_ts(o.get("t") if _isinst(o, dict) else None)
             if t is None:
                 continue
+            if t < since_ts:
+                # Older than asked for: the row only proves that the chunk
+                # reaches far enough back, and is dropped.  It used to be
+                # sanitised first, which was most of a sampler tick: the 5m
+                # pass wants the last row or two, and the 64 KB chunk holds
+                # about 250 (4 of 7.3 ms of CPU per pass on this host).
+                covered = True
+                continue
             o = _jsonable(o) if _isinst(o, dict) else None
             if not _isinst(o, dict):
                 continue
             o["t"] = t
-            if t < since_ts:
-                covered = True
-                continue
             rows.append(o)
         if covered or offset == 0 or chunk >= _ROWS_CAP:
             return rows
