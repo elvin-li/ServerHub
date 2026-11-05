@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args, wifi_native
+from hub import cli_args, ifstate_native, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -330,9 +330,42 @@ def _hex_netmask_to_dotted(mask: str) -> str:
     return mask
 
 
+def _ifconfig_output() -> tuple:
+    """``ifconfig -a``'s exit code and output, or on the loop its last output.
+
+    The alias/failover loop reads the interface table on every wake, about
+    1.3 ``ifconfig -a`` spawns a minute, and almost every wake finds the same
+    table.  On the loop's thread the last output is kept while
+    :func:`ifstate_native.fingerprint` holds: the kernel state behind every
+    field the parser below reads (flags, MTU, addresses, media and status
+    words), read in-process in under a millisecond.  The fingerprint is taken
+    before the spawn, so a change between the two leaves a stored fingerprint
+    that no longer matches.  It shares the static listings' store, lock and
+    :data:`_STATIC_REUSE_MAX` backstop, so :func:`_bust` re-reads it after
+    every change the panel makes.  Requests neither reuse nor store.
+    """
+    fingerprint = None
+    if getattr(_loop_local, "reuse", False):
+        fingerprint = ifstate_native.fingerprint()
+        if fingerprint is not None:
+            with _static_lock:
+                hit = _static_store.get("ifconfig")
+            if (
+                hit is not None
+                and hit[0] == fingerprint
+                and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+            ):
+                return 0, hit[1]
+    rc, out, _ = _sh([IFCONFIG, "-a"], timeout=8)
+    if fingerprint is not None and type(rc) is int and rc == 0 and type(out) is str and out:
+        with _static_lock:
+            _static_store["ifconfig"] = (fingerprint, out, time.monotonic())
+    return rc, out
+
+
 def _interfaces_uncached() -> list:
     items = []
-    rc, out, _ = _sh([IFCONFIG, "-a"], timeout=8)
+    rc, out = _ifconfig_output()
     if rc != 0:
         return items
     cur = None

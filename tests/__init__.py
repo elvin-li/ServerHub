@@ -87,3 +87,7 @@ os.environ.setdefault("SERVERHUB_NO_NATIVE_WIFI", "1")
 # same IOMedia object; tests stub diskutil and expect it read on every call.
 # tests/test_disk_info_reuse.py turns the identity read back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_DISKID", "1")
+# The alias/failover loop keeps its last `ifconfig -a` output while a native
+# fingerprint of the interface state holds; tests stub ifconfig's answers.
+# tests/test_ifconfig_reuse.py turns the fingerprint back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_IFSTATE", "1")
