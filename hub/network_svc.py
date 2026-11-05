@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args, ifstate_native, route_native, wifi_native
+from hub import cli_args, icmp_native, ifstate_native, route_native, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -1874,7 +1874,9 @@ def _service_gateway_for_device(device: str) -> dict:
     return {"service": service_name, "gateway": gateway}
 
 
-def _probe_wired_device(device: str, timeout_ms: int, iface: dict | None = None) -> dict:
+def _probe_wired_device(
+    device: str, timeout_ms: int, iface: dict | None = None, *, native: bool = False,
+) -> dict:
     ip = _primary_ipv4_for_device(device, iface=iface)
     if not ip:
         return {"ok": False, "device": device, "ip": None, "gateway": None, "reason": "link or IPv4 not ready"}
@@ -1890,13 +1892,20 @@ def _probe_wired_device(device: str, timeout_ms: int, iface: dict | None = None)
             "reason": "the wired service has no valid gateway",
         }
     ms = _coerce_int(timeout_ms, 1200)
-    rc, out, err = _sh(
-        [
-            PING, "-c", "1", "-W", str(ms),
-            "-S", ip, gateway,
-        ],
-        timeout=max(3, ms // 1000 + 2),
-    )
+    if native and icmp_native.echo(ip, gateway, ms):
+        # The alias/failover loop's once-a-minute check: the same echo
+        # request ping would send, from the same source address, without the
+        # spawn.  Only a reply counts; anything else asks ping below, so a
+        # failed check keeps ping's own exit status and message.
+        rc, out, err = 0, "", ""
+    else:
+        rc, out, err = _sh(
+            [
+                PING, "-c", "1", "-W", str(ms),
+                "-S", ip, gateway,
+            ],
+            timeout=max(3, ms // 1000 + 2),
+        )
     return {
         "ok": rc == 0,
         "device": device,
@@ -1935,13 +1944,20 @@ def network_failover_tick(force: bool = False) -> dict:
             if name:
                 iface_map[name] = iface
 
+        # Read here, on the calling thread: fan_out may run the probes on pool
+        # threads, which never carry the loop's flag.  Passed only when set, so
+        # every other caller makes the same call as before (tests replace the
+        # probe with the old three-argument signature).
+        native_kwargs = {"native": True} if getattr(_loop_local, "reuse", False) else {}
+
         def probe(item) -> dict:
             """Never raises: `fan_out` re-raises on iteration, and losing the whole
             batch here would read as "no wired link" and switch Wi-Fi back on."""
             device = item["device"]
             try:
                 return _probe_wired_device(
-                    device, conf["probe_timeout_ms"], iface=iface_map.get(device)
+                    device, conf["probe_timeout_ms"], iface=iface_map.get(device),
+                    **native_kwargs,
                 )
             except _CONTROL_FLOW:
                 raise

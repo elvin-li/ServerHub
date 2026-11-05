@@ -95,3 +95,7 @@ os.environ.setdefault("SERVERHUB_NO_NATIVE_IFSTATE", "1")
 # entry (one RTM_GET message) is unchanged; tests stub route's answers.
 # tests/test_route_get_reuse.py turns the native read back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_ROUTE", "1")
+# The failover loop's gateway check sends its ICMP echo in-process and only
+# runs `ping` when no reply came; tests stub ping's answers.
+# tests/test_failover_icmp_native.py turns the native echo back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_ICMP", "1")
