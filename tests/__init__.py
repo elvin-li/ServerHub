@@ -91,3 +91,7 @@ os.environ.setdefault("SERVERHUB_NO_NATIVE_DISKID", "1")
 # fingerprint of the interface state holds; tests stub ifconfig's answers.
 # tests/test_ifconfig_reuse.py turns the fingerprint back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_IFSTATE", "1")
+# The alias pass keeps `route -n get`'s last answer while the kernel's route
+# entry (one RTM_GET message) is unchanged; tests stub route's answers.
+# tests/test_route_get_reuse.py turns the native read back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_ROUTE", "1")

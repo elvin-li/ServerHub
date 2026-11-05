@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from hub import cli_args, ifstate_native, wifi_native
+from hub import cli_args, ifstate_native, route_native, wifi_native
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -1527,9 +1527,42 @@ def find_ip_locations(ip: str, addresses: list | None = None) -> list[dict]:
     return found
 
 
+def _route_get(ip) -> tuple:
+    """``route -n get <ip>``'s answer, or on the loop its last one.
+
+    The alias pass asks this for every managed IP on every pass, and the
+    answer only changes when the kernel's route entry for the address does.
+    On the loop's thread the last answer is kept while
+    :func:`route_native.route_fingerprint` holds: the route's flags,
+    interface, gateway and addresses from one RTM_GET message, the same one
+    ``route`` sends (0.1 ms instead of a spawn).  The fingerprint is taken
+    before the spawn, a failed lookup is never kept, and the entry shares the
+    static listings' store, so :func:`_bust` drops it after every alias change
+    the panel makes.  Requests neither reuse nor store.
+    """
+    fingerprint = None
+    key = f"route:{ip}" if type(ip) is str else None
+    if key is not None and getattr(_loop_local, "reuse", False):
+        fingerprint = route_native.route_fingerprint(ip)
+        if fingerprint is not None:
+            with _static_lock:
+                hit = _static_store.get(key)
+            if (
+                hit is not None
+                and hit[0] == fingerprint
+                and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+            ):
+                return 0, hit[1], ""
+    rc, out, err = _sh([ROUTE, "-n", "get", ip], timeout=5)
+    if fingerprint is not None and type(rc) is int and rc == 0 and type(out) is str and out:
+        with _static_lock:
+            _static_store[key] = (fingerprint, out, time.monotonic())
+    return rc, out, err
+
+
 def _alias_local_route(ip: str) -> dict:
     """Return whether macOS considers an alias a real local address."""
-    rc, out, err = _sh([ROUTE, "-n", "get", ip], timeout=5)
+    rc, out, err = _route_get(ip)
     if _spawn_sentinel(rc, out, err) and _cli_gone(ROUTE):
         # A vanished /sbin/route made every lookup read "not found", so
         # POST /alias/auto/run tore the alias down and re-added it every
