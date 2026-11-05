@@ -72,10 +72,73 @@ class _Reader:
         self.type_of = fn(cf, "CFGetTypeID", ctypes.c_ulong, vp)
         self.number = fn(cf, "CFNumberGetValue", ctypes.c_bool, vp, ctypes.c_long, vp)
         self.t_number = fn(cf, "CFNumberGetTypeID", ctypes.c_ulong)()
+        self.matching = fn(iokit, "IOServiceMatching", vp, ctypes.c_char_p)
+        self.services = fn(
+            iokit, "IOServiceGetMatchingServices", ctypes.c_int, u32, vp, ctypes.POINTER(u32),
+        )
+        self.next = fn(iokit, "IOIteratorNext", u32, u32)
+        self.boolean = fn(cf, "CFBooleanGetValue", ctypes.c_bool, vp)
+        self.str_len = fn(cf, "CFStringGetLength", ctypes.c_long, vp)
+        self.str_max = fn(cf, "CFStringGetMaximumSizeForEncoding", ctypes.c_long, ctypes.c_long, u32)
+        self.str_get = fn(cf, "CFStringGetCString", ctypes.c_bool, vp, ctypes.c_char_p, ctypes.c_long, u32)
+        self.t_bool = fn(cf, "CFBooleanGetTypeID", ctypes.c_ulong)()
+        self.t_string = fn(cf, "CFStringGetTypeID", ctypes.c_ulong)()
         # Made once and kept for the process.
         self.size_key = cfstr(None, b"Size", _UTF8)
-        if not self.size_key:
+        self.whole_key = cfstr(None, b"Whole", _UTF8)
+        self.bsd_key = cfstr(None, b"BSD Name", _UTF8)
+        if not (self.size_key and self.whole_key and self.bsd_key):
             raise OSError("CFStringCreateWithCString failed")
+
+    def _text(self, ref) -> str | None:
+        size = self.str_max(self.str_len(ref), _UTF8) + 1
+        if size < 1 or size > 4096:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not self.str_get(ref, buf, size, _UTF8):
+            return None
+        return buf.value.decode("utf-8", "replace")
+
+    def _property(self, entry, key, kind):
+        ref = self.prop(entry, key, None, 0)
+        if not ref:
+            return None
+        try:
+            if self.type_of(ref) != kind:
+                return None
+            if kind == self.t_bool:
+                return bool(self.boolean(ref))
+            return self._text(ref)
+        finally:
+            self.release(ref)
+
+    def whole_disks(self) -> tuple | None:
+        matching = self.matching(b"IOMedia")
+        if not matching:
+            return None
+        iterator = ctypes.c_uint32(0)
+        # Consumes the matching dictionary whether it succeeds or not.
+        if self.services(0, matching, ctypes.byref(iterator)) != 0:
+            return None
+        found = []
+        try:
+            while True:
+                entry = self.next(iterator)
+                if not entry:
+                    break
+                try:
+                    if self._property(entry, self.whole_key, self.t_bool) is not True:
+                        continue
+                    name = self._property(entry, self.bsd_key, self.t_string)
+                    entry_id = ctypes.c_uint64(0)
+                    if not name or self.entry_id(entry, ctypes.byref(entry_id)) != 0:
+                        return None
+                    found.append((name, entry_id.value))
+                finally:
+                    self.release_object(entry)
+        finally:
+            self.release_object(iterator.value)
+        return tuple(sorted(found))
 
     def identity(self, name: str) -> tuple | None:
         matching = self.bsd_matching(0, 0, name.encode())
@@ -140,6 +203,26 @@ def media_identity(device) -> tuple | None:
         return None
     try:
         return reader.identity(name)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+
+
+def whole_disks() -> tuple | None:
+    """``((bsd name, registry entry ID), ...)`` of every whole-disk IOMedia, sorted.
+
+    Physical disks, synthesized APFS containers and attached disk images
+    alike: any disk that appears, goes or is replaced changes the answer.
+    None when it cannot tell (the same cases as :func:`media_identity`).
+    """
+    if os.environ.get("SERVERHUB_NO_NATIVE_DISKID") or not _ON_MACOS:
+        return None
+    reader = _get_reader()
+    if reader is None:
+        return None
+    try:
+        return reader.whole_disks()
     except _CONTROL_FLOW:
         raise
     except BaseException:

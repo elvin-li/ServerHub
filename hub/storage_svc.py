@@ -874,6 +874,40 @@ _DISK_INFO_REUSE_MAX = 6 * 3600.0
 _disk_info_lock = threading.Lock()
 #: device node -> (IOMedia identity, fields, monotonic time they were read)
 _disk_info_store: dict[str, tuple] = {}
+#: (whole-disk set, ``diskutil list physical`` output, monotonic time read)
+_physical_store: list = []
+
+
+def _physical_listing() -> tuple:
+    """``diskutil list physical``, or its last output while the same disks exist.
+
+    Every SMART refresh listed the physical disks again (17 ms of child CPU
+    here), though the answer only changes when a disk appears, goes or is
+    replaced.  :func:`disk_identity.whole_disks` names every whole disk the
+    kernel has -- physical, synthesized and disk images, with their registry
+    entry IDs -- in half a millisecond, so the last listing is kept while
+    that set holds.  The set is taken before the spawn; a failed listing is
+    never kept; :func:`invalidate_smart` drops it.
+    """
+    fingerprint = disk_identity.whole_disks()
+    if fingerprint is not None:
+        with _disk_info_lock:
+            hit = _physical_store[0] if _physical_store else None
+        if (
+            hit is not None
+            and hit[0] == fingerprint
+            and time.monotonic() - hit[2] < _DISK_INFO_REUSE_MAX
+        ):
+            return 0, hit[1], ""
+    rc, out, err = _spawn(["/usr/sbin/diskutil", "list", "physical"], 10)
+    if (
+        fingerprint is not None
+        and type(rc) is int and rc == 0
+        and type(out) is str and "/dev/disk" in out
+    ):
+        with _disk_info_lock:
+            _physical_store[:] = [(fingerprint, out, time.monotonic())]
+    return rc, out, err
 
 
 def _apply_disk_info(dev: str, info: dict) -> None:
@@ -1102,7 +1136,7 @@ def smart_devices() -> list:
     """
     # _spawn as well as _rc_int: a raising runner (or a wrong-shape answer)
     # used to blow the bare unpack itself, one seam before the rc guard.
-    rc, out, _ = _spawn(["/usr/sbin/diskutil", "list", "physical"], 10)
+    rc, out, _ = _physical_listing()
     out = _as_text(out)
     disk_ids = []
     # _rc_int, not a bare compare: an rc-subclass ``__eq__`` bomb from a
@@ -1136,6 +1170,7 @@ def invalidate_smart() -> None:
     # keeps its IOMedia object, so its identity alone would not catch it.
     with _disk_info_lock:
         _disk_info_store.clear()
+        _physical_store.clear()
 
 
 def storage_overview() -> dict:
