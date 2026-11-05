@@ -83,3 +83,7 @@ if "SERVERHUB_TESTS_KEEP_HOME" not in os.environ:
 # `networksetup -getairportpower`; tests stub networksetup's answer.
 # tests/test_wifi_power_native.py turns the native read back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_WIFI", "1")
+# SMART probes reuse a disk's last `diskutil info` answer while IOKit names the
+# same IOMedia object; tests stub diskutil and expect it read on every call.
+# tests/test_disk_info_reuse.py turns the identity read back on.
+os.environ.setdefault("SERVERHUB_NO_NATIVE_DISKID", "1")
