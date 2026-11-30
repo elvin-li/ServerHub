@@ -63,6 +63,12 @@ class XiaomiHubServiceTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"SERVERHUB_XIAOMIHUB_DIR": str(root)}),
                 mock.patch.object(apple_container, "inventory", return_value=inv),
                 mock.patch.object(xiaomihub_svc, "port_open", return_value=True),
+                mock.patch.object(xiaomihub_svc, "host_ip", return_value="192.168.1.206"),
+                mock.patch.object(
+                    xiaomihub_svc,
+                    "resolve_value",
+                    side_effect=lambda s: s.replace("{host}", "192.168.1.206"),
+                ),
             ):
                 st = xiaomihub_svc.status(force=True)
             self.assertTrue(st["installed"])
@@ -71,6 +77,8 @@ class XiaomiHubServiceTests(unittest.TestCase):
             self.assertIn("192.168.1.129", st["detail"])
             self.assertTrue(st["hostd"]["running"])
             self.assertEqual(st["policy"]["ALLOW_SECONDARY"], "1")
+            self.assertEqual(st["urls"]["geek_ui"], "http://192.168.1.206:18086")
+            self.assertEqual(st["urls"]["identity"], "http://192.168.1.206:18088/identity")
 
     def test_status_warns_when_hostd_stopped(self):
         with tempfile.TemporaryDirectory() as tmp:

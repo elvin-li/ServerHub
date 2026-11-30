@@ -16,17 +16,19 @@
           <a
             v-if="xiaomihub.urls?.geek_ui"
             class="btn-link"
-            :href="xiaomihub.urls.geek_ui"
+            :href="finiteText(xiaomihub.urls.geek_ui, '')"
+            :title="finiteText(xiaomihub.urls.geek_ui, '')"
             target="_blank"
             rel="noopener noreferrer"
-          >{{ t('apple_container.xh_geek_ui') }} :18086</a>
+          >{{ t('apple_container.xh_geek_ui') }} · {{ finiteText(hostPortLabel(xiaomihub.urls.geek_ui, 18086)) }}</a>
           <a
             v-if="xiaomihub.urls?.identity"
             class="btn-link"
-            :href="xiaomihub.urls.identity"
+            :href="finiteText(xiaomihub.urls.identity, '')"
+            :title="finiteText(xiaomihub.urls.identity, '')"
             target="_blank"
             rel="noopener noreferrer"
-          >{{ t('apple_container.xh_identity') }} :18088</a>
+          >{{ t('apple_container.xh_identity') }} · {{ finiteText(hostPortLabel(xiaomihub.urls.identity, 18088)) }}</a>
           <button type="button" :disabled="busy" @click="showXiaomiLogs">{{ t('docker.logs') }}</button>
           <button
             v-if="xiaomihub.state === 'stopped'"
@@ -177,6 +179,15 @@ function xhStateLabel(state) {
   if (state === 'ok') return t('apple_container.running')
   if (state === 'warn') return t('apple_container.attention')
   return t('apple_container.stopped')
+}
+
+function hostPortLabel(url, fallbackPort) {
+  try {
+    const parsed = new URL(String(url || ''))
+    if (parsed.host) return parsed.host
+  } catch {}
+  const host = typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '127.0.0.1'
+  return `${host}:${fallbackPort}`
 }
 
 function stripAnsi(text) {

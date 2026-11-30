@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from hub import apple_container
+from hub.host_address import host_ip, resolve_value
 from hub.paths import user_home
 from hub.util import port_open, read_text_capped, run_capped, tail_file_lines
 
@@ -154,8 +155,15 @@ def status(*, force: bool = False) -> dict:
     except OSError:
         role = ""
 
-    geek_ok = bool(port_open(18086, host="127.0.0.1", timeout=0.3))
-    luci_ok = bool(port_open(18088, host="127.0.0.1", timeout=0.3))
+    lan_host = host_ip()
+    geek_ok = bool(
+        port_open(18086, host=lan_host, timeout=0.3)
+        or port_open(18086, host="127.0.0.1", timeout=0.3)
+    )
+    luci_ok = bool(
+        port_open(18088, host=lan_host, timeout=0.3)
+        or port_open(18088, host="127.0.0.1", timeout=0.3)
+    )
 
     primary_ip = primary.get("ip") if isinstance(primary, dict) else None
     if not engine_up:
@@ -202,8 +210,8 @@ def status(*, force: bool = False) -> dict:
             "luci": {"port": 18088, "open": luci_ok},
         },
         "urls": {
-            "geek_ui": "http://127.0.0.1:18086",
-            "identity": "http://127.0.0.1:18088/identity",
+            "geek_ui": resolve_value("http://{host}:18086"),
+            "identity": resolve_value("http://{host}:18088/identity"),
         },
     }
 
