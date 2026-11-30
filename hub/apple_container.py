@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import sys
 import threading
 import time
 
+import psutil
+
 from hub.util import run_capped
+
+log = logging.getLogger("serverhub.apple_container")
 
 _INV_TTL = 15.0
 _snap_lock = threading.Lock()
@@ -96,3 +101,67 @@ def inventory(kind: str, *, force: bool = False) -> list | None:
     with _snap_lock:
         _snap_cache[kind] = (time.monotonic(), [dict(item) for item in result])
     return result
+
+
+def _buildkit_runtime_age() -> float | None:
+    """Return uptime in seconds of a running buildkit VM, or None if stopped.
+
+    Inspects in-memory process metadata via psutil without spawning any CLI or
+    touching disk.
+    """
+    now = time.time()
+    for proc in psutil.process_iter(["name", "create_time"]):
+        try:
+            name = proc.info.get("name") or ""
+            if not name.startswith("container-runtime"):
+                continue
+            cmd = proc.cmdline()
+            for idx, arg in enumerate(cmd[:-1]):
+                if arg == "--uuid" and cmd[idx + 1] == "buildkit":
+                    ctime = float(proc.info.get("create_time") or now)
+                    return max(0.0, now - ctime)
+        except (psutil.Error, OSError, ValueError, TypeError):
+            continue
+    return None
+
+
+def _build_client_active() -> bool:
+    """True if any `container ... build` CLI process is currently running."""
+    for proc in psutil.process_iter(["name"]):
+        try:
+            name = proc.info.get("name") or ""
+            if name != "container":
+                continue
+            cmd = proc.cmdline()
+            if "build" in cmd[1:]:
+                return True
+        except (psutil.Error, OSError):
+            continue
+    return False
+
+
+def reap_idle_buildkit(*, min_age_s: float = 180.0) -> bool:
+    """Stop the Apple `buildkit` builder VM when it has been left idle.
+
+    `container build` auto-starts a 2 CPU / 2 GiB `buildkit` VM and leaves it
+    running indefinitely after the build finishes.  Keeping the container in
+    `stopped` state (rather than deleting it) reclaims all RAM/CPU while
+    avoiding layer re-extraction writes on the next build.
+    """
+    if sys.platform != "darwin":
+        return False
+    age = _buildkit_runtime_age()
+    if age is None or age < min_age_s:
+        return False
+    if _build_client_active():
+        return False
+    if min_age_s > 0:
+        time.sleep(1.5)
+        if _build_client_active():
+            return False
+    rc, _ = run("builder", "stop", timeout=20, cap=4096)
+    if rc == 0:
+        invalidate()
+        log.info("stopped idle Apple container buildkit (up %.0fs)", age)
+        return True
+    return False

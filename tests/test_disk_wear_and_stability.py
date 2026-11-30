@@ -181,6 +181,42 @@ class AppleContainerHardeningTests(unittest.TestCase):
             self.assertEqual(len(apple_container.inventory("containers")), 1)
             self.assertEqual(reader.call_count, 2)
 
+    def test_reap_idle_buildkit_guards_and_stops(self):
+        with (
+            mock.patch.object(apple_container.sys, "platform", "darwin"),
+            mock.patch.object(apple_container, "_buildkit_runtime_age", return_value=None),
+            mock.patch.object(apple_container, "run") as runner,
+        ):
+            self.assertFalse(apple_container.reap_idle_buildkit())
+            runner.assert_not_called()
+
+        with (
+            mock.patch.object(apple_container.sys, "platform", "darwin"),
+            mock.patch.object(apple_container, "_buildkit_runtime_age", return_value=45.0),
+            mock.patch.object(apple_container, "run") as runner,
+        ):
+            self.assertFalse(apple_container.reap_idle_buildkit(min_age_s=180.0))
+            runner.assert_not_called()
+
+        with (
+            mock.patch.object(apple_container.sys, "platform", "darwin"),
+            mock.patch.object(apple_container, "_buildkit_runtime_age", return_value=600.0),
+            mock.patch.object(apple_container, "_build_client_active", return_value=True),
+            mock.patch.object(apple_container, "run") as runner,
+        ):
+            self.assertFalse(apple_container.reap_idle_buildkit(min_age_s=0.0))
+            runner.assert_not_called()
+
+        with (
+            mock.patch.object(apple_container.sys, "platform", "darwin"),
+            mock.patch.object(apple_container, "_buildkit_runtime_age", return_value=600.0),
+            mock.patch.object(apple_container, "_build_client_active", return_value=False),
+            mock.patch.object(apple_container.time, "sleep"),
+            mock.patch.object(apple_container, "run", return_value=(0, "stopped")) as runner,
+        ):
+            self.assertTrue(apple_container.reap_idle_buildkit(min_age_s=180.0))
+            runner.assert_called_once_with("builder", "stop", timeout=20, cap=4096)
+
 
 if __name__ == "__main__":
     unittest.main()

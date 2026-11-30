@@ -229,6 +229,11 @@ def run_action(action: str) -> tuple[int, str]:
         cwd=str(root_dir()),
         cap=16_384,
     )
+    if action == "rebuild":
+        try:
+            apple_container.reap_idle_buildkit(min_age_s=0.0)
+        except Exception:
+            pass
     apple_container.invalidate()
     try:
         from hub.status import invalidate_status

@@ -689,6 +689,13 @@ def _loop(interval: int = 90):
                     raise
                 except BaseException:
                     pass
+            try:
+                from hub import apple_container
+                apple_container.reap_idle_buildkit()
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                pass
         except _CONTROL_FLOW:
             raise
         except BaseException:
