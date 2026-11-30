@@ -1,7 +1,9 @@
 """Service alert engine + optional Home Assistant notify."""
 from __future__ import annotations
 
+import copy
 import json
+import os
 import re
 import threading
 import time
@@ -53,12 +55,25 @@ def _capped_json_int(text):
         return None
 
 
+_state_cache_lock = threading.Lock()
+_state_cache: tuple[tuple[str, int, int, int] | None, dict | None] = (None, None)
+
+
 def _load_state() -> dict:
+    global _state_cache
     try:
         # Path.exists() only swallows ENOENT/ELOOP.  EIO/ESTALE on a dying
         # mount used to raise out of GET /api/alerts and POST /api/alerts/check.
-        if not STATE_FILE.exists():
-            return {}
+        st = os.stat(STATE_FILE)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return {}
+    sig = (str(STATE_FILE), st.st_mtime_ns, st.st_size, st.st_ino)
+    with _state_cache_lock:
+        if _state_cache[0] == sig and _state_cache[1] is not None:
+            return copy.deepcopy(_state_cache[1])
+    try:
         data = safe_json_loads(
             read_text_capped(STATE_FILE, _STATE_CAP), parse_int=_capped_json_int
         )
@@ -76,7 +91,10 @@ def _load_state() -> dict:
     # matched what the next save wrote — the state "changed" on every sweep
     # (an SSD rewrite each pass) while the surrogate sat on disk.
     cleaned = _jsonable_alert(data)
-    return cleaned if _isa(cleaned, dict) else {}
+    result = cleaned if _isa(cleaned, dict) else {}
+    with _state_cache_lock:
+        _state_cache = (sig, copy.deepcopy(result))
+    return result
 
 
 def _save_state(st: dict):
@@ -101,7 +119,7 @@ def _save_state(st: dict):
     # symlink cannot redirect the write, then atomic replace onto the live file.
     secure_io.drop_leftover_nonfile(STATE_FILE)
     try:
-        secure_io.replace_bytes(STATE_FILE, payload.encode("utf-8"))
+        secure_io.replace_bytes(STATE_FILE, payload.encode("utf-8"), fsync=False)
     except FileExistsError:
         # Planted tmp symlink must surface — swallowing it used to look like a
         # quiet no-op while alert state never landed on disk.
@@ -154,7 +172,9 @@ def _append_alert(alert: dict):
             if len(lines) >= MAX_ALERTS:
                 # Atomic trim: a crash mid-write_text used to empty the trail.
                 payload = "\n".join(lines[-MAX_ALERTS:]) + "\n"
-                secure_io.replace_bytes(ALERTS_FILE, payload.encode("utf-8"))
+                secure_io.replace_bytes(
+                    ALERTS_FILE, payload.encode("utf-8"), fsync=False
+                )
         except OSError:
             pass
 
@@ -1273,8 +1293,13 @@ def _check_smart_health(prev: dict, new_state: dict, now: int) -> list:
             prev_tokens = set(str(last_details.get(key) or "").split(" · "))
             # Missing stamp is not growth: first-seen fires via `old != level`,
             # and a freshly upgraded state file must not re-siren a known warn.
+            # Gate temperature-only re-additions on cooldown so a drive bouncing
+            # 59C <-> 60C does not spam alerts.jsonl and alert_state.json; real
+            # counter growth (e.g. reallocated sectors) still fires immediately.
+            new_tokens = [t for t in stable_tokens if t not in prev_tokens]
             grew = key in last_details and any(
-                t not in prev_tokens for t in stable_tokens
+                (not t.startswith("temp")) or (now - last_t) >= cooldown
+                for t in new_tokens
             )
             fatal = level == "down"
             if old != level or grew or (fatal and (now - last_t) >= cooldown):

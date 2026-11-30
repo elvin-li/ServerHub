@@ -147,6 +147,28 @@ def _script_argv(command) -> list[str]:
     return checked
 
 
+def _apple_script_action(meta: dict, action: str):
+    apple_name = meta.get("apple_container")
+    if not (_isinst(apple_name, str) and apple_name.strip()):
+        return None
+    safe_name = cli_args.require_positional(apple_name.strip(), label="container name")
+    if safe_name == "xiaomihub":
+        from hub import xiaomihub_svc
+        if xiaomihub_svc.is_installed() and action in ("start", "stop", "restart"):
+            rc, out = xiaomihub_svc.run_action(action)
+            return rc, out if rc == 0 else "", "" if rc == 0 else (out or "XiaomiHub operation failed")
+    if not meta.get("start") and not meta.get("stop") and action in ("start", "stop", "restart"):
+        from hub import apple_container
+        if action == "restart":
+            apple_container.run("stop", safe_name, timeout=25, cap=4096)
+            rc, out = apple_container.run("start", safe_name, timeout=25, cap=4096)
+        else:
+            rc, out = apple_container.run(action, safe_name, timeout=25, cap=4096)
+        apple_container.invalidate()
+        return rc, out if rc == 0 else "", "" if rc == 0 else (out or "Apple container operation failed")
+    return None
+
+
 def _launchctl(args: list[str]):
     """Run a state-changing `launchctl` subcommand and drop the shared listing.
 
@@ -514,6 +536,9 @@ def run_action(target, action):
                 return rc, o or "OrbStack stopped", e
             return sh(["/usr/bin/osascript", "-e", 'quit app "OrbStack"'], timeout=20)
     if kind == "script":
+        apple_res = _apple_script_action(meta, action)
+        if apple_res is not None:
+            return apple_res
         if action in ("stop", "restart") and meta.get("stop"):
             sh(_script_argv(meta["stop"]), timeout=30)
             time.sleep(1)

@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from hub import catalog_remote
 from hub import cli_args
 from hub import secure_io
-from hub.docker_cli import _jsonable, cli_on_disk, engine_up, looks_cli_vanished, looks_engine_down
+from hub.docker_cli import _jsonable, engine_up, looks_cli_vanished, looks_engine_down
 from hub.errors import CODES, api_error, soft_fail
 from hub.host_address import host_ip
 from hub.paths import BASE, DOCKER, user_home

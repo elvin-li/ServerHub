@@ -9,6 +9,7 @@ import logging
 import os
 import queue
 import re
+import selectors
 import socket
 import stat
 import subprocess
@@ -25,6 +26,8 @@ from hub.proc_names import process_named
 log = logging.getLogger("serverhub.util")
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
+_ORIG_SUBPROCESS_RUN = subprocess.run
+_PIPE_READ_CHUNK = 65536
 
 def _isinst(value, types) -> bool:
     """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
@@ -1063,6 +1066,126 @@ class discard_on_exit:
         return False
 
 
+def _run_pipe_bounded(
+    cmd,
+    *,
+    timeout,
+    env=None,
+    cwd=None,
+    shell: bool = False,
+    merge_stderr: bool = False,
+    mode: str = "head",
+    cap: int = 2048,
+    detect_truncation: bool = False,
+) -> tuple[int, bytes, bytes, bool]:
+    """Run *cmd* over kernel pipes with O(*cap*) memory and zero temp-file IO.
+
+    Drains stdout/stderr continuously via ``selectors`` so a chatty child can
+    never block on a full pipe buffer or grow panel RSS past *cap*, while
+    avoiding the APFS inode/directory metadata writes of ``TemporaryFile`` on
+    every spawn.
+    """
+    cap = max(1, int(cap))
+    deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+    stderr_target = subprocess.STDOUT if merge_stderr else subprocess.PIPE
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=stderr_target,
+        shell=shell,
+        env=env,
+        cwd=cwd,
+    )
+    bufs = {"out": bytearray(), "err": bytearray()}
+    truncated = False
+    sel = selectors.DefaultSelector()
+    try:
+        if proc.stdout is not None:
+            sel.register(proc.stdout, selectors.EVENT_READ, "out")
+        if not merge_stderr and proc.stderr is not None:
+            sel.register(proc.stderr, selectors.EVENT_READ, "err")
+        while sel.get_map():
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    partial = bytes(bufs["out"][-cap:] if mode == "tail" else bufs["out"])
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=partial)
+            else:
+                rem = None
+            events = sel.select(timeout=rem)
+            if not events:
+                if deadline is not None and time.monotonic() >= deadline:
+                    partial = bytes(bufs["out"][-cap:] if mode == "tail" else bufs["out"])
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=partial)
+                continue
+            for key, _ in events:
+                try:
+                    chunk = os.read(key.fd, _PIPE_READ_CHUNK)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    try:
+                        key.fileobj.close()
+                    except OSError:
+                        pass
+                    continue
+                tag = key.data
+                buf = bufs[tag]
+                if mode == "head":
+                    if len(buf) < cap:
+                        take = cap - len(buf)
+                        buf.extend(chunk[:take])
+                        if detect_truncation and tag == "out" and len(chunk) > take:
+                            truncated = True
+                    elif detect_truncation and tag == "out":
+                        truncated = True
+                else:
+                    if len(chunk) >= cap:
+                        buf[:] = chunk[-cap:]
+                    else:
+                        buf.extend(chunk)
+                        if len(buf) > cap * 2:
+                            del buf[:-cap]
+        if deadline is not None:
+            rem = max(0.0, deadline - time.monotonic())
+            rc = proc.wait(timeout=rem)
+        else:
+            rc = proc.wait()
+        if mode == "tail" and len(bufs["out"]) > cap:
+            del bufs["out"][:-cap]
+        return rc, bytes(bufs["out"]), bytes(bufs["err"]), truncated
+    except BaseException:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1)
+        except BaseException:
+            pass
+        raise
+    finally:
+        for key in list(sel.get_map().values()):
+            try:
+                sel.unregister(key.fileobj)
+            except BaseException:
+                pass
+            try:
+                key.fileobj.close()
+            except OSError:
+                pass
+        sel.close()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
 def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
     """Run *cmd* and keep at most *cap* trailing bytes of combined output.
 
@@ -1080,6 +1203,20 @@ def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
         raise
     except BaseException:
         pass
+    if subprocess.run is _ORIG_SUBPROCESS_RUN:
+        try:
+            rc, out_b, _, _ = _run_pipe_bounded(
+                argv, timeout=timeout, env=utf8_env(env), cwd=cwd,
+                merge_stderr=True, mode="tail", cap=cap,
+            )
+            return rc, out_b.decode("utf-8", "replace")
+        except subprocess.TimeoutExpired as exc:
+            out_b = exc.output if isinstance(exc.output, (bytes, bytearray)) else b""
+            return -1, out_b.decode("utf-8", "replace")
+        except FileNotFoundError:
+            return -1, "not found"
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            return -1, _exc_text(exc, cap)
     with tempfile.TemporaryFile() as out, discard_on_exit(out):
         try:
             p = subprocess.run(
@@ -1125,6 +1262,24 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
     argv = as_argv(cmd)
     if argv is None:
         return -1, b"", b"invalid argv"
+    if runner is None and subprocess.run is _ORIG_SUBPROCESS_RUN:
+        try:
+            rc, out_b, _, truncated = _run_pipe_bounded(
+                argv, timeout=timeout, env=utf8_env(),
+                merge_stderr=False, mode="head", cap=cap, detect_truncation=True,
+            )
+            if truncated:
+                return -1, b"", b"truncated"
+            return rc, out_b, b""
+        except subprocess.TimeoutExpired:
+            _log_once("timeout", cmd, "command timed out: %s")
+            return -1, b"", b"timeout"
+        except FileNotFoundError:
+            _log_once("missing", cmd, "command not found: %s")
+            return -1, b"", b"not found"
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            _log_once("error", cmd, "command failed: %s")
+            return -1, b"", _exc_text(exc).encode("utf-8", "replace")[:200]
     run = runner or subprocess.run
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
@@ -1351,6 +1506,26 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
         raise
     except BaseException:
         pass
+    if subprocess.run is _ORIG_SUBPROCESS_RUN:
+        try:
+            rc, out_b, err_b, _ = _run_pipe_bounded(
+                cmd, timeout=timeout, shell=shell, env=utf8_env(env),
+                merge_stderr=False, mode="head", cap=_SH_CAP,
+            )
+            return (
+                rc,
+                out_b.decode("utf-8", "replace").strip(),
+                err_b.decode("utf-8", "replace").strip(),
+            )
+        except subprocess.TimeoutExpired:
+            _log_once("timeout", cmd, "command timed out: %s")
+            return -1, "", "timeout"
+        except FileNotFoundError:
+            _log_once("missing", cmd, "command not found: %s")
+            return -1, "", "not found"
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            _log_once("error", cmd, "command failed: %s")
+            return -1, "", _exc_text(exc)
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
                 discard_on_exit(out, err):

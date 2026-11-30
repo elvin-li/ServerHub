@@ -504,6 +504,26 @@ const IMAGE_REMOVE_TIMEOUT = 130000
 const VOLUME_REMOVE_TIMEOUT = 70000
 const CONTAINER_RUN_TIMEOUT = 190000
 
+export const appleInventory = (type, force = false) =>
+  json(`/api/containers/apple/inventory/${asUri(type)}${force ? '?force=true' : ''}`)
+export const appleLogs = (name) => json(`/api/containers/apple/logs/${asUri(name)}`)
+export const appleAction = (name, action) =>
+  json(
+    `/api/containers/apple/action/${asUri(name)}/${asUri(action)}`,
+    { method: 'POST' },
+    action === 'restart' ? 120000 : DEFAULT_TIMEOUT,
+  )
+export const appleXiaomiHubStatus = (force = false) =>
+  json(`/api/containers/apple/xiaomihub${force ? '?force=true' : ''}`)
+export const appleXiaomiHubAction = (action) =>
+  json(
+    `/api/containers/apple/xiaomihub/action/${asUri(action)}`,
+    { method: 'POST' },
+    action === 'rebuild' ? 320000 : 120000,
+  )
+export const appleXiaomiHubLogs = (tail = 80) =>
+  json(`/api/containers/apple/xiaomihub/logs?tail=${encodeURIComponent(tail)}`)
+
 export const getContainers = (stats = true) =>
   json(`/api/containers?stats=${stats ? 'true' : 'false'}`)
 export const containerAction = (name, action) =>

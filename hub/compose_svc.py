@@ -11,7 +11,7 @@ import yaml
 from hub import cli_args, secure_io
 from hub.containers_svc import _field_text, _plain_job, _stack_paths
 from hub.docker_cli import (
-    _isa, _rc_int, cli_on_disk, engine_up, looks_cli_vanished, looks_engine_down,
+    _isa, _rc_int, engine_up, looks_cli_vanished, looks_engine_down,
 )
 from hub.errors import api_error, exc_detail, soft_fail
 from hub.paths import DOCKER, user_home

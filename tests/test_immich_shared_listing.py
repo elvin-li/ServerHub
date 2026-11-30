@@ -151,6 +151,23 @@ class RunChecksTests(_Shared):
         return {check["id"]: (check["ok"], check["detail"])
                 for check in result["checks"] if check["id"].startswith("immich_ct_")}
 
+    def test_apple_runtime_uses_its_own_listing(self):
+        with (
+            mock.patch.object(immich_svc, "cfg", return_value={"settings": {"container_engine": "apple"}}),
+            mock.patch.object(immich_svc.apple_container, "inventory", return_value=[
+                {"name": "immich_server", "state": "running"},
+                {"name": "immich_redis", "state": "stopped"},
+            ]) as inventory,
+            mock.patch.object(immich_svc, "engine_up", side_effect=AssertionError("Docker queried")),
+        ):
+            result = immich_svc.run_checks(force=True)
+        inventory.assert_called_once_with("containers")
+        self.assertEqual(self._containers(result), {
+            "immich_ct_immich_server": (True, "running"),
+            "immich_ct_immich_redis": (False, "stopped"),
+        })
+        self.assertEqual(self._filtered(), [])
+
     def test_one_listing_answers_both_containers(self):
         self._docker()
         result = immich_svc.run_checks(force=True)

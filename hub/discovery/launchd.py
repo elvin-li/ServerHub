@@ -27,6 +27,8 @@ from hub.service_signatures import configured_signatures, identify
 from hub.stale_runtime import pid_exe_path
 from hub.util import fan_out, port_open, read_bytes_capped
 
+_ORIG_PORT_OPEN = port_open
+
 #: Leftover multi-MB LaunchAgent plist used to OOM GET /api/status.
 _PLIST_CAP = 256 * 1024
 #: Match adaptive._PROBE_TIMEOUT_S: a local UI answers in milliseconds, and
@@ -65,8 +67,21 @@ def _isinst(value, types) -> bool:
 
 
 
-def _tls_alive(port) -> bool:
-    """True when loopback:*port* completes a TLS handshake.
+def _lan_fallback_host() -> str | None:
+    try:
+        from hub.host_address import host_ip
+        ip = host_ip()
+        if _isinst(ip, str) and ip and ip not in ("127.0.0.1", "localhost", "::1"):
+            return ip
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    return None
+
+
+def _tls_alive(port, host: str = "127.0.0.1") -> bool:
+    """True when *host*:*port* completes a TLS handshake.
 
     Sunshine (and other TLS-only UIs) close a plaintext GET without a status
     line, so a header probe looks dead while ``https://127.0.0.1:*port*/``
@@ -75,10 +90,10 @@ def _tls_alive(port) -> bool:
     """
     try:
         with socket.create_connection(
-            ("127.0.0.1", int(port)), timeout=_TLS_TIMEOUT,
+            (host, int(port)), timeout=_TLS_TIMEOUT,
         ) as raw:
             raw.settimeout(_TLS_TIMEOUT)
-            with _TLS_CTX.wrap_socket(raw, server_hostname="127.0.0.1"):
+            with _TLS_CTX.wrap_socket(raw, server_hostname=host):
                 return True
     except _CONTROL_FLOW:
         raise
@@ -86,20 +101,42 @@ def _tls_alive(port) -> bool:
         return False
 
 
+def _http_alive_on(host: str, port_n: int) -> tuple[bool, bool]:
+    """Return ``(alive, refused)`` for an HTTP/TLS probe on *host*:*port_n*."""
+    timed_out = False
+    head = b""
+    try:
+        with socket.create_connection(
+            (host, port_n), timeout=_HTTP_TIMEOUT,
+        ) as sock:
+            sock.settimeout(_HTTP_TIMEOUT)
+            sock.sendall(_HTTP_REQ.format(port=port_n).encode())
+            try:
+                head = sock.recv(256)
+            except (TimeoutError, socket.timeout):
+                timed_out = True
+    except (TimeoutError, socket.timeout):
+        return False, False
+    except ConnectionRefusedError:
+        return False, True
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return (_tls_alive(port_n) if host == "127.0.0.1" else _tls_alive(port_n, host=host)), False
+    if timed_out:
+        return False, False
+    if _classify_head(head):
+        return True, False
+    if head:
+        # Spoke something that is not HTTP or TLS.  Do not spend a handshake
+        # timeout confirming it — Redis on a URL override would hang here.
+        return False, False
+    return (_tls_alive(port_n) if host == "127.0.0.1" else _tls_alive(port_n, host=host)), False
+
+
 def _http_alive(port) -> bool:
-    """True when anything HTTP or TLS answers on loopback:*port*.
-
-    401/403/421 count as alive: the status line is proof the daemon is
-    talking.  A timeout on the plaintext probe is dead without a TLS retry —
-    that is the ESPHome-on-deleted-python hang, and stacking a second wait
-    would stall every status poll.  Bytes that are neither HTTP nor TLS
-    (Redis ``-ERR``) are also dead without a handshake: adaptive already
-    measured that cost on non-web ports.
-
-    TLS-only daemons (Sunshine :47990) close plaintext immediately with no
-    useful bytes; those fall through to a handshake.  Always ``127.0.0.1``,
-    never the public HTTPS URL — this is "is the daemon talking", not "can
-    the world reach it".
+    """True when anything HTTP or TLS answers on loopback:*port* (or LAN IP if
+    the daemon explicitly bound to the host's LAN interface instead of loopback).
     """
     try:
         port_n = int(port)
@@ -110,33 +147,17 @@ def _http_alive(port) -> bool:
         # ValueError.  This probe runs behind ``fan_out``, which re-raises
         # and would empty GET /api/status rather than skip one agent.
         return False
-    timed_out = False
-    head = b""
-    try:
-        with socket.create_connection(
-            ("127.0.0.1", port_n), timeout=_HTTP_TIMEOUT,
-        ) as sock:
-            sock.settimeout(_HTTP_TIMEOUT)
-            sock.sendall(_HTTP_REQ.format(port=port_n).encode())
-            try:
-                head = sock.recv(256)
-            except (TimeoutError, socket.timeout):
-                timed_out = True
-    except (TimeoutError, socket.timeout):
-        return False
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return _tls_alive(port_n)
-    if timed_out:
-        return False
-    if _classify_head(head):
+    alive, refused = _http_alive_on("127.0.0.1", port_n)
+    if alive:
         return True
-    if head:
-        # Spoke something that is not HTTP or TLS.  Do not spend a handshake
-        # timeout confirming it — Redis on a URL override would hang here.
-        return False
-    return _tls_alive(port_n)
+    if refused:
+        lan_ip = _lan_fallback_host()
+        if lan_ip:
+            lan_alive, _ = _http_alive_on(lan_ip, port_n)
+            if lan_alive:
+                return True
+        return _tls_alive(port_n)
+    return False
 
 
 def _http_answering(label: str, alive: bool) -> bool:
@@ -182,7 +203,13 @@ def launchctl_table():
 def _probe_port(port) -> bool | None:
     """Port reachability that never raises, for use inside the pool."""
     try:
-        return port_open(port)
+        if port_open(port):
+            return True
+        if port_open is _ORIG_PORT_OPEN:
+            lan_ip = _lan_fallback_host()
+            if lan_ip:
+                return port_open(port, host=lan_ip)
+        return False
     except _CONTROL_FLOW:
         raise
     except BaseException:

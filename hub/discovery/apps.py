@@ -260,5 +260,6 @@ def collect_scripts():
                       "links": s.get("links"),
                       "ports": list(ports),
                       "actions": acts,
-                      "adopted": bool(s.get("adopted_from"))})
+                      "adopted": bool(s.get("adopted_from")),
+                      **({"apple_container": s["apple_container"]} if "apple_container" in s else {})})
     return items

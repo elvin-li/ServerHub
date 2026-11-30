@@ -17,7 +17,7 @@ this sweep found still broken sits behind PUT /api/identity:
   still-present CLI that printed exactly "not found" keeps its raw shape.
 
 * **A lone-surrogate computer name sailed past validation.**  The control-
-  character check passes ``\ud800`` (ord 0xD800), so the surrogate reached
+  character check passes ``\\ud800`` (ord 0xD800), so the surrogate reached
   the scutil argv and died as a spawn-level UnicodeEncodeError dressed up
   as the administrator-privileges message.  No encoder (argv, Bonjour,
   JSON) can carry a lone surrogate, so it is ``identity.bad_name`` now.

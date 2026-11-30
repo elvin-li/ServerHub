@@ -93,7 +93,7 @@
           </div>
         </nav>
         <div class="top-status" v-if="counts">
-          <span class="pill" :class="engineClass">{{ t('top.orbstack') }} {{ engineUp ? t('common.on') : t('common.off') }}</span>
+          <span class="pill" :class="engineClass">{{ engineName }} {{ engineUp ? t('common.on') : t('common.off') }}</span>
           <span class="pill ok"><b>{{ finiteN(recGet(counts, 'ok')) }}</b></span>
           <span class="pill warn" v-if="finiteN(recGet(counts, 'warn'), 0)"><b>{{ finiteN(recGet(counts, 'warn')) }}</b></span>
           <span class="pill" v-if="finiteN(recGet(counts, 'stopped'), 0)" style="opacity:.75"><b>{{ finiteN(recGet(counts, 'stopped')) }}</b></span>
@@ -384,6 +384,9 @@ provide('toast', showToast)
 provide('t', t)
 
 const counts = computed(() => asRecord(recGet(status.value, 'counts')))
+const containerEngine = computed(() => status.value ? recGet(status.value, 'container_engine') || 'docker' : null)
+provide('containerEngine', containerEngine)
+const engineName = computed(() => containerEngine.value === 'apple' ? 'Apple container' : t('top.orbstack'))
 const engineUp = computed(() => recGet(status.value, 'engine_up'))
 const engineClass = computed(() => (engineUp.value ? 'ok' : 'down'))
 

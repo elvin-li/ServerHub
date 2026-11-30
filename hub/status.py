@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from hub import apple_container
 from hub import __version__
 from hub.adaptive import discover_orphan_listeners, nginx_sites, scan_new_compose_projects
 from hub.config import cfg, panel_locale
@@ -686,12 +687,18 @@ def _build_status() -> dict:
     except BaseException:
         adaptive_on = False
     f_l = _pool.submit(discover_launchd)
-    f_d = _pool.submit(discover_containers)
+    apple = _mapping_get(raw_settings, "container_engine") == "apple"
+    f_d = (_pool.submit(apple_container.inventory, "containers") if apple
+           else _pool.submit(discover_containers))
     f_v = _pool.submit(discover_vms)
     f_s = _pool.submit(collect_system)
     f_sc = _pool.submit(collect_scripts)
     launchd = _rows(_future_result(f_l, []))
-    containers, engine_up = _container_pair(_future_result(f_d, ([], False)))
+    if apple:
+        inventory = _future_result(f_d, None)
+        containers, engine_up = [], inventory is not None
+    else:
+        containers, engine_up = _container_pair(_future_result(f_d, ([], False)))
     vms = _rows(_future_result(f_v, []))
     system = _future_result(f_s, {})
     system = system if _isa(system, dict) else {}
@@ -712,6 +719,40 @@ def _build_status() -> dict:
     # hardened ``_jsonable`` reads through unbound base-type calls, so the
     # bomb costs only its own junk fields and the row's real data survives.
     services = [_jsonable(s) for s in services]
+
+    if apple:
+        states = {item["name"]: item["state"] for item in inventory or []}
+        for row in services:
+            name = row.pop("apple_container", None)
+            if not isinstance(name, str):
+                continue
+            if name == "xiaomihub":
+                try:
+                    from hub import xiaomihub_svc
+                    if xiaomihub_svc.is_installed():
+                        xh = xiaomihub_svc.status(force=False)
+                        xh_state = xh.get("state") or "stopped"
+                        row["state"] = xh_state
+                        row["detail"] = xh.get("detail") or row.get("detail") or ""
+                        if xh_state in ("ok", "warn"):
+                            row["actions"] = ["restart", "stop", "logs"]
+                        else:
+                            row["actions"] = ["start", "logs"]
+                        continue
+                except _CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    pass
+            state = states.get(name)
+            if not engine_up:
+                row.update(state="warn", detail="Apple container engine unavailable")
+            elif state != "running":
+                row.update(state="stopped" if state == "stopped" else "down",
+                           detail=f"Apple container: {state or 'missing'}",
+                           actions=["start"])
+            else:
+                if not row.get("actions"):
+                    row["actions"] = ["restart", "stop"]
 
     # Adaptive: orphan listeners not covered by known services
     if adaptive_on:
@@ -827,6 +868,7 @@ def _build_status() -> dict:
         "counts": counts,
         "links": _status_quick_links(),
         "engine_up": engine_up,
+        "container_engine": "apple" if apple else "docker",
         "problems": problems[:30],
         "service_total": len(services),
         "adaptive": adaptive_info,
@@ -915,6 +957,7 @@ def filter_status_for_resources(status: dict, resources: list[str]) -> dict:
         "counts": counts,
         "links": [],
         "engine_up": status.get("engine_up"),
+        "container_engine": status.get("container_engine"),
         "problems": [
             service
             for service in services

@@ -615,12 +615,19 @@ def _read_disk() -> list[dict] | None:
 
 def _write_disk(items: list[dict]) -> None:
     try:
+        payload = json.dumps(
+            items, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        try:
+            if _DISK.exists() and _DISK.stat().st_size == len(payload):
+                if _DISK.read_bytes() == payload:
+                    return
+        except OSError:
+            pass
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         # Atomic: a crash mid-write used to leave a half JSON that _read_disk
         # treated as "no cache", forcing every brew page to wait on a live list.
-        replace_bytes(_DISK, json.dumps(
-            items, separators=(",", ":"), allow_nan=False,
-        ).encode("utf-8"))
+        replace_bytes(_DISK, payload, fsync=False)
     except (OSError, TypeError, ValueError, RecursionError):
         # RecursionError: leftover circular brew cache after parse is not
         # ValueError; GET /api/brew/services used to 500 the disk write.

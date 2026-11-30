@@ -356,6 +356,22 @@ class MacOSLauncherContractTests(unittest.TestCase):
                     snapshot,
                 )
 
+    def test_alerts_are_non_modal_so_status_item_never_deadlocks(self):
+        """Modal NSAlert.runModal() inside DispatchQueue.main deadlocked the
+        menu-bar icon and exhausted the 512 GCD thread limit."""
+        self.assertNotIn("runModal()", self.source)
+        self.assertIn("private final class NonModalAlertSession", self.source)
+        self.assertIn("presentAlert(", self.source)
+
+    def test_subprocess_drains_pipe_before_wait_until_exit(self):
+        read_idx = self.source.index("readDataToEndOfFile()")
+        wait_idx = self.source.index("process.waitUntilExit()")
+        self.assertLess(read_idx, wait_idx)
+
+    def test_http_client_uses_ephemeral_session_without_disk_cache(self):
+        self.assertIn("URLSessionConfiguration.ephemeral", self.source)
+        self.assertNotIn("URLSession.shared", self.source)
+
 
 if __name__ == "__main__":
     unittest.main()

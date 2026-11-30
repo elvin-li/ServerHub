@@ -42,6 +42,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from urllib.parse import urlencode
 from pathlib import Path
 from unittest import mock
 
@@ -230,13 +231,13 @@ class PtyLeftoverFramePinTests(_PtySandbox):
         return self.client.websocket_connect("/api/terminal/ws?target=host")
 
     def test_non_executable_shell_is_the_coded_runtime_frame(self):
-        # /etc/hostname is a real file, so _argv's is_file gate passes and
-        # the spawn raises PermissionError — an OSError the old
-        # FileNotFoundError-only handler missed as an unhandled task death.
+        # A real, non-executable file passes the is_file gate and causes
+        # PermissionError at spawn on both macOS and Linux.
+        shell = self.dir / "non-executable-shell"
+        shell.touch(mode=0o600)
         self._cfg(host_enabled=True)
-        with self.client.websocket_connect(
-            "/api/terminal/ws?target=host&shell=%2Fetc%2Fhostname"
-        ) as ws:
+        query = urlencode({"target": "host", "shell": str(shell)})
+        with self.client.websocket_connect(f"/api/terminal/ws?{query}") as ws:
             frames = self._drain_to_close(ws, budget=50)
         texts = [f.get("text") for f in frames if f.get("text")]
         self.assertTrue(

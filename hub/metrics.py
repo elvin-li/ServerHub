@@ -36,10 +36,9 @@ def _isinst(value, types) -> bool:
 METRICS_FILE = DATA_DIR / "metrics.jsonl"
 # ~48h at 90s interval ≈ 1920 points; keep headroom
 MAX_POINTS = 2880
-# Rewrite only once we have grown this far past the cap. At the 90s sample
-# interval a 10% slack is ~7h between full rewrites instead of every hour
-# at a file that sits permanently at the cap.
-_TRIM_SLACK = 288
+# Rewrite only once we have grown this far past the cap. A 50% slack (~370 KB
+# extra) cuts full-file SSD rewrites 5x (~every 5 days at a 300s interval).
+_TRIM_SLACK = 1440
 _lock = threading.Lock()
 _thread: threading.Thread | None = None
 _stop = threading.Event()
@@ -47,11 +46,14 @@ _last_trim = 0.0
 _TRIM_INTERVAL = 3600.0  # full rewrite at most hourly — SSD-friendly
 _ncpu_cache: dict = {"t": 0.0, "n": None}
 _NCPU_TTL = 600.0
-# In-memory batch: fewer fsync/small-write cycles on SSD
+# In-memory batch: fewer small-write/metadata cycles on SSD. history() merges
+# _write_buf and stop_sampler() flushes on shutdown, so 30 min batching has no
+# visibility gap while cutting journal writes 6x.
 _write_buf: list[str] = []
 _last_flush = 0.0
-_FLUSH_EVERY_N = 4          # flush every N samples (~6 min at 90s)
-_FLUSH_MAX_AGE = 300.0      # or at least every 5 min
+_FLUSH_EVERY_N = 12         # flush every N samples (~18-60 min)
+_FLUSH_MAX_AGE = 1800.0     # or at least every 30 min
+_ROLLUP_INTERVAL = 1800.0   # batch 5m rollups every 30 min (6 windows/write)
 
 
 def _ncpu() -> int:
@@ -299,7 +301,9 @@ def _flush_buf_locked(force_trim: bool = False) -> None:
                     # Atomic ring-buffer rewrite: partial write_text left a short
                     # or empty history and the next sampler grew a second full copy.
                     payload = "\n".join(lines[-MAX_POINTS:]) + "\n"
-                    secure_io.replace_bytes(METRICS_FILE, payload.encode("utf-8"))
+                    secure_io.replace_bytes(
+                        METRICS_FILE, payload.encode("utf-8"), fsync=False
+                    )
             except OSError:
                 pass
 
@@ -662,6 +666,7 @@ def _loop(interval: int = 90):
     from hub import worker_health
     worker_health.register("metrics-sampler", interval)
     tick = 0
+    last_rollup = 0.0
     while not _stop.is_set():
         try:
             worker_health.beat("metrics-sampler")
@@ -671,25 +676,34 @@ def _loop(interval: int = 90):
             # keeps a data point on disk promptly without the startup path
             # waiting for it.
             record_sample(immediate=(tick == 1))
-            # Long-term history rides on this thread rather than owning one:
-            # maybe_rollup() is an integer comparison per tick and only does
-            # file IO when a wall-clock 5-minute/1-hour window has completed
-            # since its persisted watermark (see hub/metrics_rollup.py).
-            try:
-                from hub import metrics_rollup
-                metrics_rollup.maybe_rollup()
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                pass
+            # Batch 5m/1h rollups every _ROLLUP_INTERVAL (30 min) instead of
+            # flushing every 5 minutes — cuts metrics + rollup + state writes
+            # by 6x while clean shutdown still flushes and rolls up everything.
+            now_mono = time.monotonic()
+            if tick == 1 or (now_mono - last_rollup) >= _ROLLUP_INTERVAL:
+                try:
+                    from hub import metrics_rollup
+                    metrics_rollup.maybe_rollup()
+                    last_rollup = now_mono
+                except _CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    pass
         except _CONTROL_FLOW:
             raise
         except BaseException:
             pass
         _stop.wait(interval)
-    # flush remaining on stop
+    # flush remaining and catch up rollups on stop
     try:
         flush_metrics()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    try:
+        from hub import metrics_rollup
+        metrics_rollup.maybe_rollup()
     except _CONTROL_FLOW:
         raise
     except BaseException:

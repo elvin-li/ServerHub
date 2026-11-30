@@ -161,12 +161,18 @@ def replace_secret_text(
     return p
 
 
-def replace_bytes(path: Path | str, data: bytes, *, mode: int = 0o644) -> Path:
+def replace_bytes(
+    path: Path | str, data: bytes, *, mode: int = 0o644, fsync: bool = True
+) -> Path:
     """Atomically install *data* at *path* (plists, caches — not secrets).
 
     ``open(path, \"wb\")`` + dump tears the file if the process dies mid-write;
     launchd then refuses to load the agent.  Same tmp+replace as
     :func:`replace_secret_text`, but the default mode is 0644.
+
+    Set ``fsync=False`` for replaceable caches and telemetry journals where
+    POSIX rename atomicity is enough and forcing an NVMe barrier on every
+    update would amplify SSD wear.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -175,8 +181,9 @@ def replace_bytes(path: Path | str, data: bytes, *, mode: int = 0o644) -> Path:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
+            if fsync:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, p)
     except BaseException:

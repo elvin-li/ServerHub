@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from hub import audit, auth, cli_args
+from hub import apple_container, audit, auth, cli_args, xiaomihub_svc
 from hub import containers_svc as svc
 from hub.errors import api_error
 from hub.paths import DOCKER
+from hub.status import invalidate_status
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -172,6 +173,86 @@ class CreateVolBody(BaseModel):
 class CreateNetBody(BaseModel):
     name: str
     driver: str = "bridge"
+
+
+@router.get("/api/containers/apple/inventory/{kind}")
+def apple_inventory(kind: Literal["containers", "image", "volume", "network"], force: bool = False):
+    rows = apple_container.inventory(kind, force=force)
+    if rows is None:
+        raise HTTPException(503, "Apple container is unavailable")
+    return {"items": rows}
+
+
+def _apple_name(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
+        raise HTTPException(400, "Invalid container name")
+    return name
+
+
+def _require_apple_admin(request: Request) -> None:
+    if not auth.browser_authenticated(request) or not auth.is_admin(auth.request_username(request)):
+        raise api_error("auth.admin_required")
+
+
+@router.post("/api/containers/apple/action/{name}/{action}")
+def apple_action(request: Request, name: str, action: Literal["start", "stop", "restart"]):
+    _require_apple_admin(request)
+    safe_name = _apple_name(name)
+    if safe_name == "xiaomihub" and xiaomihub_svc.is_installed():
+        code, output = xiaomihub_svc.run_action(action)
+        if code:
+            raise HTTPException(409, output or "XiaomiHub operation failed")
+        _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets=safe_name)
+        return {"ok": True, "message": output}
+    if action == "restart":
+        apple_container.run("stop", safe_name, timeout=25, cap=4096)
+        code, _ = apple_container.run("start", safe_name, timeout=25, cap=4096)
+    else:
+        code, _ = apple_container.run(action, safe_name, timeout=25, cap=4096)
+    if code:
+        raise HTTPException(409, "Apple container operation failed")
+    apple_container.invalidate()
+    invalidate_status()
+    _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets=safe_name)
+    return {"ok": True}
+
+
+@router.get("/api/containers/apple/logs/{name}")
+def apple_logs(name: str):
+    safe_name = _apple_name(name)
+    if safe_name == "xiaomihub" and xiaomihub_svc.is_installed():
+        return xiaomihub_svc.read_logs(tail=80)
+    code, output = apple_container.run("logs", "-n", "100", safe_name, cap=65_536)
+    if code:
+        raise HTTPException(404, "Container logs are unavailable")
+    return {"logs": output}
+
+
+@router.get("/api/containers/apple/xiaomihub")
+def apple_xiaomihub_status(force: bool = False):
+    return xiaomihub_svc.status(force=force)
+
+
+@router.post("/api/containers/apple/xiaomihub/action/{action}")
+def apple_xiaomihub_action(
+    request: Request,
+    action: Literal["start", "stop", "restart", "rebuild"],
+):
+    _require_apple_admin(request)
+    if not xiaomihub_svc.is_installed():
+        raise HTTPException(404, "XiaomiHub is not installed")
+    code, output = xiaomihub_svc.run_action(action)
+    if code:
+        raise HTTPException(409, output or "XiaomiHub operation failed")
+    _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets="xiaomihub")
+    return {"ok": True, "message": output}
+
+
+@router.get("/api/containers/apple/xiaomihub/logs")
+def apple_xiaomihub_logs(tail: int = Query(80, ge=10, le=400)):
+    if not xiaomihub_svc.is_installed():
+        raise HTTPException(404, "XiaomiHub is not installed")
+    return xiaomihub_svc.read_logs(tail=tail)
 
 
 # ---- static paths first ----

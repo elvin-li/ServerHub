@@ -302,8 +302,18 @@ private final class ServiceManager: @unchecked Sendable {
     let pythonURL: URL
     let isBundledRuntime: Bool
     let port: String
+    private let session: URLSession
+    private let tokenLock = NSLock()
+    private var cachedLocalToken: String?
+    private var cachedTokenMtime: Date?
 
     init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: config)
+
         let resources = Bundle.main.resourceURL
         let packagedRoot = resources?.appendingPathComponent("ServerHubRuntime", isDirectory: true)
         let packagedApp = packagedRoot?.appendingPathComponent("app.py")
@@ -342,7 +352,9 @@ private final class ServiceManager: @unchecked Sendable {
             isBundledRuntime = false
         }
         port = Self.validatedPort(ProcessInfo.processInfo.environment["SERVERHUB_PORT"])
-        UserDefaults.standard.set(root.path, forKey: "ServerHubInstallRoot")
+        if UserDefaults.standard.string(forKey: "ServerHubInstallRoot") != root.path {
+            UserDefaults.standard.set(root.path, forKey: "ServerHubInstallRoot")
+        }
     }
 
     /// A TCP port, or the default, matching `app.py:_port()`.
@@ -410,8 +422,10 @@ private final class ServiceManager: @unchecked Sendable {
         process.standardError = pipe
         do {
             try process.run()
-            process.waitUntilExit()
+            // Drain the pipe before waitUntilExit so a child producing more than
+            // the kernel pipe buffer (~64 KiB) cannot deadlock waiting to write.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
             return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
         } catch {
             return CommandResult(status: 127, output: error.localizedDescription)
@@ -451,7 +465,7 @@ private final class ServiceManager: @unchecked Sendable {
             request.timeoutInterval = 1
             let completed = DispatchSemaphore(value: 0)
             let healthy = ResultBox<Bool>()
-            URLSession.shared.dataTask(with: request) { _, response, _ in
+            session.dataTask(with: request) { _, response, _ in
                 healthy.value = (response as? HTTPURLResponse)?.statusCode == 200
                 completed.signal()
             }.resume()
@@ -510,16 +524,19 @@ private final class ServiceManager: @unchecked Sendable {
           <key>StandardErrorPath</key><string>\(xmlEscaped(logsURL.appendingPathComponent("serverhub.err.log").path))</string>
         </dict></plist>
         """
-        try plist.write(to: panelPlist, atomically: true, encoding: .utf8)
+        if (try? String(contentsOf: panelPlist, encoding: .utf8)) != plist {
+            try plist.write(to: panelPlist, atomically: true, encoding: .utf8)
+        }
     }
 
     func removeLegacyMenuBar() {
+        let legacyPlist = agentsURL.appendingPathComponent("local.serverhub-menubar.plist")
         let target = "\(domain)/local.serverhub-menubar"
+        let hasPlist = FileManager.default.fileExists(atPath: legacyPlist.path)
+        guard hasPlist || run("/bin/launchctl", ["print", target]).status == 0 else { return }
         _ = run("/bin/launchctl", ["bootout", target])
         _ = run("/bin/launchctl", ["disable", target])
-        try? FileManager.default.removeItem(
-            at: agentsURL.appendingPathComponent("local.serverhub-menubar.plist")
-        )
+        try? FileManager.default.removeItem(at: legacyPlist)
     }
 
     /// Labels this host has used for the Python panel, preferred first.
@@ -601,8 +618,12 @@ private final class ServiceManager: @unchecked Sendable {
                 let target = "\(domain)/\(Labels.launcher)"
                 let loaded = run("/bin/launchctl", ["print", target])
                 let ownsCurrentProcess = loaded.output.contains("pid = \(getpid())")
-                try plist.write(to: launcherPlist, atomically: true, encoding: .utf8)
-                if ownsCurrentProcess {
+                let existingPlist = try? String(contentsOf: launcherPlist, encoding: .utf8)
+                let unchanged = existingPlist == plist
+                if !unchanged {
+                    try plist.write(to: launcherPlist, atomically: true, encoding: .utf8)
+                }
+                if ownsCurrentProcess || (unchanged && loaded.status == 0) {
                     return CommandResult(status: 0, output: "updated for next login")
                 }
                 _ = run("/bin/launchctl", ["bootout", target])
@@ -628,6 +649,29 @@ private final class ServiceManager: @unchecked Sendable {
         }
     }
 
+    private func loadLocalToken() -> String? {
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: localTokenURL.path))?[.modificationDate] as? Date
+        tokenLock.lock()
+        if let mtime, mtime == cachedTokenMtime, let token = cachedLocalToken {
+            tokenLock.unlock()
+            return token
+        }
+        tokenLock.unlock()
+        guard let token = try? String(contentsOf: localTokenURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
+            tokenLock.lock()
+            cachedLocalToken = nil
+            cachedTokenMtime = nil
+            tokenLock.unlock()
+            return nil
+        }
+        tokenLock.lock()
+        cachedLocalToken = token
+        cachedTokenMtime = mtime
+        tokenLock.unlock()
+        return token
+    }
+
     private func localRequest(path: String, method: String = "GET", body: Data? = nil) -> URLRequest {
         var request = URLRequest(url: panelURL.appendingPathComponent(path))
         request.httpMethod = method
@@ -637,8 +681,7 @@ private final class ServiceManager: @unchecked Sendable {
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if let token = try? String(contentsOf: localTokenURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+        if let token = loadLocalToken() {
             request.setValue(token, forHTTPHeaderField: "X-ServerHub-Local-Token")
         }
         return request
@@ -646,7 +689,7 @@ private final class ServiceManager: @unchecked Sendable {
 
     func fetchStatus(_ completion: @escaping (Result<PanelStatus, Error>) -> Void) {
         let request = localRequest(path: "api/status")
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             if let error {
                 completion(.failure(error))
                 return
@@ -673,7 +716,7 @@ private final class ServiceManager: @unchecked Sendable {
         do {
             let body = try JSONEncoder().encode(ServiceActionRequest(target: target, action: action))
             let request = localRequest(path: "api/action", method: "POST", body: body)
-            URLSession.shared.dataTask(with: request) { data, response, error in
+            session.dataTask(with: request) { data, response, error in
                 if let error {
                     completion(.failure(error))
                     return
@@ -704,13 +747,79 @@ private final class ServiceManager: @unchecked Sendable {
 }
 
 @MainActor
+private final class NonModalAlertSession: NSObject, NSWindowDelegate {
+    private let alert: NSAlert
+    private let onSelect: (Int) -> Void
+    private let onClose: () -> Void
+    private var finished = false
+
+    init(alert: NSAlert, onSelect: @escaping (Int) -> Void, onClose: @escaping () -> Void) {
+        self.alert = alert
+        self.onSelect = onSelect
+        self.onClose = onClose
+        super.init()
+    }
+
+    func show() {
+        if alert.buttons.isEmpty {
+            alert.addButton(withTitle: localized("好", "OK", "OK"))
+        }
+        alert.layout()
+        for (index, button) in alert.buttons.enumerated() {
+            button.tag = index
+            button.target = self
+            button.action = #selector(buttonPressed(_:))
+        }
+        let window = alert.window
+        window.delegate = self
+        window.level = .floating
+        window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func closeSilently() {
+        guard !finished else { return }
+        finished = true
+        alert.window.delegate = nil
+        alert.window.close()
+        onClose()
+    }
+
+    @objc private func buttonPressed(_ sender: NSButton) {
+        guard !finished else { return }
+        finished = true
+        let choice = sender.tag
+        alert.window.delegate = nil
+        alert.window.close()
+        onClose()
+        onSelect(choice)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard !finished else { return }
+        finished = true
+        onClose()
+    }
+}
+
+@MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let manager = ServiceManager()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
     private let statusRow = NSMenuItem(title: localized("正在启动…", "Starting…", "起動中…"), action: nil, keyEquivalent: "")
     private let loginItem = NSMenuItem(title: localized("登录时启动", "Start at Login", "ログイン時に起動"), action: #selector(toggleLogin), keyEquivalent: "")
+    private lazy var normalStatusImage = makeStatusImage(warning: false)
+    private lazy var warningStatusImage = makeStatusImage(warning: true)
+    private var lastWarningState: Bool?
     private var timer: Timer?
+    private var sleepPaused = false
+    private var isMenuOpen = false
+    private var pendingMenuRebuild: (applied: Bool, status: PanelStatus?, summary: String)?
+    private var lastRefreshDate: Date = .distantPast
+    private var activeAlerts: [String: NonModalAlertSession] = [:]
     private var menuSignature = ""
     private var refreshInFlight = false
     private var forceRefreshPending = false
@@ -718,7 +827,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        statusItem.button?.image = makeStatusImage(warning: false)
+        setStatusIcon(warning: false)
         statusItem.button?.toolTip = "ServerHub"
         // AppKit's automatic menu validation can disable every targeted leaf item
         // while an asynchronous service action is running. We manage the only
@@ -727,17 +836,43 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.delegate = self
         rebuildMenu(status: nil)
         statusItem.menu = menu
-        manager.removeLegacyMenuBar()
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(handleSystemSleep),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(handleSystemSleep),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(handleSystemWake),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+        workspaceCenter.addObserver(
+            self,
+            selector: #selector(handleSystemWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
 
         let firstLaunch = !UserDefaults.standard.bool(forKey: "ServerHubFirstLaunchCompleted")
-        if firstLaunch || manager.isLoginEnabled() {
-            let login = manager.setLoginEnabled(true)
-            if firstLaunch && login.status == 0 {
-                UserDefaults.standard.set(true, forKey: "ServerHubFirstLaunchCompleted")
-            }
-        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            self.manager.removeLegacyMenuBar()
+            if firstLaunch || self.manager.isLoginEnabled() {
+                let login = self.manager.setLoginEnabled(true)
+                if firstLaunch && login.status == 0 {
+                    UserDefaults.standard.set(true, forKey: "ServerHubFirstLaunchCompleted")
+                }
+            }
             let started = self.manager.startPanel()
             guard started.status == 0 else {
                 DispatchQueue.main.async { self.showLaunchFailure(started) }
@@ -761,10 +896,57 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.finishLaunch(setupToken: setupToken)
             }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        startPollingTimer()
+        refreshStatus()
+    }
+
+    private func startPollingTimer() {
+        timer?.invalidate()
+        guard !sleepPaused else {
+            timer = nil
+            return
+        }
+        let nextTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshStatus() }
         }
+        nextTimer.tolerance = 10
+        timer = nextTimer
+    }
+
+    @objc private func handleSystemSleep() {
+        sleepPaused = true
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func handleSystemWake() {
+        guard sleepPaused else { return }
+        sleepPaused = false
+        startPollingTimer()
         refreshStatus()
+    }
+
+    private func setStatusIcon(warning: Bool) {
+        guard lastWarningState != warning else { return }
+        lastWarningState = warning
+        statusItem.button?.image = warning ? warningStatusImage : normalStatusImage
+    }
+
+    private func presentAlert(
+        key: String,
+        _ alert: NSAlert,
+        onSelect: @escaping (Int) -> Void = { _ in }
+    ) {
+        activeAlerts[key]?.closeSilently()
+        let session = NonModalAlertSession(
+            alert: alert,
+            onSelect: onSelect,
+            onClose: { [weak self] in
+                self?.activeAlerts.removeValue(forKey: key)
+            }
+        )
+        activeAlerts[key] = session
+        session.show()
     }
 
     private func item(_ title: String, action: Selector, key: String = "") -> NSMenuItem {
@@ -800,7 +982,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        if menu === self.menu {
+            isMenuOpen = true
+            loginItem.state = manager.isLoginEnabled() ? .on : .off
+            if Date().timeIntervalSince(lastRefreshDate) >= 5 {
+                refreshStatus()
+            }
+        }
         updateMenuAvailability(menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        isMenuOpen = false
+        if let pending = pendingMenuRebuild {
+            pendingMenuRebuild = nil
+            rebuildMenu(status: pending.status)
+            statusRow.title = pending.summary
+        }
     }
 
     private func rebuildMenu(status: PanelStatus?) {
@@ -969,10 +1168,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         return image
     }
 
+    private func applyMenuUpdate(status: PanelStatus?, summary: String) {
+        if isMenuOpen {
+            pendingMenuRebuild = (applied: false, status: status, summary: summary)
+            statusRow.title = summary
+            return
+        }
+        pendingMenuRebuild = nil
+        rebuildMenu(status: status)
+        statusRow.title = summary
+    }
+
     private func finishLaunch(setupToken: String?) {
         refreshStatus(forceMenu: true)
         guard let setupToken else {
-            NSWorkspace.shared.open(manager.panelURL)
+            if !CommandLine.arguments.contains("--silent") {
+                NSWorkspace.shared.open(manager.panelURL)
+            }
             return
         }
 
@@ -984,7 +1196,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         tokenField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         tokenField.frame = NSRect(x: 0, y: 0, width: 430, height: 24)
 
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = localized("完成 ServerHub 首次设置", "Finish Setting Up ServerHub", "ServerHub の初期設定を完了")
         alert.informativeText = localized(
@@ -995,17 +1206,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         alert.alertStyle = .informational
         alert.accessoryView = tokenField
         alert.addButton(withTitle: localized("打开设置", "Open Setup", "セットアップを開く"))
-        _ = alert.runModal()
-        NSWorkspace.shared.open(manager.panelURL.appendingPathComponent("settings"))
+        presentAlert(key: "setup", alert) { [weak self] _ in
+            guard let self else { return }
+            NSWorkspace.shared.open(self.manager.panelURL.appendingPathComponent("settings"))
+        }
     }
 
     private func showLaunchFailure(_ result: CommandResult) {
         let unavailable = localized("⚠️ ServerHub 启动失败", "⚠️ ServerHub Failed to Start", "⚠️ ServerHub の起動に失敗")
         statusRow.title = unavailable
-        statusItem.button?.image = makeStatusImage(warning: true)
+        setStatusIcon(warning: true)
         statusItem.button?.toolTip = unavailable
-        rebuildMenu(status: nil)
-        statusRow.title = unavailable
+        applyMenuUpdate(status: nil, summary: unavailable)
 
         let detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = detail.isEmpty
@@ -1021,9 +1233,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         alert.alertStyle = .warning
         alert.addButton(withTitle: localized("打开日志", "Open Logs", "ログを開く"))
         alert.addButton(withTitle: localized("关闭", "Close", "閉じる"))
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(manager.home.appendingPathComponent("Library/Logs"))
+        presentAlert(key: "launch-failure", alert) { [weak self] choice in
+            guard let self, choice == 0 else { return }
+            NSWorkspace.shared.open(self.manager.home.appendingPathComponent("Library/Logs"))
         }
     }
 
@@ -1032,7 +1244,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = failure ? .warning : .informational
-        alert.runModal()
+        alert.addButton(withTitle: localized("好", "OK", "OK"))
+        presentAlert(key: "notify", alert)
     }
 
     private func notify(_ title: String, _ result: CommandResult) {
@@ -1062,38 +1275,37 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
         refreshInFlight = true
-        loginItem.state = manager.isLoginEnabled() ? .on : .off
         manager.fetchStatus { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.lastRefreshDate = Date()
                 switch result {
                 case let .success(status):
                     L10n.apply(status.locale)
                     let counts = status.counts
                     let warning = (counts?.warn ?? 0) > 0 || (counts?.down ?? 0) > 0 || (counts?.unknown ?? 0) > 0
-                    self.statusRow.title = self.summary(status)
-                    self.statusItem.button?.image = self.makeStatusImage(warning: warning)
+                    let summaryText = self.summary(status)
+                    self.statusRow.title = summaryText
+                    self.setStatusIcon(warning: warning)
                     self.statusItem.button?.toolTip = warning
                         ? localized("ServerHub — 需要处理", "ServerHub — Needs Attention", "ServerHub — 要確認")
                         : localized("ServerHub — 正常", "ServerHub — Healthy", "ServerHub — 正常")
                     let signature = self.signature(status)
                     if forceMenu || signature != self.menuSignature {
                         self.menuSignature = signature
-                        self.rebuildMenu(status: status)
-                        self.statusRow.title = self.summary(status)
+                        self.applyMenuUpdate(status: status, summary: summaryText)
                     }
                 case .failure:
                     let unavailable = localized("⚠️ ServerHub 后台无响应", "⚠️ ServerHub Backend Unavailable", "⚠️ ServerHub バックエンドが応答しません")
                     self.menuSignature = ""
                     self.statusRow.title = unavailable
-                    self.statusItem.button?.image = self.makeStatusImage(warning: true)
+                    self.setStatusIcon(warning: true)
                     self.statusItem.button?.toolTip = localized(
                         "ServerHub — 后台无响应",
                         "ServerHub — Backend Unavailable",
                         "ServerHub — バックエンドが応答しません"
         )
-                    self.rebuildMenu(status: nil)
-                    self.statusRow.title = unavailable
+                    self.applyMenuUpdate(status: nil, summary: unavailable)
                 }
                 let rerunForced = self.forceRefreshPending
                 self.forceRefreshPending = false
@@ -1105,14 +1317,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
-    private func confirmAction(_ title: String, message: String) -> Bool {
+    private func confirmAction(_ title: String, message: String, onConfirm: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = .warning
         alert.addButton(withTitle: localized("继续", "Continue", "続ける"))
         alert.addButton(withTitle: localized("取消", "Cancel", "キャンセル"))
-        return alert.runModal() == .alertFirstButtonReturn
+        presentAlert(key: "confirm", alert) { choice in
+            if choice == 0 {
+                onConfirm()
+            }
+        }
     }
 
     @objc private func openRepresentedURL(_ sender: NSMenuItem) {
@@ -1129,14 +1345,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         "\(target)\u{1f}\(action)"
     }
 
-    @objc private func runServiceAction(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? ServiceActionPayload else { return }
-        let actionKey = serviceActionKey(target: payload.target, action: payload.action)
+    private func executeServiceAction(payload: ServiceActionPayload, sender: NSMenuItem, actionKey: String) {
         guard !serviceActionsInFlight.contains(actionKey) else { return }
-        if let message = serviceConfirmation(action: payload.action, name: payload.name),
-           !confirmAction(localized("确认操作", "Confirm Action", "操作の確認"), message: message) {
-            return
-        }
         serviceActionsInFlight.insert(actionKey)
         sender.isEnabled = false
         statusRow.title = localized(
@@ -1168,27 +1378,44 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
     }
 
+    @objc private func runServiceAction(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? ServiceActionPayload else { return }
+        let actionKey = serviceActionKey(target: payload.target, action: payload.action)
+        guard !serviceActionsInFlight.contains(actionKey) else { return }
+        if let message = serviceConfirmation(action: payload.action, name: payload.name) {
+            confirmAction(localized("确认操作", "Confirm Action", "操作の確認"), message: message) { [weak self] in
+                self?.executeServiceAction(payload: payload, sender: sender, actionKey: actionKey)
+            }
+            return
+        }
+        executeServiceAction(payload: payload, sender: sender, actionKey: actionKey)
+    }
+
     @objc private func openPanel() { NSWorkspace.shared.open(manager.panelURL) }
     @objc private func startPanel() {
         perform(localized("正在启动 ServerHub", "Starting ServerHub", "ServerHub を起動しています")) { self.manager.startPanel() }
     }
     @objc private func stopPanel() {
-        guard confirmAction(
+        confirmAction(
             localized("停止 ServerHub？", "Stop ServerHub?", "ServerHub を停止しますか？"),
             message: localized(
                 "管理面板和菜单栏服务数据将暂时不可用。",
                 "The admin panel and menu bar service data will be temporarily unavailable.",
                 "管理パネルとメニューバーのサービスデータは一時的に利用できなくなります。"
-        )
-        ) else { return }
-        perform(localized("正在停止 ServerHub", "Stopping ServerHub", "ServerHub を停止しています")) { self.manager.stopPanel() }
+            )
+        ) { [weak self] in
+            guard let self else { return }
+            self.perform(localized("正在停止 ServerHub", "Stopping ServerHub", "ServerHub を停止しています")) { self.manager.stopPanel() }
+        }
     }
     @objc private func restartPanel() {
-        guard confirmAction(
+        confirmAction(
             localized("重启 ServerHub？", "Restart ServerHub?", "ServerHub を再起動しますか？"),
             message: localized("管理面板会短暂中断。", "The admin panel will be briefly unavailable.", "管理パネルは一時的に利用できなくなります。")
-        ) else { return }
-        perform(localized("正在重启 ServerHub", "Restarting ServerHub", "ServerHub を再起動しています")) { self.manager.restartPanel() }
+        ) { [weak self] in
+            guard let self else { return }
+            self.perform(localized("正在重启 ServerHub", "Restarting ServerHub", "ServerHub を再起動しています")) { self.manager.restartPanel() }
+        }
     }
     @objc private func toggleLogin() {
         let enabled = !manager.isLoginEnabled()

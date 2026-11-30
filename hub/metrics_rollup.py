@@ -91,10 +91,10 @@ RETAIN_5M = 30 * 86400   # ~8640 rows at one per 5 minutes
 RETAIN_1H = 400 * 86400  # ~9600 rows at one per hour
 
 # Spans this far past retention accumulate before a trim rewrite is worth the
-# IO: ~1 day of extra 5m rows (288) / ~1 week of extra 1h rows (168).  Same
-# idea as metrics._TRIM_SLACK, expressed in time because these layers retain
-# by age, not by row count.
-_TRIM_SLACK = {"5m": 86400, "1h": 7 * 86400}
+# IO: ~7 days of extra 5m rows (~1 MB) / ~30 days of extra 1h rows (~0.3 MB).
+# Cuts the 4.3 MB metrics-5m.jsonl full-file rewrite from daily to weekly (7x
+# less SSD wear) and metrics-1h.jsonl from weekly to monthly (4.3x less).
+_TRIM_SLACK = {"5m": 7 * 86400, "1h": 30 * 86400}
 _RETAIN = {"5m": RETAIN_5M, "1h": RETAIN_1H}
 # Check for trimming at most hourly per tier (mirrors metrics._TRIM_INTERVAL).
 # The check is a first-line read, the rewrite inside it is further gated by
@@ -484,8 +484,9 @@ def _rows_since(path, since_ts: int) -> list[dict]:
 
 def _atomic_write(path, payload: str) -> None:
     # Predictable `{name}.{pid}.tmp` + write_text followed a planted symlink
-    # and then os.replace'd it onto the live journal.
-    secure_io.replace_bytes(path, payload.encode("utf-8"))
+    # and then os.replace'd it onto the live journal. Telemetry journals do not
+    # need a per-write NVMe fsync barrier; rename atomicity suffices.
+    secure_io.replace_bytes(path, payload.encode("utf-8"), fsync=False)
 
 
 # --------------------------------------------------------------------------
@@ -586,8 +587,14 @@ def _load_state_locked() -> None:
 
 def _save_state_locked() -> None:
     try:
+        payload = json.dumps(_jsonable(_state), allow_nan=False)
+        try:
+            if STATE_FILE.exists() and read_text_capped(STATE_FILE, _STATE_CAP) == payload:
+                return
+        except OSError:
+            pass
         STATE_FILE.parent.mkdir(exist_ok=True)
-        _atomic_write(STATE_FILE, json.dumps(_jsonable(_state), allow_nan=False))
+        _atomic_write(STATE_FILE, payload)
     except (OSError, ValueError, TypeError, RecursionError):
         # Non-fatal: the last-row recovery in _load_state_locked keeps a stale
         # state file from causing duplicates.

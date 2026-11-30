@@ -61,7 +61,7 @@ STATE_FILE="${TMPDIR:-/tmp}/serverhub-watchdog.${PORT}.state"
 # One-shot migration: a counter left at the pre-scoping path would otherwise
 # sit in /tmp unread forever, and a stale shared count is exactly what this
 # change removes.
-rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state"
+[ -e "${TMPDIR:-/tmp}/serverhub-watchdog.state" ] && rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state"
 LOG="$HOME/Library/Logs/serverhub-watchdog.log"
 DOMAIN="gui/$(id -u)"
 
@@ -121,8 +121,9 @@ done
 # The app still knows how to bootstrap local.serverhub; if that label is
 # listed first, a kickstart restarts the loser of the bind race.
 LABEL=""
+LABEL_PRINT=""
 for candidate in com.elvin.serverhub local.serverhub.panel local.serverhub; do
-  if launchctl print "$DOMAIN/$candidate" >/dev/null 2>&1; then
+  if LABEL_PRINT="$(launchctl print "$DOMAIN/$candidate" 2>/dev/null)"; then
     LABEL="$candidate"
     break
   fi
@@ -130,7 +131,7 @@ done
 
 if [ -z "$LABEL" ]; then
   # Nothing loaded: the panel was intentionally removed or booted out.
-  rm -f "$STATE_FILE"
+  [ -e "$STATE_FILE" ] && rm -f "$STATE_FILE"
   exit 0
 fi
 
@@ -143,7 +144,7 @@ fi
 # label, assume it matches (the pre-guard behaviour): keep covering an
 # oddly-registered panel rather than letting this guard fail closed and
 # never restart anything.
-label_port="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null \
+label_port="$(printf '%s\n' "$LABEL_PRINT" \
   | sed -n 's/.*SERVERHUB_PORT => *//p' | head -n 1)"
 case "$label_port" in ''|*[!0-9]*) label_port="$PORT" ;; esac
 if [ "$label_port" != "$PORT" ]; then

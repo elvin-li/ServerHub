@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from hub import apple_container
+from hub.config import cfg
 from hub.docker_cli import engine_up
 from hub.http_guard import RedirectRefused, no_redirect_opener
 from hub.launchd_cache import loaded_labels
@@ -422,21 +424,31 @@ def run_checks(force: bool = False) -> dict:
     checks: list[dict] = []
 
     # --- containers ---
-    if engine_up():
-        # One shared listing for both containers instead of one filtered
-        # `docker ps -a` each (hub/discovery/containers.py).
-        states = _shared_container_states()
+    settings = cfg().get("settings")
+    apple = isinstance(settings, dict) and dict.get(settings, "container_engine") == "apple"
+    if apple:
+        inventory = apple_container.inventory("containers")
+        ready = inventory is not None
+        states = {row["name"]: (row["state"], row["state"] or "") for row in inventory or []}
+        native_only = ready and "immich_server" not in states and "immich_redis" not in states
+    else:
+        ready = engine_up()
+        states = _shared_container_states() if ready else None
+        native_only = False
+    if ready and not native_only:
         for cname, label in (("immich_server", "Immich Server container"),
                              ("immich_redis", "Immich Valkey container")):
             ok, detail = _container_state(cname, states)
             checks.append(_check(
                 f"immich_ct_{cname}", label, "error", ok, detail,
-                f"cd ~/Services/immich && docker compose up -d {cname}",
+                f"container start {cname}" if apple
+                else f"cd ~/Services/immich && docker compose up -d {cname}",
             ))
-    else:
+    elif not ready and not native_only:
         checks.append(_check(
-            "immich_engine", "Container engine", "error", False, "OrbStack is not running",
-            "open -a OrbStack",
+            "immich_engine", "Container engine", "error", False,
+            "Apple container is unavailable" if apple else "OrbStack is not running",
+            "container system status" if apple else "open -a OrbStack",
         ))
 
     # --- web UI ---
@@ -446,7 +458,8 @@ def run_checks(force: bool = False) -> dict:
     checks.append(_check(
         "immich_web", f"Immich Web/API :{WEB_PORT}", "error", pong,
         "ping ok" if pong else f"no response ({status or body[:60]})",
-        "docker compose restart immich-server",
+        "~/Services/immich/start-worker-native.sh" if native_only
+        else ("container logs -n 100 immich_server" if apple else "docker compose restart immich-server"),
     ))
 
     # --- native worker ---
@@ -470,7 +483,8 @@ def run_checks(force: bool = False) -> dict:
     checks.append(_check(
         "immich_redis_port", f"Queue Valkey :{REDIS_PORT}", "error", redis_ok,
         "port reachable" if redis_ok else "port unreachable — queue jobs cannot be dispatched",
-        "docker compose restart redis",
+        "launchctl kickstart -k gui/$(id -u)/local.immich-redis" if native_only
+        else ("container logs -n 100 immich_redis" if apple else "docker compose restart redis"),
     ))
 
     # --- PostgreSQL 18 (Immich cluster, distinct from PG17/TeslaMate) ---
