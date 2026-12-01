@@ -654,3 +654,28 @@ describe('WireGuard changes that did not reach the running tunnel', () => {
     }
   })
 })
+
+describe('WireGuard failed interface actions', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api)) {
+      if (typeof fn?.mockReset === 'function') fn.mockReset()
+    }
+    api.wireguardPeerDownloadUrl.mockReturnValue('/download')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  it('re-reads the state after a restart that failed part-way', async () => {
+    const { wrapper, toast } = await mountView({ running: true })
+    expect(wrapper.text()).toContain('wg.tunnel_running')
+    // The restart stopped the tunnel and `up` failed: the server now says stopped.
+    api.getWireguard.mockResolvedValue(status({ running: false }))
+    api.controlWireguardInterface.mockRejectedValue(
+      new Error('the interface was stopped but did not come back up: timeout'),
+    )
+    await wrapper.find('button.wg-restart').trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('❌ the interface was stopped but did not come back up: timeout')
+    expect(wrapper.text()).toContain('wg.tunnel_stopped')
+    expect(wrapper.find('button.wg-start').exists()).toBe(true)
+  })
+})

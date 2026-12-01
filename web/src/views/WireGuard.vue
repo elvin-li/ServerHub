@@ -908,6 +908,10 @@ async function withBusy(fn, okKey, { live = false, clearsLive = false } = {}) {
   } catch (e) {
     if (generation !== loadGeneration || !pageAlive) return null
     toast('❌ ' + finiteText(e.message))
+    // A failed action can still have changed the host part-way (a restart
+    // whose `up` failed leaves the tunnel stopped), so the page re-reads the
+    // state instead of keeping the pre-action Running badge on screen.
+    await load()
     return null
   } finally {
     // load() bumps loadGeneration, so a generation match would leave every
