@@ -1439,7 +1439,9 @@ def start_update_container_job(name: str) -> dict:
                 svc_name = labels.get("com.docker.compose.service")
                 svc_name = svc_name if _isinst(svc_name, str) else ""
                 cmds = [
-                    [DOCKER, "compose", "-f", cf, "pull", name if svc_name else ""],
+                    # The service, not the container name: compose addresses
+                    # services, and ``media-web-1`` is service ``web``.
+                    [DOCKER, "compose", "-f", cf, "pull", svc_name],
                     [DOCKER, "compose", "-f", cf, "up", "-d", "--force-recreate",
                      svc_name or name],
                 ]
