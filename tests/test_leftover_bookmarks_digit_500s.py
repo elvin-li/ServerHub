@@ -48,6 +48,22 @@ class DigitOnlyHostClassificationTests(unittest.TestCase):
         self.assertFalse(bookmarks_svc._is_private_host(_HUGE_DIGITS))
         self.assertFalse(bookmarks_svc._is_blocked_probe_host(_HUGE_DIGITS))
 
+    def test_clamping_libc_does_not_turn_a_huge_number_into_broadcast(self):
+        # macOS ``inet_aton`` clamps an over-range number to 255.255.255.255
+        # (private, so a "LAN name": TLS verification off).  Simulated here so
+        # the case also runs on glibc, which refuses it itself.
+        from hub import http_guard
+        with mock.patch.object(
+            http_guard.socket, "inet_aton", return_value=b"\xff\xff\xff\xff",
+        ):
+            self.assertIsNone(http_guard._ip_from_host("0x1ffffffff"))
+            for host in (_HUGE_DIGITS, "99999999999", "1." + _HUGE_DIGITS):
+                with self.subTest(host=host[:20]):
+                    self.assertIsNone(http_guard._ip_from_host(host))
+                    self.assertFalse(bookmarks_svc._is_private_host(host))
+            # In-range spellings still reach inet_aton.
+            self.assertIsNotNone(http_guard._ip_from_host("127.1"))
+
     def test_over_dword_digit_host_is_not_a_lan_name(self):
         # 99999999999 > 0xFFFFFFFF: int() succeeds but the dword bound fails
         # classification, which is "an integer IP we failed to classify",
