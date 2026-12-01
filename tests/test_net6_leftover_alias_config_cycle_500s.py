@@ -373,9 +373,14 @@ class HostileJsonBodyTests(_DiskConfigSandbox):
             )
 
     def test_deeply_nested_body_is_a_400(self):
+        # Deep enough to exhaust json's recursion guard on every supported
+        # Python: 3.14 moved to a C-stack-based limit and parses 20000 levels
+        # fine (that body is then a plain 422 "not an object"), while 3.12
+        # raises RecursionError from far fewer.
+        depth = 400_000
         self.request_ok(
             "PUT", "/api/system/network/alias/auto",
-            raw=(b"[" * 20000) + (b"]" * 20000),
+            raw=(b"[" * depth) + (b"]" * depth),
             want=400,
         )
 
