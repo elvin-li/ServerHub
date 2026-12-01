@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from hub import __version__
+from hub import fast_json
 from hub import log_format as _log_format
 from hub.auth import require_auth
 from hub.config import cfg
@@ -381,6 +382,7 @@ async def admin_password_scope(request: Request):
 
 def create_app() -> FastAPI:
     _configure_logging()
+    fast_json.install()
     # This is a host-control API, not a public developer service.  FastAPI's
     # defaults expose /docs, /redoc and /openapi.json without authentication;
     # the schema enumerates privileged operations such as container exec, file
