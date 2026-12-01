@@ -111,7 +111,7 @@
 
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
-import qrcode from 'qrcode-generator'
+import { qrSvg } from '../lib/qrSvg'
 import {
   changeAuthPassword, confirmTotp, disableTotp, enrollTotp,
   getTotpStatus, regenerateTotpRecovery,
@@ -199,15 +199,12 @@ async function loadTwofa() {
   }
 }
 
-function totpQrSvg(text) {
+async function totpQrSvg(text) {
   // qrcode-generator renders encoded modules only; the payload is never
   // interpolated as markup, so binding the result as raw HTML is safe
   // (same argument as Settings.vue, pinned by test_security_regressions).
   try {
-    const qr = qrcode(0, 'M')
-    qr.addData(text)
-    qr.make()
-    return qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+    return await qrSvg(text)
   } catch {
     return ''
   }
@@ -219,7 +216,9 @@ async function startEnroll() {
   try {
     const r = asRecord(await enrollTotp())
     if (generation !== loadGeneration || !pageAlive) return
-    enrollment.value = { ...r, qrSvg: totpQrSvg(r.otpauth_uri) }
+    const qr = await totpQrSvg(r.otpauth_uri)
+    if (generation !== loadGeneration || !pageAlive) return
+    enrollment.value = { ...r, qrSvg: qr }
     pairingCode.value = ''
   } catch (e) {
     if (generation !== loadGeneration || !pageAlive) return
