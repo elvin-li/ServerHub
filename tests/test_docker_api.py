@@ -508,8 +508,20 @@ class PingTests(_ApiOn):
         docker_api.forget_endpoint()
         os.environ.pop("DOCKER_HOST", None)
         mock.patch.stopall()
-        if docker_api.endpoint() is None:
+        path = docker_api.endpoint()
+        if path is None:
             self.skipTest("no local docker socket")
+        # A socket file can outlive its engine (OrbStack or Docker Desktop
+        # stopped leaves the symlink/socket behind): nobody listening is not
+        # an engine that answers down, so there is nothing live to check.
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(2)
+            probe.connect(path)
+        except OSError:
+            self.skipTest("docker socket exists but no engine is listening")
+        finally:
+            probe.close()
         self.assertIs(docker_api.ping(), True)
 
 

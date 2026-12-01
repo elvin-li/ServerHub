@@ -54,6 +54,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from hub import compose_svc, containers_svc, network_svc  # noqa: E402
 from hub.app_factory import create_app  # noqa: E402
 from hub.auth import require_auth  # noqa: E402
+from tests.fs_support import skip_unless_undecodable_names
 
 _app = None
 
@@ -158,6 +159,7 @@ class _SurrogateStackBase(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="surrogate-stack-"))
         self.addCleanup(lambda: shutil.rmtree(self.home, ignore_errors=True))
+        skip_unless_undecodable_names(self, self.home)
         services = self.home / "Services"
         services.mkdir()
         raw = os.fsencode(str(services)) + b"/we\xffird"

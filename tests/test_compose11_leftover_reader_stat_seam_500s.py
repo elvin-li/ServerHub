@@ -442,7 +442,6 @@ class RunnerRcHttpTests(_Compose11Sandbox):
         # A liar rc with the exact "not found" sentinel text must not fake
         # the vanished-CLI 503: junk clamps to -255, never the -1 sentinel.
         with self._with_run((_liar(int), "not found")), \
-                mock.patch.object(compose_svc, "cli_on_disk", return_value=False), \
                 mock.patch.object(compose_svc, "engine_up", return_value=False):
             resp = self._assert_renders(
                 self.client.post("/api/compose/validate", json={"content": VALID_COMPOSE})
@@ -455,7 +454,6 @@ class RunnerRcHttpTests(_Compose11Sandbox):
         # The compose4 contract stays: honest (-1, "not found") with the
         # binary confirmed gone from disk and the engine down is a coded 503.
         with self._with_run((-1, "not found")), \
-                mock.patch.object(compose_svc, "cli_on_disk", return_value=False), \
                 mock.patch.object(compose_svc, "engine_up", return_value=False):
             resp = self.client.put(
                 "/api/compose/app-7e2b",
@@ -469,7 +467,6 @@ class RunnerRcHttpTests(_Compose11Sandbox):
         # GitHub runners keep a docker binary; leftover HTTP used to skip
         # the keep-the-stack path (catalog install/uninstall).
         with self._with_run((-1, "not found")), \
-                mock.patch.object(compose_svc, "cli_on_disk", return_value=True), \
                 mock.patch.object(compose_svc, "engine_up", return_value=False):
             resp = self.client.put(
                 "/api/compose/app-7e2b",

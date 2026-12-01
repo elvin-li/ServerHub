@@ -133,12 +133,9 @@ class _CatalogSandbox(unittest.TestCase):
                 lambda tid, dest=None: self.registered.clear(),
             ),
             mock.patch.object(catalog, "_port_is_bound", lambda port: False),
-            # cli_on_disk is stubbed so the verdict never depends on whether
-            # the machine running the suite happens to have a docker binary:
-            # the sentinel only reads as a vanished CLI once the binary is
-            # confirmed gone from disk (a vanished *cwd* raises the same
-            # FileNotFoundError) — the compose_svc convention.
-            mock.patch.object(catalog, "cli_on_disk", return_value=False),
+            # catalog no longer asks ``cli_on_disk()`` (63780486): the
+            # sentinel is classified from the text alone, so the verdict does
+            # not depend on a docker binary on the machine running the suite.
         ]
         for p in patches:
             p.start()
@@ -212,7 +209,6 @@ class CatalogInstallCliVanishedTests(_CatalogSandbox):
         with (
             mock.patch.object(catalog, "run_capped", return_value=MISSING),
             mock.patch.object(catalog, "engine_up", probe),
-            mock.patch.object(catalog, "cli_on_disk", return_value=True),
         ):
             r = catalog.install_template(self.tid, {})
         self.assertEqual(r["ok"], False)
@@ -306,7 +302,6 @@ class CatalogUninstallCliVanishedTests(_CatalogSandbox):
         with (
             mock.patch.object(catalog, "run_capped", return_value=MISSING),
             mock.patch.object(catalog, "engine_up", probe),
-            mock.patch.object(catalog, "cli_on_disk", return_value=True),
         ):
             with self.assertRaises(HTTPException) as ctx:
                 catalog.uninstall_template(self.tid, remove_data=True, confirm=True)
@@ -428,14 +423,13 @@ class ComposeValidateCliVanishedTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
 
     def _validate(self, run_result, probe, on_disk=False):
-        # cli_on_disk is stubbed so the verdict never depends on whether the
-        # machine running the suite happens to have a docker binary: the
-        # sentinel only reads as a vanished CLI once the binary is confirmed
-        # gone from disk (a vanished *cwd* raises the same FileNotFoundError).
+        # compose_svc no longer asks ``cli_on_disk()`` (63780486): the
+        # ``(-1, "not found")`` sentinel is classified from the text alone, so
+        # the verdict does not depend on a docker binary on the host.  The
+        # ``on_disk`` argument is kept for the callers' readability only.
         with (
             mock.patch.object(compose_svc, "run_capped", return_value=run_result),
             mock.patch.object(compose_svc, "engine_up", probe),
-            mock.patch.object(compose_svc, "cli_on_disk", return_value=on_disk),
         ):
             return compose_svc.validate_compose_text(
                 self.CONTENT, cwd=self._tmp.name,

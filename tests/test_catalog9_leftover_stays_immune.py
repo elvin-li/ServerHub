@@ -58,6 +58,7 @@ if str(BASE) not in sys.path:
 
 from hub import catalog, catalog_remote, native_catalog  # noqa: E402
 from hub.routers import catalog as catalog_router  # noqa: E402
+from tests.fs_support import skip_unless_undecodable_names
 
 _WATCHDOG_SECS = 15.0
 
@@ -271,6 +272,7 @@ class ExoticTemplateNodeTests(_CatalogSandbox):
     def test_surrogate_named_builtin_template(self):
         # surrogateescape is how a leftover file with undecodable bytes in
         # its name reaches Python; the stem then carries lone surrogates.
+        skip_unless_undecodable_names(self, self.templates)
         name = b"bad\xff.yml".decode("utf-8", "surrogateescape")
         (self.templates / name).write_bytes(
             b"---\nname: B\ndesc: d\n---\nservices:\n  a:\n    image: x\n"

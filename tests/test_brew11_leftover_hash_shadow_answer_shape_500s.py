@@ -620,7 +620,9 @@ class BrewBusyReturncodeTests(unittest.TestCase):
         proc = mock.Mock()
         proc.returncode = 1
         proc.stdout = b""
-        with mock.patch.object(brew_cache.subprocess, "run", return_value=proc):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(brew_cache.subprocess, "run", return_value=proc), \
+                mock.patch.object(tools_svc, "BREW", f"{tmp}/no-such-brew"):
             resp = client().post(
                 "/api/tools/updates/brew", json={"confirm": True}
             )

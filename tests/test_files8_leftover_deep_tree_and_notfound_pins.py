@@ -108,12 +108,32 @@ class DeepTreeDeleteTests(_FilesSandbox):
     with part of the tree already unlinked.
     """
 
-    def _grow(self, base: Path, depth: int) -> Path:
-        cur = base
-        for _ in range(depth):
-            cur = cur / "a"
-            os.mkdir(cur)
-        return cur
+    def _grow(self, base: Path, depth: int, *, leaf: bool = False,
+              fifo: bool = False) -> Path:
+        """Build *depth* nested ``a`` dirs under *base* and return the bottom.
+
+        One ``dir_fd`` step per level, never a full path: macOS caps a path at
+        PATH_MAX (1024) so ``os.mkdir(base/a/a/...)`` fails past ~500 levels
+        there, while the tree itself is legal and the panel walks it by fd.
+        ``leaf``/``fifo`` add ``leaf.txt`` / ``pipe.fifo`` at the bottom.
+        """
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(depth):
+                os.mkdir("a", dir_fd=fd)
+                nxt = os.open("a", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+            if leaf:
+                leaf_fd = os.open(
+                    "leaf.txt", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
+                os.write(leaf_fd, b"x")
+                os.close(leaf_fd)
+            if fifo:
+                os.mkfifo("pipe.fifo", dir_fd=fd)
+        finally:
+            os.close(fd)
+        return Path(base).joinpath(*["a"] * depth)
 
     def test_1500_deep_tree_delete_is_ok_not_a_raw_500(self):
         self._grow(self.root, 1500)
@@ -124,12 +144,9 @@ class DeepTreeDeleteTests(_FilesSandbox):
         self.assertFalse((self.root / "a").exists())
 
     def test_deep_tree_with_leaves_and_fifos_is_removed_without_a_hang(self):
-        bottom = self._grow(self.root, 1200)
-        (bottom / "leaf.txt").write_text("x")
+        # A leftover FIFO mid-tree must be unlinked, never opened.
+        self._grow(self.root, 1200, leaf=True, fifo=hasattr(os, "mkfifo"))
         ((self.root / "a") / "shallow.txt").write_text("y")
-        if hasattr(os, "mkfifo"):
-            # A leftover FIFO mid-tree must be unlinked, never opened.
-            os.mkfifo(bottom / "pipe.fifo")
         resp = self._delete(str(self.root / "a"))
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         self.assertFalse((self.root / "a").exists())
@@ -193,8 +210,7 @@ class DeepTreeDeleteTests(_FilesSandbox):
     def test_service_level_walk_survives_the_recursion_limit(self):
         # Direct pin on the helper: at 1500 levels the old shutil.rmtree
         # call raised RecursionError from this exact call site.
-        bottom = self._grow(self.root, 1500)
-        (bottom / "leaf").write_text("x")
+        self._grow(self.root, 1500, leaf=True)
         files_svc._rmtree_iterative(self.root / "a")
         self.assertFalse((self.root / "a").exists())
 

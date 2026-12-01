@@ -57,6 +57,7 @@ from fastapi import HTTPException
 from hub import files_svc
 from hub.app_factory import create_app
 from hub.auth import require_auth
+from tests.fs_support import fs_accepts_undecodable_names, skip_unless_undecodable_names
 
 #: Loaded through a power-of-two base, so already an int past the digit cap.
 _HUGE_HEX = int("F" * 4400, 16)
@@ -283,13 +284,18 @@ class ListHostileDiskHttpTests(_FilesSandbox):
         (self.root / "sub").mkdir()
         (self.root / "plain.txt").write_text("x")
         # A name only surrogateescape can represent (undecodable disk bytes).
-        raw = os.path.join(
-            str(self.root), b"f\xff.bin".decode("utf-8", "surrogateescape")
-        )
-        Path(raw).write_text("x")
+        # APFS refuses it (EILSEQ), so it exists only where the filesystem
+        # takes it; the test that needs it skips itself otherwise.
+        self.has_undecodable = fs_accepts_undecodable_names(self.root)
+        if self.has_undecodable:
+            raw = os.path.join(
+                str(self.root), b"f\xff.bin".decode("utf-8", "surrogateescape")
+            )
+            Path(raw).write_text("x")
         (self.root / "loop").symlink_to(self.root / "loop")
 
     def test_listing_renders_the_zoo_and_scrubs_surrogates(self):
+        skip_unless_undecodable_names(self, self.root)
         status, text = request("GET", "/api/files/list", query="root_id=r")
         self.assertEqual(status, 200, text[:300])
         payload = json.loads(text)

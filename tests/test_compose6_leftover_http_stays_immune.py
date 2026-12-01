@@ -51,6 +51,7 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from hub import adaptive, compose_svc, config, containers_svc  # noqa: E402
+from tests.fs_support import fs_accepts_undecodable_names, skip_unless_undecodable_names
 
 VALID_COMPOSE = "services:\n  web:\n    image: nginx:alpine\n"
 #: YAML hex spellings load uncapped (``int(x, 16)`` is a power-of-two base),
@@ -325,7 +326,6 @@ class ScannedHostileNameRoundTripTests(_Compose6Sandbox):
         import urllib.parse
 
         names = [
-            b"bad\xff-9a14".decode("utf-8", "surrogateescape"),
             "sp ace-9a14",
             "uni\u00e9-9a14",
             "emoji\U0001f600-9a14",
@@ -341,6 +341,9 @@ class ScannedHostileNameRoundTripTests(_Compose6Sandbox):
             "a#b-9a14",
             "a&b=c-9a14",
         ]
+        if fs_accepts_undecodable_names(self.home):
+            # APFS refuses an undecodable name, so this one runs elsewhere.
+            names.insert(0, b"bad\xff-9a14".decode("utf-8", "surrogateescape"))
         for n in names:
             d = self.home / "Services" / n
             d.mkdir()
@@ -360,6 +363,7 @@ class ScannedHostileNameRoundTripTests(_Compose6Sandbox):
     def test_the_scrubbed_surrogate_id_still_reaches_its_compose(self):
         import urllib.parse
 
+        skip_unless_undecodable_names(self, self.home)
         raw = b"bad\xff-9a14".decode("utf-8", "surrogateescape")
         d = self.home / "Services" / raw
         d.mkdir()
