@@ -104,8 +104,10 @@ class MacOSLauncherContractTests(unittest.TestCase):
     def test_python_launch_is_isolated_and_keeps_bundle_immutable(self):
         self.assertNotIn('"PYTHONPATH": root.path', self.source)
         self.assertIn('"PYTHONDONTWRITEBYTECODE": "1"', self.source)
-        self.assertIn('sys.path.insert(0, \\(String(reflecting: root.path)))', self.source)
-        self.assertIn('["-I", "-B", "-c", script]', self.source)
+        # The runtime path travels in the environment, never inside the source.
+        self.assertNotIn("String(reflecting:", self.source)
+        self.assertIn('sys.path.insert(0, os.environ["SERVERHUB_RUNTIME_DIR"])', self.source)
+        self.assertIn('["-I", "-B", "-c", PythonScripts.bootstrap]', self.source)
         self.assertIn('<string>-I</string><string>-B</string><string>-c</string>', self.source)
         self.assertIn('environment: runtimeEnvironment', self.source)
         self.assertIn('"SERVERHUB_HOST": "127.0.0.1"', self.source)

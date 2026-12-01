@@ -61,6 +61,32 @@ private enum Labels {
     static let launcher = "local.serverhub-launcher"
 }
 
+/// Python source handed to `python -I -B -c`.
+///
+/// These are constants on purpose: no path is ever interpolated into the source.
+/// Swift's debug description of a string, not a Python literal.  It
+/// writes a control character as `\u{7F}`, which Python rejects with
+/// "truncated \uXXXX escape", and an older build that interpolated the path
+/// unquoted failed with a SyntaxError.  The runtime directory travels in
+/// `SERVERHUB_RUNTIME_DIR` (set in `runtimeEnvironment` and in the launchd
+/// plist), so any path works: spaces, quotes, backslashes, non-ASCII.
+private enum PythonScripts {
+    static let runtimeDirectory = "SERVERHUB_RUNTIME_DIR"
+
+    static let bootstrap = """
+    import os, sys
+    sys.path.insert(0, os.environ["SERVERHUB_RUNTIME_DIR"])
+    from hub import auth
+    from hub.config import cfg
+    cfg()
+    auth.local_client_token()
+    if auth.setup_required():
+        auth.setup_token()
+    """
+
+    static let launch = "import os, runpy, sys; root = os.environ['SERVERHUB_RUNTIME_DIR']; sys.path.insert(0, root); runpy.run_path(os.path.join(root, 'app.py'), run_name='__main__')"
+}
+
 private struct CommandResult {
     let status: Int32
     let output: String
@@ -402,7 +428,7 @@ private final class ServiceManager: @unchecked Sendable {
             "PYTHONNOUSERSITE": "1",
             "SERVERHUB_PORT": port,
             "SERVERHUB_HOST": "127.0.0.1",
-            "SERVERHUB_RUNTIME_DIR": root.path,
+            PythonScripts.runtimeDirectory: root.path,
             "SERVERHUB_STATE_DIR": stateRoot.path,
         ]
     }
@@ -439,17 +465,7 @@ private final class ServiceManager: @unchecked Sendable {
     }
 
     private func bootstrapState() -> CommandResult {
-        let script = """
-        import sys
-        sys.path.insert(0, \(String(reflecting: root.path)))
-        from hub import auth
-        from hub.config import cfg
-        cfg()
-        auth.local_client_token()
-        if auth.setup_required():
-            auth.setup_token()
-        """
-        return run(pythonURL.path, ["-I", "-B", "-c", script], environment: runtimeEnvironment)
+        return run(pythonURL.path, ["-I", "-B", "-c", PythonScripts.bootstrap], environment: runtimeEnvironment)
     }
 
     func setupToken() -> String? {
@@ -501,7 +517,7 @@ private final class ServiceManager: @unchecked Sendable {
         let environmentXML = runtimeEnvironment.sorted(by: { $0.key < $1.key }).map {
             "<key>\(xmlEscaped($0.key))</key><string>\(xmlEscaped($0.value))</string>"
         }.joined()
-        let launchScript = "import runpy, sys; sys.path.insert(0, \(String(reflecting: root.path))); runpy.run_path(\(String(reflecting: app.path)), run_name='__main__')"
+        let launchScript = PythonScripts.launch
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
