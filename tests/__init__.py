@@ -99,3 +99,10 @@ os.environ.setdefault("SERVERHUB_NO_NATIVE_ROUTE", "1")
 # runs `ping` when no reply came; tests stub ping's answers.
 # tests/test_failover_icmp_native.py turns the native echo back on.
 os.environ.setdefault("SERVERHUB_NO_NATIVE_ICMP", "1")
+# Refuse host-mutating commands (launchctl bootout/kickstart, brew services
+# stop, pkill, osascript ...) for the whole suite: unstubbed cloudflared and
+# FileBrowser tests used to unload the live tunnel and kill FileBrowser on the
+# operator's Mac.  See tests/_host_guard.py.
+from tests import _host_guard  # noqa: E402
+
+_host_guard.install()
