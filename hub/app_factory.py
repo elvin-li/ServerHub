@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from hub import __version__
+from hub import log_format as _log_format
 from hub.auth import require_auth
 from hub.config import cfg
 from hub.errors import error_payload, jsonable_error_detail
@@ -159,9 +160,7 @@ def _configure_logging() -> None:
             return True
 
     handler.addFilter(_RequestIdFilter())
-    handler.setFormatter(
-        logging.Formatter("%(levelname)s:    %(name)s: [%(request_id)s] %(message)s")
-    )
+    handler.setFormatter(logging.Formatter(_log_format.APP_FORMAT, _log_format.DATEFMT))
     handler._serverhub = True  # type: ignore[attr-defined]
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
