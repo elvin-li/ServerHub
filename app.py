@@ -25,6 +25,17 @@ def _port() -> int:
     return port if 1 <= port <= 65535 else 8086
 
 
+def _log_config():
+    try:
+        from hub.log_format import uvicorn_log_config
+
+        return uvicorn_log_config()
+    except Exception:  # noqa: BLE001 - never block startup over a log prefix
+        from uvicorn.config import LOGGING_CONFIG
+
+        return LOGGING_CONFIG
+
+
 if __name__ == "__main__":
     # uvicorn.run with a one-second main-loop tick (hub/quiet_server.py): the
     # stock tenth-of-a-second tick was most of the idle panel's CPU.  If that
@@ -50,4 +61,6 @@ if __name__ == "__main__":
         # "Started server process" on every kickstart; warnings and our
         # own serverhub.* handler still land.
         log_level="warning",
+        # A compact local timestamp on every uvicorn line, as on serverhub.*.
+        log_config=_log_config(),
     )

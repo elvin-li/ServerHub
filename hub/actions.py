@@ -177,9 +177,14 @@ def _launchctl(args: list[str]):
     session, and that entry would then be served for the rest of its TTL.
     """
     try:
-        return sh(["/bin/launchctl", *args])
+        rc, out, err = sh(["/bin/launchctl", *args])
     finally:
         invalidate_launchd()
+    if rc == -1 and err == "timeout":
+        # ``sh`` collapses a timeout into the bare word; the caller shows it to a
+        # person, so say which command gave up and after how long.
+        err = f"launchctl {args[0] if args else ''} timed out after 10s".replace("  ", " ")
+    return rc, out, err
 
 
 #: `launchctl bootstrap` of a job that is already in the session is not a
