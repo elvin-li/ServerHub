@@ -385,6 +385,7 @@ import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, asTrimmed, finiteN as finiteNum, finiteText, recGet } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
+import { jobPollDelay, tabHidden } from '../lib/jobPoll'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -445,6 +446,8 @@ let statusTimer = null
 let actionTimer = null
 let pullTimer = null
 let pullGeneration = 0
+// Consecutive failed pull-log reads; backs the tail off while the host is not answering.
+let pullFailures = 0
 
 const models = computed(() => asArray(recGet(data.value, 'models')).map((row) => asRecord(row)))
 const resident = computed(() => asArray(recGet(data.value, 'resident')).map((row) => asRecord(row)))
@@ -709,15 +712,22 @@ useDismissable(() => !!deleteTarget.value, () => closeDelete(), deletePanel)
 // ── pull job (serialized log tail, same shape as the Maintenance page) ──────
 function stopPullPolling() {
   pullGeneration += 1
+  pullFailures = 0
   if (pullTimer) clearTimeout(pullTimer)
   pullTimer = null
 }
 
 async function pollPullLog(generation) {
   if (generation !== pullGeneration) return
+  // A hidden tab asks the host for nothing; the tail stays armed.
+  if (tabHidden()) {
+    pullTimer = setTimeout(() => { void pollPullLog(generation) }, 1500)
+    return
+  }
   try {
     const j = asRecord(await getOllamaPullLog())
     if (generation !== pullGeneration) return
+    pullFailures = 0
     pullInfo.value = j
     if (!recGet(j, 'running')) {
       stopPullPolling()
@@ -726,11 +736,13 @@ async function pollPullLog(generation) {
     }
   } catch (e) {
     if (generation !== pullGeneration) return
-    // Transient failure: say so in the box and keep tailing.
-    pullInfo.value = { ...asRecord(pullInfo.value), log: asTrimmed(`${pullInfo.value?.log || ''}\n⚠ ${finiteText(e.message || e)}`) }
+    pullFailures++
+    // Transient failure: say so in the box (once per outage) and keep tailing,
+    // backing off.
+    if (pullFailures === 1) pullInfo.value = { ...asRecord(pullInfo.value), log: asTrimmed(`${pullInfo.value?.log || ''}\n⚠ ${finiteText(e.message || e)}`) }
   }
   if (generation === pullGeneration) {
-    pullTimer = setTimeout(() => { void pollPullLog(generation) }, 1500)
+    pullTimer = setTimeout(() => { void pollPullLog(generation) }, jobPollDelay(1500, pullFailures))
   }
 }
 

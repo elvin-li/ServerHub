@@ -114,3 +114,30 @@ describe('Compose leave-guards', () => {
     wrapper.unmount()
   })
 })
+
+describe('Compose job log polling', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    delete document.hidden
+  })
+
+  it('backs off while the host fails and notes the outage once', async () => {
+    vi.useFakeTimers()
+    api.runStack.mockResolvedValue({ ok: true, job_id: 'j1' })
+    api.getStackJob.mockRejectedValue(new Error('down'))
+    const wrapper = await mountCompose()
+    await wrapper.findAll('button').find((b) => b.text() === 'compose.up').trigger('click')
+    await flushPromises()
+    expect(api.getStackJob).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2249)
+    expect(api.getStackJob).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.getStackJob).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(3374)
+    expect(api.getStackJob).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.getStackJob).toHaveBeenCalledTimes(3)
+    expect(wrapper.text().split('⚠ down').length - 1).toBe(1)
+    wrapper.unmount()
+  })
+})
