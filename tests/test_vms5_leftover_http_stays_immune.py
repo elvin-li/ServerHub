@@ -43,6 +43,7 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -422,6 +423,8 @@ class ConsoleWebSocketBridgeTests(_VmSweepCase):
             issued = vm_console.issue_ticket(
                 target, user="admin", session_token="session-token",
             )
+            with vm_console._lock:
+                sessions_before = set(vm_console._sessions)
             with self.client.websocket_connect(
                 f"/api/vms/utm:{_UUID}/console/ws?ticket={issued['ticket']}"
             ) as ws:
@@ -431,6 +434,18 @@ class ConsoleWebSocketBridgeTests(_VmSweepCase):
                 self.assertIn(b"\xff\xfe\xed\xa0\x80", greeting)
                 ws.send_bytes(b"client-bytes")
                 self.assertEqual(ws.receive_bytes(), b"client-bytes")
+                # Close the browser side and wait for this handler to finish.
+                # Otherwise the TestClient cancels the app task on exit while
+                # bridge() is still tearing down, and that cancel is re-raised.
+                ws.close()
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    with vm_console._lock:
+                        if set(vm_console._sessions) <= sessions_before:
+                            break
+                    time.sleep(0.05)
+                else:
+                    self.fail("console handler did not finish after close")
             # Single use: the burned ticket is refused on replay.
             with self.client.websocket_connect(
                 f"/api/vms/utm:{_UUID}/console/ws?ticket={issued['ticket']}"

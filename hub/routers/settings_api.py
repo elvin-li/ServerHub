@@ -866,6 +866,26 @@ _EXPORT_REDACT_KEYS = frozenset({
 })
 
 
+#: Key shapes that hold a credential wherever they appear (service ``env``
+#: blocks, the legacy plaintext ``auth.password``, app settings).  The fixed
+#: list above missed all of them, so the "redacted" export still carried a
+#: legacy admin password and every ``*_PASSWORD`` env value in clear text.
+_SECRET_NAMES = frozenset({
+    "password", "passwd", "pass", "secret", "token", "api_key", "apikey",
+    "private_key", "preshared_key", "psk", "sendkey",
+})
+_SECRET_SUFFIXES = (
+    "_password", "_passwd", "_pass", "_secret", "_token", "_api_key", "_apikey",
+    "_private_key", "_key_secret",
+)
+
+
+def _secret_key_name(key: str) -> bool:
+    """Whether *key* names a credential (``password_env``/``*_mode`` do not)."""
+    name = key.strip().lower().replace("-", "_")
+    return name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES)
+
+
 def _redact_export(node, depth: int = 0):
     # Depth-capped: leftover deeply-nested YAML used to RecursionError the
     # export after yaml.safe_load succeeded (RecursionError is not YAMLError).
@@ -882,7 +902,10 @@ def _redact_export(node, depth: int = 0):
                 except BaseException:
                     continue
             k = _utf8_text(k)
-            if k in _EXPORT_REDACT_KEYS and v:
+            if (k in _EXPORT_REDACT_KEYS and v) or (
+                _isa(v, (str, int)) and not _isa(v, bool) and v != ""
+                and _secret_key_name(k)
+            ):
                 out[k] = "***redacted***"
             else:
                 out[k] = _redact_export(v, depth + 1)

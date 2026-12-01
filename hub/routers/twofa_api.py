@@ -90,6 +90,12 @@ def totp_verify(body: TotpVerifyBody, request: Request, response: Response):
         # Expired, tampered with, or invalidated by a password rotation.  The
         # form has to restart from the password step, and the error says so.
         raise api_error("auth.totp_pending_invalid")
+    # Second bucket keyed on the account.  Whoever holds the password can mint
+    # pending tokens at will and spread code guesses over many source
+    # addresses, so the per-client bucket alone never fills.  Only someone
+    # past the password step can spend this one.
+    account_bucket = f"totp-account:{username}"
+    _check_rate(account_bucket)
     method = twofa_svc.verify_second_factor(username, body.code)
     if method is None:
         audit.record(
@@ -101,6 +107,7 @@ def totp_verify(body: TotpVerifyBody, request: Request, response: Response):
         )
         raise api_error("auth.bad_totp")
     auth.clear_login_failures(client)
+    auth.clear_login_failures(account_bucket)
     _set_session(response, request, username)
     if method == "recovery":
         # A spent recovery code is worth its own trail line: it usually means

@@ -672,7 +672,8 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             return
 
         await websocket.accept()
-        terminal_svc._audit({
+        # The audit append waits on a file lock: worker thread, not the loop.
+        await asyncio.to_thread(terminal_svc._audit, {
             "ts": terminal_svc._now(), "event": "vm_console_start",
             "session": session.session_id, "console": target.console_id,
             "who": user, "view_only": bool(ticket.view_only),
@@ -687,13 +688,6 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
         # ran.  With MAX_SESSIONS_PER_VM=1 that leaked reservation kept the
         # VM's console answering the coded too_many_sessions until restart.
         release_session(session.session_id)
-        terminal_svc._audit({
-            "ts": terminal_svc._now(), "event": "vm_console_end",
-            "session": session.session_id, "console": target.console_id,
-            "who": user, "reason": reason,
-            "duration_ms": terminal_svc._duration_ms(started, time.monotonic()),
-            "bytes_from_client": sent, "bytes_to_client": received,
-        })
         if writer is not None:
             try:
                 writer.close()
@@ -701,6 +695,21 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
                 raise
             except BaseException:
                 pass
+        # Worker thread (audit append waits on a file lock).  A worker keeps
+        # running when this await is cancelled, so the line still lands.
+        try:
+            await asyncio.to_thread(terminal_svc._audit, {
+                "ts": terminal_svc._now(), "event": "vm_console_end",
+                "session": session.session_id, "console": target.console_id,
+                "who": user, "reason": reason,
+                "duration_ms": terminal_svc._duration_ms(started, time.monotonic()),
+                "bytes_from_client": sent, "bytes_to_client": received,
+            })
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
+        if writer is not None:
             try:
                 await writer.wait_closed()
             except _CONTROL_FLOW:
