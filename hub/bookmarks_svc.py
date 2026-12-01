@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from hub.config import cfg
 from hub.host_address import resolve_value
-from hub.http_guard import _ip_from_host
+from hub.http_guard import _ip_from_host, is_numeric_host
 from hub.errors import exc_detail
 from hub.util import LazyPool, cached_snapshot, fan_out, strftime_now
 
@@ -71,7 +71,10 @@ def _is_blocked_probe_host(host: str) -> bool:
     # a single-label LAN name (TLS off, then a connect to IMDS).
     addr = _ip_from_host(name)
     if addr is None:
-        return False
+        # A number-only host we cannot classify (``0x1a9fea9fe``,
+        # ``6425673729``) is still an IP literal to libc, and macOS wraps it
+        # to its low 32 bits: 169.254.169.254 and 127.0.0.1 respectively.
+        return is_numeric_host(name)
     return bool(
         addr.is_loopback
         or addr.is_link_local
@@ -112,7 +115,12 @@ def _is_private_host(host: str) -> bool:
     # ``http_guard.local_http_origin``: a host with no letter is an
     # integer IP we failed to classify, not a LAN name, and a torn IPv6
     # leftover (``fe80:``) is not one either.
-    return "." not in name and ":" not in name and any(c.isalpha() for c in name)
+    # ``is_numeric_host`` hosts are already blocked above, so a hex host
+    # such as ``0x1ffffffff`` (it has a letter) no longer lands here.
+    return (
+        "." not in name and ":" not in name and any(c.isalpha() for c in name)
+        and not is_numeric_host(name)
+    )
 
 
 class _SchemeSafeRedirects(urllib.request.HTTPRedirectHandler):
