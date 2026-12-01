@@ -22,8 +22,10 @@ arithmetic is what failed on 2026-08-13:
 import gzip
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -55,6 +57,7 @@ exit 0
 
 _CURL_SHIM = """#!/bin/bash
 printf 'curl %s\\n' "$*" >> "$SHIM_LOG"
+[ -n "${FAKE_CURL_SLEEP:-}" ] && sleep "$FAKE_CURL_SLEEP"
 exit "${FAKE_CURL_RC:-7}"
 """
 
@@ -259,6 +262,46 @@ class WatchdogRuns(unittest.TestCase):
                          "a held lock must stop the tick before any probing")
         self.assertIsNone(self.state(PANEL_PORT))
         self.assertTrue(lock.is_dir(), "the other tick's lock must survive")
+
+    # ── interruption ─────────────────────────────────────────────────────────
+
+    def test_sigterm_mid_probe_stops_the_tick_without_counting_or_restarting(self):
+        """launchd sends SIGTERM when the agent is unloaded.  A trap that only
+        removed the lock let the script carry on afterwards: it counted a miss
+        (or, on the third, kickstarted) for a probe nobody finished."""
+        (self.tmp / f"serverhub-watchdog.{PANEL_PORT}.state").write_text("2")
+        env = {
+            "PATH": f"{self.shims}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "TMPDIR": str(self.tmp),
+            "SHIM_LOG": str(self.shim_log),
+            "SERVERHUB_PORT": str(PANEL_PORT),
+            "FAKE_LABEL_PORT": str(PANEL_PORT),
+            "FAKE_CURL_RC": "7",
+            "FAKE_CURL_SLEEP": "1",
+        }
+        proc = subprocess.Popen(
+            ["/bin/bash", str(SCRIPT)], env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if self.shim_log.exists() and "curl " in self.shim_log.read_text():
+                break
+            time.sleep(0.02)
+        else:
+            proc.kill()
+            self.fail("the probe never started")
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=15)
+        self.assertEqual(rc, 143, "SIGTERM must end the tick, not just clean up")
+        self.assertEqual(self.kickstarts(), [])
+        self.assertEqual(self.state(PANEL_PORT), "2",
+                         "an interrupted probe is not a miss")
+        self.assertFalse(
+            (self.tmp / f"serverhub-watchdog.{PANEL_PORT}.state.lck").exists(),
+            "the lock must still be released",
+        )
 
     # ── launchd log backstop ─────────────────────────────────────────────────
 
