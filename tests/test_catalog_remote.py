@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -145,6 +146,20 @@ class RemoteCatalogCase(unittest.TestCase):
         fp = patch.object(catalog_remote, "_fetch", fake_fetch)
         fp.start()
         self.addCleanup(fp.stop)
+
+        # No test here may ask the host's resolver: this Mac's fake-IP proxy
+        # answers any name with 198.18.0.0/15, and a CI box has no such answer.
+        # catalog.example.com resolves to a fixed public address instead.
+        real_gai = socket.getaddrinfo
+
+        def fake_gai(host, *args, **kwargs):
+            if host == "catalog.example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+            return real_gai(host, *args, **kwargs)
+
+        gp = patch.object(socket, "getaddrinfo", fake_gai)
+        gp.start()
+        self.addCleanup(gp.stop)
 
         # The listing cache is process-global; drop it so template merges from
         # a previous test (or the real catalog) never leak in.

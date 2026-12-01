@@ -124,6 +124,12 @@ function fingerprintServiceWorker() {
 export default defineConfig({
   plugins: [vue(), enforceEntryChunkBudget(), fingerprintServiceWorker()],
   base: '/',
+  // Every component is <script setup> (src/optionsApi.guard.test.js enforces it),
+  // so Vue's Options API runtime (data/methods/computed/watch/mixins handling) is
+  // dead weight: dropping it takes ~4.8 kB (1.7 kB gzip) off the vendor chunk that
+  // every page loads. Dev uses the same flag, so a stray options component fails
+  // in `npm run dev` instead of only in production.
+  define: { __VUE_OPTIONS_API__: false },
   // `build.target` below is esnext because noVNC 1.7 ships top-level await, but
   // dependency pre-bundling has its own esbuild target that defaults to the
   // browser-compat list. Left unset, `npm run dev` dies on startup with

@@ -1333,6 +1333,10 @@ class _InstallFailed(Exception):
     """`docker compose up` failed — triggers rollback of everything we made."""
 
 
+class _LostCreateRace(Exception):
+    """Another install created the compose file first: nothing here is ours."""
+
+
 def _rollback_install(
     template_id: str, dest_dir: Path, created_dir: bool
 ) -> str:
@@ -1501,12 +1505,23 @@ def install_template(template_id: str, variables: dict | None = None) -> dict:
     # have pre-seeded ~/Services/<id>/ with data before installing.
     created_dir = not _exists(dest_dir)
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        if created_dir:
+            # exist_ok=False: two installs at once both saw no directory, and
+            # only the one whose mkdir lands may treat it as its own.
+            try:
+                dest_dir.mkdir(parents=True)
+            except FileExistsError:
+                created_dir = False
+        else:
+            dest_dir.mkdir(parents=True, exist_ok=True)
         # Compose commonly contains generated database/admin secrets.
         # write_text()+chmod() leaves a umask window; O_EXCL so a lost
         # exists() race cannot O_TRUNC an operator-edited compose.
         if not secure_io.create_secret_text(dest, rendered):
-            raise api_error("catalog.already_installed", path=str(dest))
+            # Not through the rollback below: the compose file, directory
+            # and stack row belong to the install that won, and rolling
+            # back used to rmtree them and unregister its stack.
+            raise _LostCreateRace
         (dest_dir / "data").mkdir(exist_ok=True)
         # extra dirs often used
         for d in ("config", "media", "downloads", "uploads", "library", "pgdata", "model-cache"):
@@ -1718,6 +1733,8 @@ def install_template(template_id: str, variables: dict | None = None) -> dict:
             "stack_id": template_id,
             "remapped_ports": remapped,
         }
+    except _LostCreateRace:
+        raise api_error("catalog.already_installed", path=str(dest))
     except HTTPException:
         # api_error() raised inside the try block: nothing started, still roll back.
         _rollback_install(template_id, dest_dir, created_dir)
