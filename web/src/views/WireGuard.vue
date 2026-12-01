@@ -185,6 +185,43 @@
         </p>
       </div>
 
+      <!-- A peer change that reached the config but not the running tunnel.
+           Latched (not just toasted) because until Sync or Restart runs, the
+           tunnel still accepts the old peer set, revoked keys included. -->
+      <div
+        v-if="notApplied"
+        class="tile wg-not-applied"
+        role="status"
+        style="margin-bottom:12px;border-left:3px solid var(--warn)"
+      >
+        <h2>{{ t('wg.not_applied_title') }}</h2>
+        <p style="font-size:12px;color:var(--sub);line-height:1.6;margin:6px 0 8px">
+          {{ t('wg.not_applied_hint') }}
+        </p>
+        <button class="tiny primary" @click="sync" :disabled="busy || !data?.running">{{ t('wg.sync') }}</button>
+        <button class="tiny" @click="control('restart')" :disabled="busy">{{ t('wg.restart') }}</button>
+      </div>
+
+      <!-- Keys the running interface still holds that the config no longer
+           lists (a delete whose live sync failed, or a peer added by hand with
+           `wg set`). They are not in the peer table below, which is built from
+           the config, so without this they were invisible while still able to
+           connect. -->
+      <div
+        v-if="liveOnly.length"
+        class="tile wg-live-only"
+        style="margin-bottom:12px;border-left:3px solid var(--warn)"
+      >
+        <h2>{{ t('wg.live_only_title', { n: liveOnly.length }) }}</h2>
+        <p style="font-size:12px;color:var(--sub);line-height:1.6;margin:6px 0 8px">
+          {{ t('wg.live_only_hint') }}
+        </p>
+        <ul class="mono" style="font-size:11px;margin:0 0 8px;padding-left:18px">
+          <li v-for="key in liveOnly" :key="key" :title="key">{{ key.slice(0, 16) }}…</li>
+        </ul>
+        <button class="tiny primary" @click="sync" :disabled="busy || !data?.running">{{ t('wg.sync') }}</button>
+      </div>
+
       <div class="dash-grid" style="margin-bottom:12px" v-if="data">
         <div class="tile span-3">
           <h2>{{ t('wg.listen_port') }}</h2>
@@ -834,14 +871,38 @@ async function load(manual = false) {
   }
 }
 
-async function withBusy(fn, okKey) {
+// A peer change is written to the config first and then pushed to the running
+// interface with `wg syncconf`. The server answers `applied: false` when that
+// push failed while the tunnel was up: the change is on disk but the running
+// tunnel still has the old peers (a revoked key keeps working). A plain
+// success toast hid that, so the gap is latched on the page until a Sync or a
+// restart closes it.
+const notApplied = ref(false)
+
+/** True when a mutation answer says the running tunnel did not take it. */
+function missedLive(result) {
+  if (recGet(result, 'applied') === false) return true
+  return asArray(recGet(result, 'peers')).some((row) => recGet(asRecord(row), 'applied') === false)
+}
+
+const liveOnly = computed(
+  () => asArray(recGet(data.value, 'live_only')).map((key) => finiteText(key, '')).filter(Boolean),
+)
+
+async function withBusy(fn, okKey, { live = false, clearsLive = false } = {}) {
   if (busy.value) return null
   const generation = loadGeneration
   busy.value = true
   try {
     const result = asRecord(await fn())
     if (generation !== loadGeneration || !pageAlive) return null
-    if (okKey) toast('✅ ' + t(okKey))
+    if (live && missedLive(result)) {
+      notApplied.value = true
+      toast('⚠️ ' + t('wg.not_applied'))
+    } else {
+      if (clearsLive) notApplied.value = false
+      if (okKey) toast('✅ ' + t(okKey))
+    }
     await load()
     return result
   } catch (e) {
@@ -855,7 +916,7 @@ async function withBusy(fn, okKey) {
   }
 }
 
-const sync = () => withBusy(syncWireguard, 'wg.synced')
+const sync = () => withBusy(syncWireguard, 'wg.synced', { clearsLive: true })
 const ping = () => withBusy(async () => {
   const generation = loadGeneration
   const result = asRecord(await pingWireguardPeers())
@@ -870,7 +931,9 @@ const ping = () => withBusy(async () => {
 function control(action) {
   const key = { up: 'wg.confirm_up', down: 'wg.confirm_down', restart: 'wg.confirm_restart' }[action]
   if (key && !confirm(t(key))) return
-  return withBusy(() => controlWireguardInterface(action), 'wg.interface_done')
+  // Up and restart reload the whole config, so they close a pending live gap;
+  // down leaves nothing running to be out of step.
+  return withBusy(() => controlWireguardInterface(action), 'wg.interface_done', { clearsLive: true })
 }
 
 const fixForwarding = () => {
@@ -916,6 +979,7 @@ async function createPeer() {
   const created = await withBusy(
     () => addWireguardPeer({ ...form.value, ip: form.value.ip || '' }),
     'wg.peer_created',
+    { live: true },
   )
   if (!created || !pageAlive) return
   form.value = { name: '', ip: '', mode: form.value.mode, psk: false, keep_key: form.value.keep_key }
@@ -935,26 +999,27 @@ async function createBatch() {
   const result = await withBusy(
     () => batchAddWireguardPeers({ ...batch.value, mode: form.value.mode, keep_key: true }),
     null,
+    { live: true },
   )
-  if (result && pageAlive) toast('✅ ' + t('wg.batch_created', { n: finiteN(recGet(result, 'created')) }))
+  if (result && pageAlive && !missedLive(result)) toast('✅ ' + t('wg.batch_created', { n: finiteN(recGet(result, 'created')) }))
 }
 
 async function doImport() {
-  const result = await withBusy(() => importWireguardPeer({ ...imp.value }), 'wg.peer_imported')
+  const result = await withBusy(() => importWireguardPeer({ ...imp.value }), 'wg.peer_imported', { live: true })
   if (result && pageAlive) imp.value = { pubkey: '', ip: '', name: '' }
 }
 
 function removePeer(peer) {
   const row = asRecord(peer)
   if (!confirm(t('wg.confirm_delete', { name: finiteText(recGet(row, 'name'), '') || String(finiteText(recGet(row, 'pubkey'), '')).slice(0, 16) }))) return
-  return withBusy(() => deleteWireguardPeer(recGet(row, 'pubkey')), 'wg.peer_deleted')
+  return withBusy(() => deleteWireguardPeer(recGet(row, 'pubkey')), 'wg.peer_deleted', { live: true })
 }
 
 function togglePsk(peer) {
   const row = asRecord(peer)
   const op = row.psk ? 'remove' : 'add'
   if (!confirm(t(op === 'add' ? 'wg.confirm_psk_add' : 'wg.confirm_psk_remove'))) return
-  return withBusy(() => setWireguardPsk(row.pubkey, op), 'wg.psk_changed')
+  return withBusy(() => setWireguardPsk(row.pubkey, op), 'wg.psk_changed', { live: true })
 }
 
 async function showPeer(peer) {
