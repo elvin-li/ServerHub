@@ -1681,6 +1681,13 @@ _last_minute: tuple | None = None
 #: mark is reached again.  Same 3-hour rule as vixie cron.
 _BACKWARD_RESYNC = timedelta(hours=3)
 
+#: Minutes a *late* tick still evaluates behind the current one.  The engine
+#: sleeps to just past the next minute; on a loaded host that wake can land
+#: over a minute late and the skipped minute's fixed-time jobs used to be lost
+#: for the day.  Short on purpose: a longer gap is sleep or downtime, which the
+#: module contract says is not back-filled.
+_LATE_TICK_MINUTES = 2
+
 
 def _minute_key(t: time.struct_time) -> tuple:
     return (t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min)
@@ -1754,6 +1761,19 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
         _last_minute = key
         return []
     _last_minute = key
+    # Minutes a late wake skipped (real seconds back, so a DST jump is not
+    # mistaken for a gap); boot (last is None) evaluates only "now".
+    moments = [now]
+    if last is not None:
+        for back in range(1, _LATE_TICK_MINUTES + 1):
+            try:
+                earlier = time.localtime(n - 60 * back)
+                if last < _minute_key(earlier) < key:
+                    moments.append(earlier)
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                break
     launched: list[str] = []
     for job in list_jobs():
         jid = _job_id(job)
@@ -1765,7 +1785,8 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
             # (ValueError, TypeError) net and aborted the whole tick —
             # every *other* job's matching minute was lost while _loop's
             # broad except kept the thread alive.
-            if not cron_matches(_mapping_get(job, "cron"), now):
+            expr = _mapping_get(job, "cron")
+            if not any(cron_matches(expr, t) for t in moments):
                 continue
         except (ValueError, TypeError):
             continue  # an unparsable expression can never fire
