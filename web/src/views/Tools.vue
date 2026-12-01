@@ -394,7 +394,7 @@
           <a
             v-if="updates.github?.html_url"
             class="btn"
-            :href="finiteText(updates.github.html_url, '')"
+            :href="hrefText(updates.github.html_url)"
             target="_blank"
             rel="noopener"
           >GitHub</a>
@@ -581,7 +581,8 @@
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { asArray, asRecord, finiteN, finiteText, fmtGb, jsonText, withUnit } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
+import { jobPollDelay } from '../lib/jobPoll'
 import {
   flushDns,
   generateDiagnostics,
@@ -938,6 +939,7 @@ function watchUpdateJob(id) {
   updateJobId.value = job
   updateJobLog.value = t('common.loading')
   const generation = updateJobGen
+  let failures = 0
   const poll = async () => {
     updateJobTimer = null
     if (typeof document !== 'undefined' && document.hidden) {
@@ -947,6 +949,7 @@ function watchUpdateJob(id) {
     try {
       const j = await getMaintenanceLog(job)
       if (generation !== updateJobGen || !pageAlive) return
+      failures = 0
       updateJobLog.value = finiteText(j.log, '') + (j.running ? '\n⏳…' : '')
       if (!j.running) {
         stopUpdateJob()
@@ -957,9 +960,10 @@ function watchUpdateJob(id) {
       }
     } catch (e) {
       if (generation !== updateJobGen || !pageAlive) return
-      updateJobLog.value = `${updateJobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`.trim()
+      failures++
+      if (failures === 1) updateJobLog.value = `${updateJobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`.trim()
     }
-    if (generation === updateJobGen && pageAlive) updateJobTimer = setTimeout(poll, 1500)
+    if (generation === updateJobGen && pageAlive) updateJobTimer = setTimeout(poll, jobPollDelay(1500, failures))
   }
   void poll()
 }

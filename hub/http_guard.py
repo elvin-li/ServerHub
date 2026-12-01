@@ -75,6 +75,30 @@ def _aton_component_out_of_range(host: str) -> bool:
     return False
 
 
+_NUMERIC_PART = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$")
+
+
+def is_numeric_host(host) -> bool:
+    """True when *host* is written only as ``inet_aton``-style number parts.
+
+    One to four dot-separated parts, each decimal, ``0``-prefixed octal or
+    ``0x`` hex (an optional trailing dot as well).  Such a host is an IP
+    literal to the C resolver even when :func:`_ip_from_host` refuses it as
+    out of range: macOS ``getaddrinfo`` wraps ``0x1a9fea9fe`` to
+    169.254.169.254 and ``6425673729`` to 127.0.0.1.  So a numeric host we
+    cannot classify must never be taken for a LAN name like ``nas``.
+    """
+    if not _isa(host, str) or not host.isascii():
+        return False
+    name = host.strip().lower()
+    if name.endswith("."):
+        name = name[:-1]
+    parts = name.split(".")
+    if not name or len(parts) > 4:
+        return False
+    return all(_NUMERIC_PART.match(part) for part in parts)
+
+
 def _ip_from_host(host: str):
     """Parse *host* as an IP, including integer/hex IPv4 and IPv4-mapped IPv6.
 
@@ -291,8 +315,12 @@ def local_http_origin(raw: str) -> str | None:
     if host.endswith(_PRIVATE_SUFFIXES):
         return text.rstrip("/")
     # Compose / mDNS single-label names ("immich", "nas").  A host with no
-    # letter is an integer IP we failed to classify, not a LAN name.
-    if "." not in host and ":" not in host and any(c.isalpha() for c in host):
+    # letter, or a hex number such as ``0x17f000001``, is an integer IP we
+    # failed to classify, not a LAN name.
+    if (
+        "." not in host and ":" not in host and any(c.isalpha() for c in host)
+        and not is_numeric_host(host)
+    ):
         return text.rstrip("/")
     return None
 

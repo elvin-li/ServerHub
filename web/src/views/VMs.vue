@@ -50,7 +50,7 @@
           {{ t('vms.console_unavailable_orbstack') }}
         </div>
         <div class="btns">
-          <a v-if="webUrl(v)" class="btn tiny primary" :href="finiteText(webUrl(v), '')" target="_blank" rel="noopener">WebUI</a>
+          <a v-if="webUrl(v)" class="btn tiny primary" :href="hrefText(webUrl(v))" target="_blank" rel="noopener">WebUI</a>
           <button
             v-if="hasWebConsole(v)"
             class="tiny primary"
@@ -163,7 +163,7 @@ import VncConsole from '../components/VncConsole.vue'
 import { createVm, getVms, vmAction } from '../api/client'
 import { startVisibleInterval } from '../lib/poll'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, asTrimmed, finiteN, finiteText, recGet } from '../lib/finite'
+import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, recGet } from '../lib/finite'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'

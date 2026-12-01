@@ -63,7 +63,7 @@
           <div v-for="(p, i) in asArray(recGet(service, 'ports'))" :key="i">{{ finiteText(typeof p === 'object' ? jsonText(p, '') : p) }}</div>
         </div>
         <div v-if="asArray(recGet(service, 'links')).length" class="quick-links" style="margin-top:8px">
-          <a v-for="l in asArray(recGet(service, 'links'))" :key="finiteText(recGet(l, 'url'))" class="btn tiny" :href="finiteText(recGet(l, 'url'), '')" target="_blank" rel="noopener">{{ finiteText(recGet(l, 'name')) }}</a>
+          <a v-for="l in asArray(recGet(service, 'links'))" :key="finiteText(recGet(l, 'url'))" class="btn tiny" :href="hrefText(recGet(l, 'url'))" target="_blank" rel="noopener">{{ finiteText(recGet(l, 'name')) }}</a>
         </div>
       </section>
 
@@ -203,7 +203,7 @@ import { computed, inject, onUnmounted, reactive, ref, watch } from 'vue'
 import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
 import { useDismissable } from '../composables/useDismissable'
-import { asArray, asRecord, finiteText, jsonText, recGet } from '../lib/finite.js'
+import { asArray, asRecord, finiteText, hrefText, jsonText, recGet } from '../lib/finite.js'
 import { portOf, serviceLabels, signatureOf, stateChipClass } from '../lib/serviceActions'
 import ServiceActions from './ServiceActions.vue'
 

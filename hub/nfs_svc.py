@@ -513,8 +513,12 @@ def _validate_entry(entry: dict) -> dict:
         # resolve() raises RuntimeError on a symlink loop; OSError on a
         # vanished mount. Neither is a 500.
         raise NfsConfigError("nfs.bad_path")
+    # Case-folded: APFS is case-insensitive and resolve() keeps the given
+    # spelling, so ``/SYSTEM`` or ``/LIBRARY`` used to pass this deny-list.
+    folded = real.lower()
     if real in _PROTECTED_ROOTS or any(
-        real == p or (p != "/" and real.startswith(p + "/")) for p in _PROTECTED_ROOTS if p != "/"
+        folded == p.lower() or (p != "/" and folded.startswith(p.lower() + "/"))
+        for p in _PROTECTED_ROOTS if p != "/"
     ):
         raise NfsConfigError("nfs.protected_path", path=real)
     try:

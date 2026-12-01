@@ -46,7 +46,9 @@ class DigitOnlyHostClassificationTests(unittest.TestCase):
         # the dotless branch then used to call the leftover a LAN name and
         # turn certificate verification off for it.
         self.assertFalse(bookmarks_svc._is_private_host(_HUGE_DIGITS))
-        self.assertFalse(bookmarks_svc._is_blocked_probe_host(_HUGE_DIGITS))
+        # Number-only and unclassifiable: blocked before any connect, since
+        # macOS getaddrinfo wraps over-range numbers onto real addresses.
+        self.assertTrue(bookmarks_svc._is_blocked_probe_host(_HUGE_DIGITS))
 
     def test_clamping_libc_does_not_turn_a_huge_number_into_broadcast(self):
         # macOS ``inet_aton`` clamps an over-range number to 255.255.255.255
@@ -69,7 +71,9 @@ class DigitOnlyHostClassificationTests(unittest.TestCase):
         # classification, which is "an integer IP we failed to classify",
         # not a reason to skip verification.
         self.assertFalse(bookmarks_svc._is_private_host("99999999999"))
-        self.assertFalse(bookmarks_svc._is_blocked_probe_host("99999999999"))
+        # Blocked: macOS wraps/clamps it onto a real address (6425673729 is
+        # 127.0.0.1 there), see test_bookmarks_numeric_host_shapes.
+        self.assertTrue(bookmarks_svc._is_blocked_probe_host("99999999999"))
 
     def test_torn_ipv6_leftover_is_not_a_lan_name(self):
         self.assertFalse(bookmarks_svc._is_private_host("fe80:"))

@@ -464,6 +464,38 @@ describe('pull log tail', () => {
     expect(getOllamaPullLog).toHaveBeenCalledTimes(3)
   })
 
+  it('does not tail the pull log from a hidden tab and backs off on failures', async () => {
+    getOllamaStatus.mockResolvedValue(STATUS)
+    startOllamaPull.mockResolvedValue({ running: true, model: 'x:1' })
+    getOllamaPullLog
+      .mockResolvedValueOnce(IDLE_LOG) // the mount-time resume probe
+      .mockResolvedValueOnce({ running: true, rc: null, model: 'x:1', log: 'pulling' })
+      .mockRejectedValue(new Error('down'))
+
+    const wrapper = mountPage()
+    await flush()
+    await wrapper.find('input[aria-label="ollama.pull_name_label"]').setValue('x:1')
+    await wrapper.findAll('button').find(b => b.text() === 'ollama.act_pull').trigger('click')
+    await flush()
+    expect(getOllamaPullLog).toHaveBeenCalledTimes(2)
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    await vi.advanceTimersByTimeAsync(1500 * 5)
+    expect(getOllamaPullLog).toHaveBeenCalledTimes(2)
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(getOllamaPullLog).toHaveBeenCalledTimes(3) // fails -> next in 2250
+    await vi.advanceTimersByTimeAsync(2249)
+    expect(getOllamaPullLog).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getOllamaPullLog).toHaveBeenCalledTimes(4)
+    expect(wrapper.html().split('⚠ down').length - 1).toBe(1)
+
+    delete document.hidden
+    wrapper.unmount()
+  })
+
   it('stops tailing once the pull reports finished and refreshes the list', async () => {
     getOllamaStatus.mockResolvedValue(STATUS)
     startOllamaPull.mockResolvedValue({ running: true, model: 'x:1' })
