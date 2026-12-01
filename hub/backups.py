@@ -2135,8 +2135,6 @@ def recover_interrupted_stack_backups() -> list[dict]:
     the alert is the durable record, and keeping a stale marker would re-run
     this on every subsequent restart.
     """
-    from hub.paths import DOCKER
-
     recovered: list[dict] = []
     try:
         markers = sorted(DATA_DIR.glob(f"{_INFLIGHT_PREFIX}*"))
@@ -2155,54 +2153,75 @@ def recover_interrupted_stack_backups() -> list[dict]:
         if not _isa(info, dict):
             info = {}
         stack_id = str(info.get("stack") or marker.name[len(_INFLIGHT_PREFIX):])
-        compose_path = str(info.get("compose_path") or "")
-        if not compose_path:
-            stack = _find_stack(stack_id)
-            compose_path = str((stack or {}).get("compose_path") or "")
-        started = None
-        detail = "no compose file recorded for this stack"
-        if compose_path:
-            rc, out, err = _run_argv(
-                [DOCKER, "compose", "-f", compose_path, "start"], timeout=300,
-            )
-            started = rc == 0
-            detail = "restarted" if started else (
-                f"compose start {_exit_text(rc)}: {(err or out).strip()[:200]}"
-            )
-        log.warning("interrupted stack backup found for %s: %s", stack_id, detail)
+        # This runs on a thread beside the scheduler.  A backup of the same
+        # stack that started meanwhile rewrote this (same-named) marker and
+        # owns it: starting the stack would bring it up mid-archive, and the
+        # unlink below would erase that backup's crash record.  Its own
+        # finally restarts the stack, so skip; held across the start below
+        # so no new backup can issue its stop in between.
+        with _job_locks_guard:
+            job_lock = _job_locks.setdefault(f"appdata:{stack_id}", threading.Lock())
+        if not job_lock.acquire(blocking=False):
+            log.info("stack %s is being backed up now; leaving its marker alone", stack_id)
+            continue
         try:
-            from hub import alerts
-            alerts.emit_alert(
-                kind="backup",
-                level="warn",
-                alert_id=f"backup:stack:{stack_id}",
-                title="ServerHub stack backup interrupted",
-                message=(
-                    f"the panel died during a backup of stack '{stack_id}' "
-                    f"(after compose stop); automatic recovery: {detail}"
-                ),
-            )
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Recovery must finish even when the alert pipeline is broken.
-            pass
-        try:
-            marker.unlink()
-        except OSError:
-            pass
-        # _as_text on both: an undecodable marker *filename* (os
-        # surrogateescape) or a ``\ud800`` escape in the marker JSON put lone
-        # surrogates in this row, and the returned list feeds JSON encoders
-        # the same way every other result in this module does.  The raw
-        # stack_id above stays raw on purpose — _find_stack must keep
-        # matching a stack whose own id carries the same surrogates.
-        recovered.append({
-            "stack": _as_text(stack_id),
-            "started": started,
-            "detail": _as_text(detail),
-        })
+            row = _recover_one(marker, stack_id, info)
+        finally:
+            job_lock.release()
+        recovered.append(row)
     return recovered
+
+
+def _recover_one(marker: Path, stack_id: str, info: dict) -> dict:
+    from hub.paths import DOCKER
+
+    compose_path = str(info.get("compose_path") or "")
+    if not compose_path:
+        stack = _find_stack(stack_id)
+        compose_path = str((stack or {}).get("compose_path") or "")
+    started = None
+    detail = "no compose file recorded for this stack"
+    if compose_path:
+        rc, out, err = _run_argv(
+            [DOCKER, "compose", "-f", compose_path, "start"], timeout=300,
+        )
+        started = rc == 0
+        detail = "restarted" if started else (
+            f"compose start {_exit_text(rc)}: {(err or out).strip()[:200]}"
+        )
+    log.warning("interrupted stack backup found for %s: %s", stack_id, detail)
+    try:
+        from hub import alerts
+        alerts.emit_alert(
+            kind="backup",
+            level="warn",
+            alert_id=f"backup:stack:{stack_id}",
+            title="ServerHub stack backup interrupted",
+            message=(
+                f"the panel died during a backup of stack '{stack_id}' "
+                f"(after compose stop); automatic recovery: {detail}"
+            ),
+        )
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        # Recovery must finish even when the alert pipeline is broken.
+        pass
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    # _as_text on both: an undecodable marker *filename* (os
+    # surrogateescape) or a ``\ud800`` escape in the marker JSON put lone
+    # surrogates in this row, and the returned list feeds JSON encoders
+    # the same way every other result in this module does.  The raw
+    # stack_id above stays raw on purpose — _find_stack must keep
+    # matching a stack whose own id carries the same surrogates.
+    return {
+        "stack": _as_text(stack_id),
+        "started": started,
+        "detail": _as_text(detail),
+    }
 
 
 def backup_stack(stack_id: str, *, retain: int = RETAIN, stop_first: bool = True,
