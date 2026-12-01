@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import adaptive, alerts, fast_json, freshness_svc, group_rules, metrics, metrics_rollup, service_signatures, util
+from hub import adaptive, alerts, docker_cli, fast_json, launchd_cache, proc_cache, freshness_svc, group_rules, metrics, metrics_rollup, service_signatures, util
 
 
 def _reference_nesting_exceeds(raw, limit):
@@ -165,6 +165,9 @@ class JsonableShortcutTests(unittest.TestCase):
     def test_rollup_jsonable(self):
         self._each(metrics_rollup._jsonable)
 
+    def test_docker_cli_jsonable(self):
+        self._each(docker_cli._jsonable)
+
     def test_alerts_jsonable_alert_and_utf8_text(self):
         self._each(alerts._jsonable_alert)
         for v in ("", "abc", "<X object at 0x1f>", "a at 0xAB> b", "at 0x", "caf\u00e9", "\ud800", "x" * 500):
@@ -175,6 +178,12 @@ class JsonableShortcutTests(unittest.TestCase):
             for v in ("", "abc", "caf\u00e9", "\ud800", "a\udfffb", "x" * 500, "\u2028"):
                 self.assertEqual(mod._utf8_text(v), mod._utf8_text(_S(v)))
                 self.assertIs(type(mod._utf8_text(v)), str)
+
+    def test_as_text_copies(self):
+        for fn in (docker_cli._utf8_text, proc_cache._as_text, launchd_cache._as_text):
+            for v in ("", "abc", "caf\u00e9", "\ud800", "a\udfffb", "x" * 500, "line\nbreak"):
+                self.assertEqual(fn(v), fn(_S(v)))
+                self.assertIs(type(fn(v)), str)
 
     def test_finite_num_and_round(self):
         raw = [None, True, False, 0, 3, -3, 10**30, 10**400, 0.0, -0.0, 2.5, float("nan"), _INF, -_INF,
