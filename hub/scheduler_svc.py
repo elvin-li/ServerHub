@@ -1532,6 +1532,12 @@ def _alert_on_failure(job: dict, entry: dict) -> None:
         _fail_counts = fresh
     if count < FAILURE_ALERT_AFTER:
         return
+    # Page at the threshold, then each time the streak doubles (2, 4, 8 ...).
+    # Alerting on every failure past the threshold sent a minutely job's
+    # operator ~1440 notifications a day for one broken target.
+    ratio, rem = divmod(count, FAILURE_ALERT_AFTER)
+    if rem or ratio & (ratio - 1):
+        return
     try:
         from hub import alerts
         alerts.emit_alert(
