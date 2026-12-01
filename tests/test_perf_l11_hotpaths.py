@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import fast_json, metrics, metrics_rollup, util
+from hub import fast_json, metrics, metrics_rollup, service_signatures, util
 
 
 def _reference_nesting_exceeds(raw, limit):
@@ -452,6 +452,84 @@ class GzipLevelTests(unittest.TestCase):
         self.assertEqual(raw.content, json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode())
         wire = gzip.compress(raw.content, 6)
         self.assertEqual(zlib.decompress(wire, 31), raw.content)
+
+
+def _reference_identify(proc="", port=None, extras=None, image=""):
+    """``service_signatures.identify`` before the pre-split built-in rows."""
+    ss = service_signatures
+
+    def iter_signatures(ex):
+        seen = set()
+        for sig in ex or []:
+            if not isinstance(sig, dict):
+                continue
+            slug = sig.get("slug")
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            yield sig
+        for sig in ss._SIGNATURES:
+            if sig["slug"] not in seen:
+                yield sig
+
+    low = ss.unescape_proc_name(proc or "").strip().lower()
+    img = ss.image_basename(image)
+    port_only = image_hit = None
+    for sig in iter_signatures(extras):
+        tokens = tuple(sig.get("procs") or ())
+        by_proc = any(ss._proc_matches(low, t) for t in tokens)
+        by_image = bool(img) and (
+            any(ss._proc_matches(img, t) for t in tokens) or ss._proc_matches(img, sig["slug"]))
+        by_port = port is not None and port in (sig.get("ports") or ())
+        if by_proc:
+            return ss._hit(sig, "high")
+        if by_image and image_hit is None:
+            image_hit = ss._hit(sig, "high")
+        if by_port and port_only is None:
+            port_only = ss._hit(sig, "low")
+    if image_hit:
+        return image_hit
+    if port_only:
+        return port_only
+    runtime = ss._RUNTIMES.get(low) or ss._RUNTIMES.get(img)
+    if runtime:
+        slug = low if low in ss._RUNTIMES else img
+        return {"slug": slug, "name": runtime, "category": "Runtimes", "http": None, "confidence": "runtime"}
+    return None
+
+
+class IdentifyRowsTests(unittest.TestCase):
+    def test_every_builtin_token_port_and_image_matches_the_reference(self):
+        ss = service_signatures
+        procs = {"", "x", "node", "nodered", "Python", "python3.12", "redis-server", "redis-serv", "redis-s",
+                 "postgres", "com.docker.backend", "grafana", "grafana-server", "ollama", "\\x20sp", "plex media se"}
+        ports = {None, 0, 22, 80, 443, 3000, 6379, 8080, 8096, 32400, 11434}
+        images = {"", "redis:7", "grafana/grafana:latest", "ghcr.io/org/jellyfin:10", "sha256:abc", "nginx@sha256:aa",
+                  "postgres:16", "unknown/thing"}
+        for sig in ss._SIGNATURES:
+            procs.update(sig.get("procs") or ())
+            procs.update(t[:5] for t in sig.get("procs") or ())
+            procs.add(sig["slug"])
+            ports.update(sig.get("ports") or ())
+            images.add(sig["slug"] + ":latest")
+        extras_sets = [
+            None, [],
+            [{"slug": "redis", "name": "My Redis", "category": "X", "procs": ("redis-server",), "ports": (1,), "http": True}],
+            [{"slug": "mine", "name": "Mine", "category": "X", "procs": ("minesrv",), "ports": (7777, 6379), "http": None},
+             {"slug": "mine", "name": "dup", "category": "X", "procs": ("dup",)}, {"slug": ""}, "junk",
+             {"slug": "grafana", "name": "G2", "category": "X", "procs": (), "ports": (3000,)}],
+        ]
+        count = 0
+        procs = set(sorted(procs)[::2]) | {"", "redis-server", "grafana", "minesrv", "dup", "nodered"}
+        for extras in extras_sets:
+            for proc in sorted(procs):
+                for port in sorted(ports, key=lambda p: (p is not None, p)):
+                    for image in sorted(images) if port in (None, 6379) else ("",):
+                        got = ss.identify(proc, port, extras=extras, image=image)
+                        want = _reference_identify(proc, port, extras, image)
+                        self.assertEqual(got, want, (proc, port, image, extras))
+                        count += 1
+        self.assertGreater(count, 1000)
 
 
 if __name__ == "__main__":
