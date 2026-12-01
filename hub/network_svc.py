@@ -2005,13 +2005,20 @@ def network_failover_tick(force: bool = False) -> dict:
         action = None
         action_result = None
 
+        wifi_preferred = False
         if healthy:
             _failover_state["wired_successes"] += 1
             _failover_state["wired_failures"] = 0
             threshold_met = force or _failover_state["wired_successes"] >= conf["recover_threshold"]
             if conf["power_save_wifi"] and wifi.get("on") is True and threshold_met:
-                action = "wifi_off"
-                action_result = set_wifi_power(False)
+                # Power-saving the radio is for a wired-preferred order.  When
+                # the user put Wi-Fi first (the wifi / wifi_only profiles turn
+                # it on and move it up), switching it off here silently undid
+                # that choice on the next tick.
+                wifi_preferred = _wifi_preferred(_as_text(wifi.get("device")))
+                if not wifi_preferred:
+                    action = "wifi_off"
+                    action_result = set_wifi_power(False)
             mode = "wired"
         else:
             _failover_state["wired_failures"] += 1
@@ -2039,6 +2046,7 @@ def network_failover_tick(force: bool = False) -> dict:
             "action_result": action_result,
             "wired_failures": _failover_state["wired_failures"],
             "wired_successes": _failover_state["wired_successes"],
+            "wifi_preferred": wifi_preferred,
         }
         _failover_state.update(
             mode=mode,
@@ -2046,6 +2054,31 @@ def network_failover_tick(force: bool = False) -> dict:
             last_result=result,
         )
         return result
+
+
+def _wifi_preferred(wifi_device: str) -> bool:
+    """True when *wifi_device* backs the first enabled service in the order.
+
+    Disabled services, the junk kinds :func:`preferred_active_device` also
+    skips (iPhone USB, Thunderbolt Bridge, modems) and device-less services
+    (VPNs) do not count.  An unreadable order answers False, so the power-save
+    behaviour is unchanged when the order cannot be read.
+    """
+    if not wifi_device:
+        return False
+    try:
+        entries = _network_service_order_entries()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+    for s in _rows(entries):
+        if not _isinst(s, dict) or _truthy(_mapping_get(s, "disabled")) or _is_junk_service(s):
+            continue
+        device = _as_text(_mapping_get(s, "device")).strip()
+        if device:
+            return device == wifi_device
+    return False
 
 
 def network_failover_status() -> dict:
