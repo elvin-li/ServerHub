@@ -647,6 +647,25 @@ def emit_alert(*, kind: str, level: str, alert_id: str, message: str,
     return alert
 
 
+def _carry_prefixed(prev: dict, new_state: dict, prefix: str) -> None:
+    """Keep the last known ``prefix*`` states when this sweep could not read.
+
+    alert_state is rebuilt every sweep, so a check that bails on a failed
+    probe (pmset timeout, no metrics sample yet) used to forget its rows: the
+    next good read saw ``old is None`` and re-announced the same fault, or
+    never announced its recovery.
+    """
+    try:
+        items = list(dict.items(prev)) if _isa(prev, dict) else []
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return
+    for key, value in items:
+        if type(key) is str and key.startswith(prefix) and key not in new_state:
+            new_state[key] = value
+
+
 def _resource_thresholds() -> dict:
     from hub.system_settings_svc import get_thresholds
     return get_thresholds()
@@ -675,6 +694,7 @@ def _check_resource_thresholds(prev: dict, new_state: dict, now: int) -> list:
     except BaseException:
         latest = None
     if not _isa(latest, dict):
+        _carry_prefixed(prev, new_state, "resource:")
         return []
     # _mapping_get: the cached sample is whatever the metrics thread last
     # stored, and a dict-subclass ``.get`` bomb wrapper used to kill the
@@ -702,6 +722,8 @@ def _check_resource_thresholds(prev: dict, new_state: dict, now: int) -> list:
     hysteresis = 5.0
     for rid, val, limit, label in checks:
         if val is None or limit is None:
+            if f"resource:{rid}" in prev:
+                new_state[f"resource:{rid}"] = prev[f"resource:{rid}"]
             continue
         try:
             val_f = float(val)
@@ -1381,6 +1403,7 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
     except _CONTROL_FLOW:
         raise
     except BaseException:
+        _carry_prefixed(prev, new_state, "ups:")
         return []
     # _mapping_get/_truthy/_pick, not bare ``.get``/``or``/bool(): the 30s
     # snapshot is whatever an in-process caller last cached, and a
@@ -1389,6 +1412,10 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
     # check_once's containment: the power-loss countdown went unannounced
     # while the real readings sat intact in the C-level storage.
     if not _isa(st, dict) or not _truthy(_mapping_get(st, "present")):
+        # "pmset did not report a UPS" is also what a timed-out read looks
+        # like; holding the last state alerts nothing and keeps an outage
+        # from being announced twice across one failed read.
+        _carry_prefixed(prev, new_state, "ups:")
         return []
     settings = _pick(_mapping_get(st, "settings"), {})
     if not _isa(settings, dict):
