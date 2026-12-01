@@ -709,6 +709,7 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             raise
         except BaseException:
             pass
+        if writer is not None:
             try:
                 await writer.wait_closed()
             except _CONTROL_FLOW:
