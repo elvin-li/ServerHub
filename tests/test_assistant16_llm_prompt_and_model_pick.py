@@ -87,5 +87,52 @@ class SystemPromptFitsTheChatCap(unittest.TestCase):
         )
 
 
+class PickModelSkipsEmbeddingOnly(unittest.TestCase):
+    """An embedding-only model cannot answer /api/chat; picking it made every
+    turn fall back to the template while a chat model was installed."""
+
+    def _pick(self, status):
+        with mock.patch.object(ollama_svc, "status", return_value=status):
+            return assistant_svc._pick_model()
+
+    def test_resident_embedding_model_is_skipped(self):
+        status = {
+            "reachable": True,
+            "resident": [{"name": "nomic-embed-text:latest"}],
+            "models": [
+                {"name": "nomic-embed-text:latest", "capabilities": ["embedding"]},
+                {"name": "qwen3:4b", "capabilities": ["completion", "tools", "thinking"]},
+            ],
+        }
+        self.assertEqual(self._pick(status), "qwen3:4b")
+
+    def test_first_installed_embedding_model_is_skipped(self):
+        status = {
+            "reachable": True,
+            "resident": [],
+            "models": [
+                {"name": "bge-m3:latest", "capabilities": ["embedding"]},
+                {"name": "llama3.2:3b", "capabilities": ["completion"]},
+            ],
+        }
+        self.assertEqual(self._pick(status), "llama3.2:3b")
+
+    def test_unknown_capabilities_still_count_as_chat(self):
+        status = {
+            "reachable": True,
+            "resident": [{"name": "old:7b"}],
+            "models": [{"name": "old:7b", "capabilities": []}],
+        }
+        self.assertEqual(self._pick(status), "old:7b")
+
+    def test_only_embedding_models_means_no_llm(self):
+        status = {
+            "reachable": True,
+            "resident": [],
+            "models": [{"name": "bge-m3:latest", "capabilities": ["embedding"]}],
+        }
+        self.assertIsNone(self._pick(status))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1255,6 +1255,20 @@ def _pick_model() -> str | None:
     # brief while the daemon was up.
     if not _isa(snap, dict) or not _truthy(_dget(snap, "reachable")):
         return None
+    # /api/tags lists capabilities; /api/ps does not.  An embedding-only
+    # model (nomic-embed-text, bge-m3) answers /api/chat with an error, and
+    # picking it — resident first, or first in the tags list — turned every
+    # turn into the template brief while a chat model sat right beside it.
+    # A model with no capability list is assumed to chat (older daemons).
+    no_chat: set[str] = set()
+    for row in _list_rows(_dget(snap, "models")):
+        if not _isa(row, dict):
+            continue
+        caps = [_utf8_text(c).strip().lower() for c in _list_rows(_dget(row, "capabilities"))]
+        caps = [c for c in caps if c]
+        if caps and "completion" not in caps:
+            name = _dget(row, "name")
+            no_chat.add(_utf8_text(name if name is not None else "").strip())
     for key in ("resident", "models"):
         rows = _dget(snap, key)
         for row in _list_rows(rows):
@@ -1264,7 +1278,7 @@ def _pick_model() -> str | None:
             # _utf8_text, not bare str(): an over-cap already-int name used
             # to ValueError here and skip the sane sibling rows too.
             text = _utf8_text(name if name is not None else "").strip()
-            if text:
+            if text and text not in no_chat:
                 return text
     return None
 
