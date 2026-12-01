@@ -66,10 +66,10 @@
           </div>
         </div>
         <div class="host-links btns">
-          <a v-if="asRecord(asRecord(data).host).smb_url" class="btn primary" :href="finiteText(asRecord(asRecord(data).host).smb_url, '')">
+          <a v-if="asRecord(asRecord(data).host).smb_url" class="btn primary" :href="hrefText(asRecord(asRecord(data).host).smb_url)">
             <FolderOpen :size="15" />{{ t('shares.connect_files') }}
           </a>
-          <a v-if="asRecord(asRecord(data).host).vnc_url" class="btn" :href="finiteText(asRecord(asRecord(data).host).vnc_url, '')">
+          <a v-if="asRecord(asRecord(data).host).vnc_url" class="btn" :href="hrefText(asRecord(asRecord(data).host).vnc_url)">
             <Monitor :size="15" />{{ t('shares.connect_screen') }}
           </a>
         </div>
@@ -99,7 +99,7 @@
             <div class="share-copy">
               <strong>{{ finiteText(asRecord(share).smb_name, '') || finiteText(asRecord(share).name) }}</strong>
               <code class="path">{{ finiteText(asRecord(share).path) }}</code>
-              <a v-if="asRecord(share).url" :href="finiteText(asRecord(share).url, '')">{{ finiteText(asRecord(share).url) }}</a>
+              <a v-if="asRecord(share).url" :href="hrefText(asRecord(share).url)">{{ finiteText(asRecord(share).url) }}</a>
             </div>
             <div class="share-badges">
               <span v-if="asRecord(share).guest" class="badge warn"><Users :size="12" />{{ t('shares.guest') }}</span>
@@ -208,7 +208,7 @@
             <span class="badge" :class="asRecord(service).state === 'ok' ? 'ok' : 'stopped'">
               {{ asRecord(service).state === 'ok' ? t('common.running') : t('common.off') }}
             </span>
-            <a v-if="asRecord(service).url" class="btn tiny" :href="finiteText(asRecord(service).url, '')" target="_blank" rel="noopener">
+            <a v-if="asRecord(service).url" class="btn tiny" :href="hrefText(asRecord(service).url)" target="_blank" rel="noopener">
               {{ t('common.open') }}<ExternalLink :size="13" />
             </a>
           </article>
@@ -334,7 +334,7 @@ import {
   createShare, getShareAcl, getShares, openSharingSettings,
   removeShare as removeShareRequest, setShareAcl, setSystemSharing, updateShare,
 } from '../api/client'
-import { asArray, asRecord, finiteN, finiteText } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, hrefText } from '../lib/finite'
 import { useDismissable } from '../composables/useDismissable'
 import { injectI18n } from '../i18n'
 import LoadFailure from '../components/LoadFailure.vue'

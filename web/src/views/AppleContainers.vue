@@ -16,7 +16,7 @@
           <a
             v-if="xiaomihub.urls?.geek_ui"
             class="btn-link"
-            :href="finiteText(xiaomihub.urls.geek_ui, '')"
+            :href="hrefText(xiaomihub.urls.geek_ui)"
             :title="finiteText(xiaomihub.urls.geek_ui, '')"
             target="_blank"
             rel="noopener noreferrer"
@@ -24,7 +24,7 @@
           <a
             v-if="xiaomihub.urls?.identity"
             class="btn-link"
-            :href="finiteText(xiaomihub.urls.identity, '')"
+            :href="hrefText(xiaomihub.urls.identity)"
             :title="finiteText(xiaomihub.urls.identity, '')"
             target="_blank"
             rel="noopener noreferrer"
@@ -152,7 +152,7 @@ import {
   appleXiaomiHubLogs,
   appleXiaomiHubStatus,
 } from '../api/client.js'
-import { asArray, finiteText } from '../lib/finite.js'
+import { asArray, finiteText, hrefText } from '../lib/finite.js'
 import { injectI18n } from '../i18n/index.js'
 
 const { t } = injectI18n()

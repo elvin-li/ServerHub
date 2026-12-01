@@ -59,7 +59,7 @@
             </div>
             <div class="sub" style="margin-top:4px">{{ finiteText(s.detail, '') || finiteText(s.state) }}</div>
             <div class="row" style="margin-top:8px;gap:6px">
-              <a v-if="s.url" class="btn tiny primary" :href="finiteText(s.url, '')" target="_blank" rel="noopener">{{ t('services.open') }}</a>
+              <a v-if="s.url" class="btn tiny primary" :href="hrefText(s.url)" target="_blank" rel="noopener">{{ t('services.open') }}</a>
               <router-link class="btn tiny" to="/services">{{ t('services.more') }}</router-link>
             </div>
           </div>
@@ -186,7 +186,7 @@
          <a class="tiny primary"
            role="link"
            :class="{ disabled: !ss.running }"
-           :href="ss.running ? finiteText(ss.vnc_url, '') : undefined"
+           :href="ss.running ? hrefText(ss.vnc_url) : undefined"
            :tabindex="ss.running ? undefined : -1"
            :aria-disabled="ss.running ? undefined : 'true'"
            :title="ss.running ? t('power.connect') : t('power.off')"
@@ -621,7 +621,7 @@
               </td>
               <td class="mono num">{{ finiteText(cstats[c.id]?.mem_pct, '') || finiteText(cstats[c.id]?.mem) }}</td>
               <td>
-                <a v-if="c.url" class="btn tiny primary" :href="finiteText(c.url, '')" target="_blank">WebUI</a>
+                <a v-if="c.url" class="btn tiny primary" :href="hrefText(c.url)" target="_blank">WebUI</a>
               </td>
             </tr>
             <tr v-if="containers && !asArray(containers).length">
@@ -752,7 +752,7 @@
             :key="finiteText(asRecord(b).url, '') || i"
             class="bm-card"
             :class="bmClass(b)"
-            :href="finiteText(asRecord(b).url, '')"
+            :href="hrefText(asRecord(b).url)"
             target="_blank"
             rel="noopener"
             :title="finiteText(asRecord(b).url)"
@@ -789,7 +789,7 @@ import {
 } from '../api/client'
 import { openAssistant } from '../lib/assistant'
 import { copyToClipboard } from '../lib/clipboard'
-import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, withUnit } from '../lib/finite'
+import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText, withUnit } from '../lib/finite'
 import { injectI18n } from '../i18n'
 import { injectTheme } from '../theme'
 

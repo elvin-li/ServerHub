@@ -178,7 +178,7 @@
                 </td>
                 <td class="col-hide-m">{{ finiteText(recGet(c, 'status')) }}</td>
                 <td class="ops">
-                  <a v-if="recGet(c, 'url')" class="btn tiny primary" :href="finiteText(recGet(c, 'url'), '')" target="_blank">WebUI</a>
+                  <a v-if="recGet(c, 'url')" class="btn tiny primary" :href="hrefText(recGet(c, 'url'))" target="_blank">WebUI</a>
                   <button v-if="recGet(c, 'raw_state')==='running'" class="tiny" :disabled="busy" @click="act(c,'restart')">{{ t('dashboard.act_restart') }}</button>
                   <button v-if="recGet(c, 'raw_state')==='running'" class="tiny hide-m" :disabled="busy" @click="act(c,'pause')">{{ t('docker.pause') }}</button>
                   <button v-if="recGet(c, 'raw_state')==='paused'" class="tiny primary hide-m" :disabled="busy" @click="act(c,'unpause')">{{ t('docker.unpause') }}</button>
@@ -446,7 +446,7 @@ import {
   removeImage, removeNetwork, removeVolume, runContainer, setRestartPolicy, updateContainer,
 } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, asTrimmed, finiteN, finiteText, jsonText, recGet } from '../lib/finite'
+import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, jsonText, recGet } from '../lib/finite'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'

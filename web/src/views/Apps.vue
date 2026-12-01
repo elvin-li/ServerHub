@@ -492,7 +492,7 @@
 
           <div v-if="recGet(cfStatus, 'login_url')" class="notes" role="status" style="margin-bottom:10px;word-break:break-all">
             {{ t('apps.cf_open_link') }}
-            <a :href="finiteText(recGet(cfStatus, 'login_url'), '')" target="_blank" rel="noopener">{{ finiteText(recGet(cfStatus, 'login_url')) }}</a>
+            <a :href="hrefText(recGet(cfStatus, 'login_url'))" target="_blank" rel="noopener">{{ finiteText(recGet(cfStatus, 'login_url')) }}</a>
             <div class="sub-line" style="margin-top:6px">{{ t('apps.cf_after_auth') }}</div>
           </div>
 
@@ -715,7 +715,7 @@
         <a
           v-if="installUrl"
           class="btn primary open-url"
-          :href="finiteText(installUrl, '')"
+          :href="hrefText(installUrl)"
           target="_blank"
           rel="noopener"
         >{{ t('apps.open_url') }} · {{ finiteText(installUrl) }}</a>
@@ -846,7 +846,7 @@ import {
   uninstallCatalog,
 } from '../api/client'
 import { injectI18n } from '../i18n'
-import { finiteN, finiteText, asArray, asRecord, asTrimmed, jsonText, recGet } from '../lib/finite'
+import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, jsonText, recGet } from '../lib/finite'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -1153,7 +1153,9 @@ function catalogOpenUrl(tpl) {
  * For screen-sharing also hit backend open (launches client on the hub Mac).
  */
 async function launchOpen(it) {
-  const u = openUrl(it) || catalogOpenUrl(it)
+  // hrefText: url / url_template come from container labels and catalog
+  // templates; a javascript: or data: one must not reach window.open.
+  const u = hrefText(openUrl(it) || catalogOpenUrl(it))
   if (!u) return
   // The trigger buttons are bound to `busy` but this never set it, so repeat
   // clicks fired concurrent manageApp(..., 'open') calls at the host.

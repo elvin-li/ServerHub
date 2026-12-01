@@ -394,7 +394,7 @@
           <a
             v-if="updates.github?.html_url"
             class="btn"
-            :href="finiteText(updates.github.html_url, '')"
+            :href="hrefText(updates.github.html_url)"
             target="_blank"
             rel="noopener"
           >GitHub</a>
@@ -581,7 +581,7 @@
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { asArray, asRecord, finiteN, finiteText, fmtGb, jsonText, withUnit } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
 import { jobPollDelay } from '../lib/jobPoll'
 import {
   flushDns,

@@ -16,7 +16,7 @@ import signal
 import socket
 import subprocess
 import threading
-from pathlib import Path
+from pathlib import Path, PurePath
 from uuid import uuid4
 from xml.parsers.expat import ExpatError
 
@@ -847,10 +847,15 @@ def _validate_name(value: str) -> str:
 
 
 def _inside(path: Path, root: Path) -> bool:
+    """Whether *path* is *root* or below it, compared case-folded.
+
+    APFS is case-insensitive and ``resolve()`` keeps the caller's spelling,
+    so ``~/.SSH`` or ``/SYSTEM`` used to pass ``relative_to`` against the
+    real-cased deny-list (same reasoning as ``files_svc._fold``).
+    """
     try:
-        path.relative_to(root)
-        return True
-    except ValueError:
+        return PurePath(str(path).lower()).is_relative_to(PurePath(str(root).lower()))
+    except (TypeError, ValueError):
         return False
 
 
