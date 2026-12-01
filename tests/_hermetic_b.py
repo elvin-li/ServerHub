@@ -69,3 +69,17 @@ def require_undecodable_names(testcase: unittest.TestCase, directory) -> None:
         testcase.skipTest(
             "this filesystem refuses undecodable (non-UTF-8) file names (APFS EILSEQ)"
         )
+
+
+def no_host_syslog_file(testcase: unittest.TestCase) -> None:
+    """Point ``tools_svc``'s plain-text syslog fallback at a missing file.
+
+    A Mac has a real ``/var/log/system.log``; tests that make ``log show``
+    fail expect the "no fallback" failure shape, not the host's log lines.
+    """
+    from hub import tools_svc
+
+    missing = os.path.join(tempfile.gettempdir(), "serverhub-tests-no-system.log")
+    patcher = mock.patch.object(tools_svc, "_SYSLOG_FALLBACK", missing)
+    patcher.start()
+    testcase.addCleanup(patcher.stop)

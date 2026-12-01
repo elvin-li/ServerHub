@@ -791,6 +791,11 @@ _SYSLOG_TTL = 45.0
 _syslog_refresh_lock = threading.Lock()
 
 
+#: Plain-text log read when ``log show`` fails.  A constant so tests can point
+#: it away from the host's real file (a Mac usually has one).
+_SYSLOG_FALLBACK = "/var/log/system.log"
+
+
 def syslog_tail(
     minutes: int = 60,
     limit: int = 80,
@@ -856,7 +861,7 @@ def _syslog_tail_uncached(minutes: int, limit: int, level: str) -> dict:
         raw_lines = [ln for ln in raw_lines if not ln.startswith("Timestamp")]
         lines = raw_lines[-limit:]
     elif rc != 0:
-        syslog_path = Path("/var/log/system.log")
+        syslog_path = Path(_SYSLOG_FALLBACK)
         try:
             fallback = syslog_path.exists()
         except OSError:
