@@ -5,7 +5,7 @@ import asyncio
 import re
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -179,19 +179,27 @@ class CreateNetBody(BaseModel):
 def apple_inventory(kind: Literal["containers", "image", "volume", "network"], force: bool = False):
     rows = apple_container.inventory(kind, force=force)
     if rows is None:
-        raise HTTPException(503, "Apple container is unavailable")
+        raise api_error("container.apple_unavailable")
     return {"items": rows}
 
 
 def _apple_name(name: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
-        raise HTTPException(400, "Invalid container name")
+        raise api_error("container.bad_container_name")
     return name
 
 
 def _require_apple_admin(request: Request) -> None:
     if not auth.browser_authenticated(request) or not auth.is_admin(auth.request_username(request)):
         raise api_error("auth.admin_required")
+
+
+def _xiaomihub_failed(output):
+    """The XiaomiHub script's own output rides along as ``detail`` (the SPA
+    appends it under the translated sentence), capped so a chatty failure
+    cannot bloat the error body."""
+    text = output.strip()[:600] if isinstance(output, str) else ""
+    return api_error("container.xiaomihub_action_failed", **({"detail": text} if text else {}))
 
 
 @router.post("/api/containers/apple/action/{name}/{action}")
@@ -201,7 +209,7 @@ def apple_action(request: Request, name: str, action: Literal["start", "stop", "
     if safe_name == "xiaomihub" and xiaomihub_svc.is_installed():
         code, output = xiaomihub_svc.run_action(action)
         if code:
-            raise HTTPException(409, output or "XiaomiHub operation failed")
+            raise _xiaomihub_failed(output)
         _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets=safe_name)
         return {"ok": True, "message": output}
     if action == "restart":
@@ -210,7 +218,7 @@ def apple_action(request: Request, name: str, action: Literal["start", "stop", "
     else:
         code, _ = apple_container.run(action, safe_name, timeout=25, cap=4096)
     if code:
-        raise HTTPException(409, "Apple container operation failed")
+        raise api_error("container.apple_action_failed")
     apple_container.invalidate()
     invalidate_status()
     _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets=safe_name)
@@ -224,7 +232,7 @@ def apple_logs(name: str):
         return xiaomihub_svc.read_logs(tail=80)
     code, output = apple_container.run("logs", "-n", "100", safe_name, cap=65_536)
     if code:
-        raise HTTPException(404, "Container logs are unavailable")
+        raise api_error("container.apple_logs_unavailable")
     return {"logs": output}
 
 
@@ -240,10 +248,10 @@ def apple_xiaomihub_action(
 ):
     _require_apple_admin(request)
     if not xiaomihub_svc.is_installed():
-        raise HTTPException(404, "XiaomiHub is not installed")
+        raise api_error("container.xiaomihub_not_installed")
     code, output = xiaomihub_svc.run_action(action)
     if code:
-        raise HTTPException(409, output or "XiaomiHub operation failed")
+        raise _xiaomihub_failed(output)
     _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets="xiaomihub")
     return {"ok": True, "message": output}
 
@@ -251,7 +259,7 @@ def apple_xiaomihub_action(
 @router.get("/api/containers/apple/xiaomihub/logs")
 def apple_xiaomihub_logs(tail: int = Query(80, ge=10, le=400)):
     if not xiaomihub_svc.is_installed():
-        raise HTTPException(404, "XiaomiHub is not installed")
+        raise api_error("container.xiaomihub_not_installed")
     return xiaomihub_svc.read_logs(tail=tail)
 
 
