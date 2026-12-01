@@ -60,6 +60,13 @@ from fastapi import FastAPI
 
 from hub import files_svc, usage_svc
 from hub.routers import nas_common, nas_storage
+from tests import _hermetic_b  # noqa: E402
+
+
+def setUpModule():
+    # A Mac always has real entries under /Volumes; keep them out of scan_roots.
+    _hermetic_b.isolate_usage_volumes()
+
 
 #: Parsed from real plist bytes: plistlib's ``<integer>`` handler runs
 #: ``int(x, 16)`` for the ``0x`` form, which CPython's 4300-digit str->int

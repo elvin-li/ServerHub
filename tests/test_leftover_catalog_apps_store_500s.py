@@ -50,6 +50,7 @@ sys.path.insert(0, str(BASE))
 
 from hub import apps_manage_svc, catalog, catalog_remote, service_credentials  # noqa: E402
 from hub.launchd_cache import Listing  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
 
 #: Past CPython's default 4300-digit str<->int conversion limit.
 _HUGE_INT = 10 ** 5000
@@ -177,6 +178,7 @@ class CatalogListingSurrogatePathPinTests(_CatalogSandbox):
         # \udc80 is in the surrogateescape range, so the matching directory
         # really can exist on disk — the id and the path both carried the
         # lone surrogate, and only the path skipped _plain_str.
+        _hermetic_b.require_undecodable_names(self, self.services)
         (self.templates / "clean.yml").write_text(
             '---\nid: "app\\udc80x"\nname: A\ndesc: d\n---\n'
             "services:\n  a:\n    image: example/a\n"

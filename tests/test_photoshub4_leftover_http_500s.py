@@ -53,6 +53,7 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from hub import photoshub_svc  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
 
 #: A JSON number literal past CPython's 4300-digit int<->str conversion cap.
 _HUGE_DIGITS = "9" * 5000
@@ -260,6 +261,7 @@ class UndecodableLogNameHttpPinTests(_PhotosHubHttpSandbox):
     def test_undecodable_log_filename_does_not_500_the_route(self):
         logs = self.hub / "logs"
         logs.mkdir()
+        _hermetic_b.require_undecodable_names(self, logs)
         fd = os.open(
             bytes(logs) + b"/bridge-\xff.log", os.O_CREAT | os.O_WRONLY, 0o600,
         )
