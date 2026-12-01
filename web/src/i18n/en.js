@@ -2876,6 +2876,11 @@ export default {
       not_found: 'Container not found',
       empty_command: 'Command is empty',
       list_failed: 'Could not list {kind}',
+      apple_unavailable: 'Apple container is unavailable. Install Apple container and run "container system start", then try again',
+      apple_action_failed: 'The Apple container operation failed. Check that the container exists and that Apple container is running, then try again',
+      apple_logs_unavailable: 'Container logs are unavailable. The container may not exist yet or Apple container is not running',
+      xiaomihub_not_installed: 'XiaomiHub is not installed. Install it first, then try again',
+      xiaomihub_action_failed: 'The XiaomiHub operation failed',
     },
     compose: {
       unknown_stack: 'Unknown stack: {stack}',

@@ -2872,6 +2872,11 @@ export default {
       not_found: '找不到容器',
       empty_command: '命令为空',
       list_failed: '无法列出{kind}',
+      apple_unavailable: 'Apple container 不可用。请先安装 Apple container 并执行 "container system start"，然后重试',
+      apple_action_failed: 'Apple container 操作失败。请确认容器存在且 Apple container 正在运行，然后重试',
+      apple_logs_unavailable: '无法读取容器日志。容器可能不存在，或 Apple container 未在运行',
+      xiaomihub_not_installed: '未安装 XiaomiHub。请先安装，然后重试',
+      xiaomihub_action_failed: 'XiaomiHub 操作失败',
     },
     compose: {
       unknown_stack: '未知的栈：{stack}',

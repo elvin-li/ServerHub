@@ -2870,6 +2870,11 @@ export default {
       not_found: 'コンテナが見つかりません',
       empty_command: 'コマンドが空です',
       list_failed: '{kind} を一覧できませんでした',
+      apple_unavailable: 'Apple container を利用できません。Apple container をインストールし、"container system start" を実行してからやり直してください',
+      apple_action_failed: 'Apple container の操作に失敗しました。コンテナが存在し、Apple container が起動しているか確認してからやり直してください',
+      apple_logs_unavailable: 'コンテナのログを取得できません。コンテナが存在しないか、Apple container が起動していない可能性があります',
+      xiaomihub_not_installed: 'XiaomiHub がインストールされていません。先にインストールしてからやり直してください',
+      xiaomihub_action_failed: 'XiaomiHub の操作に失敗しました',
     },
     compose: {
       unknown_stack: '不明なスタックです: {stack}',
