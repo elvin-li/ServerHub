@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import adaptive, fast_json, freshness_svc, group_rules, metrics, metrics_rollup, service_signatures, util
+from hub import adaptive, alerts, fast_json, freshness_svc, group_rules, metrics, metrics_rollup, service_signatures, util
 
 
 def _reference_nesting_exceeds(raw, limit):
@@ -134,7 +134,7 @@ _INF = float("inf")
 _VALUES = [
     None, True, False, 0, 1, -1, 7, 1500, 10**14, -(10**14), 10**15 - 1, 10**15, 10**30,
     0.0, -0.0, 1.5, 59.25, 1e300, float("nan"), _INF, -_INF,
-    "", "abc", "t", "caf\u00e9", "\ud800", "a\udfffb", "\u4e2d\u6587", "x" * 300,
+    "", "abc", "t", "<object at 0x1f>", "x at 0xdead> y", "at 0x", "caf\u00e9", "\ud800", "a\udfffb", "\u4e2d\u6587", "x" * 300,
     [], [1, 2.5, "a"], [[1, [2, [3]]]], [float("nan"), _INF, "\ud800"],
     {}, {"t": 1767000000, "load1": 1.5, "x": None}, {"\ud800": 1, "k": "\ud801"},
     {"a": {"b": {"c": [1, {"d": float("nan")}]}}},
@@ -164,6 +164,11 @@ class JsonableShortcutTests(unittest.TestCase):
 
     def test_rollup_jsonable(self):
         self._each(metrics_rollup._jsonable)
+
+    def test_alerts_jsonable_alert_and_utf8_text(self):
+        self._each(alerts._jsonable_alert)
+        for v in ("", "abc", "<X object at 0x1f>", "a at 0xAB> b", "at 0x", "caf\u00e9", "\ud800", "x" * 500):
+            self.assertEqual(alerts._utf8_text(v), alerts._utf8_text(_S(v)), v)
 
     def test_utf8_text(self):
         for mod in (metrics, metrics_rollup, adaptive, freshness_svc, group_rules, service_signatures):

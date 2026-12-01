@@ -18,6 +18,9 @@ from hub.util import read_text_capped, safe_json_loads, strftime_now, tail_file_
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_INF = float("inf")
+#: ``str(n)`` cannot reach the digit cap for |n| below this.
+_SMALL_INT = 10**15
 
 ALERTS_FILE = DATA_DIR / "alerts.jsonl"
 STATE_FILE = DATA_DIR / "alert_state.json"
@@ -321,6 +324,10 @@ def _pick(value, fallback):
 
 def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
+    if type(value) is str and value.isascii() and " at 0x" not in value:
+        # Exact ASCII text with no `` at 0x...>`` repr tail passes every
+        # probe below unchanged.
+        return value
     if _isa(value, (bytes, bytearray)):
         # Unbound base decode: a bytes-subclass ``.decode`` bomb riding a
         # poisoned check row used to raise straight out of the sanitizer
@@ -375,6 +382,15 @@ def _jsonable_alert(value, depth: int = 0):
         return None
     if type(value) is bool or value is None:
         return value
+    # Exact JSON scalars (what json.loads yields) answer what the guarded
+    # branches below answer for them.
+    kind = type(value)
+    if kind is str:
+        return _utf8_text(value)
+    if kind is float:
+        return value if value == value and value != _INF and value != -_INF else None
+    if kind is int and -_SMALL_INT < value < _SMALL_INT:
+        return value  # far below CPython's int->str digit cap
     if _isa(value, float):
         if type(value) is not float:
             try:
@@ -393,7 +409,7 @@ def _jsonable_alert(value, depth: int = 0):
         # Unbound base view: a dict-subclass ``items()`` bomb cannot 500,
         # and the real entries in its C-level storage still walk.
         for k, v in dict.items(value):
-            if not _isa(k, str):
+            if type(k) is not str and not _isa(k, str):
                 # str() probe, not an isinstance gate: the gate silently
                 # dropped every numeric YAML/plist key (``123: …``) from the
                 # journal and the saved state.  An over-cap hex/octal int key
