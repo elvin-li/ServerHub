@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import fast_json, metrics, metrics_rollup, service_signatures, util
+from hub import adaptive, fast_json, freshness_svc, group_rules, metrics, metrics_rollup, service_signatures, util
 
 
 def _reference_nesting_exceeds(raw, limit):
@@ -166,7 +166,7 @@ class JsonableShortcutTests(unittest.TestCase):
         self._each(metrics_rollup._jsonable)
 
     def test_utf8_text(self):
-        for mod in (metrics, metrics_rollup):
+        for mod in (metrics, metrics_rollup, adaptive, freshness_svc, group_rules, service_signatures):
             for v in ("", "abc", "caf\u00e9", "\ud800", "a\udfffb", "x" * 500, "\u2028"):
                 self.assertEqual(mod._utf8_text(v), mod._utf8_text(_S(v)))
                 self.assertIs(type(mod._utf8_text(v)), str)
