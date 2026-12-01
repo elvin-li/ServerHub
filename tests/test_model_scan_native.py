@@ -34,8 +34,16 @@ class _NativeOn(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop("SERVERHUB_NO_NATIVE_PROCARGS", None)
 
-    def _child(self, *extra):
-        argv = [sys.executable, "-c", "import time; time.sleep(60)", *extra]
+    def _child(self, *extra, keeps_argv=False):
+        # A venv's python on macOS re-execs the framework binary, so its argv[0]
+        # in KERN_PROCARGS2 is that path, not sys.executable.  `keeps_argv`
+        # starts a plain shell instead, whose argv is exactly what was passed.
+        # The `; :` stops sh exec-ing `sleep`, which would replace the argv.
+        if keeps_argv:
+            base = ["/bin/sh", "-c", "sleep 60; :"]
+        else:
+            base = [sys.executable, "-c", "import time; time.sleep(60)"]
+        argv = [*base, *extra]
         child = subprocess.Popen(argv)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
@@ -50,7 +58,7 @@ class _NativeOn(unittest.TestCase):
 @unittest.skipUnless(_ON_MAC, "KERN_PROCARGS2 is macOS-only")
 class ProcessCommandTests(_NativeOn):
     def test_reads_the_arguments_as_ps_prints_them(self):
-        child, argv = self._child("mlx_lm.server", "two words", "")
+        child, argv = self._child("mlx_lm.server", "two words", "", keeps_argv=True)
         self.assertEqual(proc_names.process_command(child.pid), " ".join(argv))
 
     def test_matches_ps_where_ps_can_run(self):

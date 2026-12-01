@@ -378,6 +378,12 @@ class VmActionNoLonger500sTests(unittest.TestCase):
         self.client = _client()
         vms_svc.invalidate_vm_lists()
         self.addCleanup(vms_svc.invalidate_vm_lists)
+        # The fallthrough reaches utmctl.  A real UTM install on this Mac changes
+        # the answer (200 "unknown" instead of the coded 503), so pin the binary
+        # to a missing path, which is the CI host's state.
+        utm = mock.patch.object(vms_svc, "UTMCTL", "/nonexistent/utmctl-L02b")
+        utm.start()
+        self.addCleanup(utm.stop)
 
     def test_class_bombed_orb_listing_in_parse_id_answers_coded_error(self):
         with mock.patch.object(vms_svc, "list_orb_machines",
