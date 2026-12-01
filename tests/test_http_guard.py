@@ -95,6 +95,47 @@ class LocalConnectPeerTests(unittest.TestCase):
             self.assertIsNone(local_connect_peer("example.com"))
 
 
+class FakeIpResolverTests(unittest.TestCase):
+    """Clash/Surge fake-IP DNS answers every name from 198.18.0.0/15.
+
+    Python counts that benchmarking range (and 2001:2::/48) as private, so
+    a public hostname used to pass the LAN-only check on such a host.
+    """
+
+    def _resolve_to(self, *addrs):
+        import socket
+        from unittest.mock import patch
+
+        def fake_addrinfo(host, *args, **kwargs):
+            out = []
+            for a in addrs:
+                fam = socket.AF_INET6 if ":" in a else socket.AF_INET
+                out.append((fam, socket.SOCK_STREAM, 0, "", (a, 0)))
+            return out
+
+        return patch("hub.http_guard.socket.getaddrinfo", side_effect=fake_addrinfo)
+
+    def test_public_name_on_fake_ip_resolver_is_refused(self):
+        with self._resolve_to("198.18.0.42", "2001:2::2a"):
+            self.assertIsNone(local_connect_peer("photos.example.com"))
+        with self._resolve_to("198.19.255.1"):
+            self.assertIsNone(local_connect_peer("ollama.example.com"))
+
+    def test_lan_name_on_fake_ip_resolver_is_left_to_connect(self):
+        with self._resolve_to("198.18.0.7"):
+            self.assertEqual(local_connect_peer("immich.lan"), "immich.lan")
+            self.assertEqual(local_connect_peer("nas"), "nas")
+
+    def test_real_lan_answer_beside_fake_answer_wins(self):
+        with self._resolve_to("198.18.0.7", "192.168.1.20"):
+            self.assertEqual(local_connect_peer("immich.lan"), "192.168.1.20")
+
+    def test_literal_benchmark_ip_keeps_old_behaviour(self):
+        # A typed literal is the user's choice; only resolver answers are
+        # discounted.
+        self.assertEqual(local_connect_peer("198.18.0.5"), "198.18.0.5")
+
+
 class WebhookUrlTests(unittest.TestCase):
     """Notify webhooks may be public; metadata and link-local must not."""
 
