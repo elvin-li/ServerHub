@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from pathlib import Path
 
 _UNDECODABLE = b"probe-\xff\xfe"
 _cache: dict[int, bool] = {}
@@ -46,15 +45,3 @@ def skip_unless_undecodable_names(test: unittest.TestCase, directory=None) -> No
     """``test.skipTest`` when the filesystem refuses non-UTF-8 file names."""
     if not fs_accepts_undecodable_names(directory):
         test.skipTest("filesystem refuses undecodable (non-UTF-8) file names")
-
-
-def long_paths_accepted(directory, depth: int, step: str = "a") -> bool:
-    """Whether a path *depth* components deep fits this OS (PATH_MAX differs)."""
-    return len(os.fsencode(str(Path(directory) / "/".join([step] * depth)))) < _path_max()
-
-
-def _path_max() -> int:
-    try:
-        return os.pathconf("/", "PC_PATH_MAX")
-    except (OSError, ValueError, AttributeError):
-        return 4096
