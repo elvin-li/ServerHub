@@ -15,7 +15,7 @@ from hub import auth, totp
 from tests.test_twofa_login import _AppSandbox
 
 
-class TotpAccountRateLimitTests(_AppSandbox):
+class TotpAccountRateLimitTests(_AppSandbox, unittest.TestCase):
     def _rotating_clients(self):
         counter = itertools.count()
         return mock.patch(
