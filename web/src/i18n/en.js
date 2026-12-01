@@ -3122,6 +3122,7 @@ export default {
       remove_failed: 'could not remove photos from the pending album: {detail}',
       bad_action: 'unknown PhotosHub action: {action}',
       action_failed: 'PhotosHub action failed: {detail}',
+      action_running: 'PhotosHub {action} is already running; wait for it to finish',
       bad_log: 'unknown PhotosHub log name',
       not_installed: 'PhotosHub is not installed on this Mac',
       ctl_missing: '{tool} is missing from the PhotosHub tree',

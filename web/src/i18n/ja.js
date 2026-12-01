@@ -3116,6 +3116,7 @@ export default {
       remove_failed: '削除待ちアルバムから写真を外せませんでした: {detail}',
       bad_action: '不明な PhotosHub 操作です: {action}',
       action_failed: 'PhotosHub 操作に失敗しました: {detail}',
+      action_running: 'PhotosHub の {action} はすでに実行中です。完了を待ってください',
       bad_log: '不明な PhotosHub ログ名です',
       not_installed: 'この Mac に PhotosHub はインストールされていません',
       ctl_missing: 'PhotosHub ツリーに {tool} が見つかりません',

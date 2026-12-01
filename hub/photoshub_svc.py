@@ -86,6 +86,10 @@ _API_MAX = 4 * 1024 * 1024
 _THUMB_TYPES = frozenset({"image/jpeg", "image/webp", "image/png", "image/avif"})
 _IMMICH_OPENER = no_redirect_opener()
 _CFG_LOCK = threading.Lock()
+#: Actions running right now.  A second copy of the same photoctl action
+#: (two tabs, a double click) used to run beside the first over one tree.
+_RUNNING: set[str] = set()
+_RUNNING_LOCK = threading.Lock()
 
 
 def installed() -> bool:
@@ -938,6 +942,18 @@ def run_action(action: str, timeout: int = 600) -> dict:
         raise api_error("photoshub.bad_action", action=action)
     if not installed():
         raise api_error("photoshub.not_installed")
+    with _RUNNING_LOCK:
+        if action in _RUNNING:
+            raise api_error("photoshub.action_running", action=action)
+        _RUNNING.add(action)
+    try:
+        return _run_action(action, timeout)
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(action)
+
+
+def _run_action(action: str, timeout: int) -> dict:
 
     env = os.environ.copy()
     home = user_home()

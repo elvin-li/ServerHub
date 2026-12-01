@@ -3118,6 +3118,7 @@ export default {
       remove_failed: '无法从待删除相册移除照片：{detail}',
       bad_action: '未知的 PhotosHub 操作：{action}',
       action_failed: 'PhotosHub 操作失败：{detail}',
+      action_running: 'PhotosHub {action} 已在运行，请等它结束',
       bad_log: '未知的 PhotosHub 日志名',
       not_installed: '这台 Mac 尚未安装 PhotosHub',
       ctl_missing: 'PhotosHub 目录中缺少 {tool}',

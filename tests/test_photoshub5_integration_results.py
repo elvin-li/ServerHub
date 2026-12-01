@@ -78,5 +78,55 @@ class RemoveFromPendingReportsImmichResult(PhotosHubStatus):
         self.assertEqual((out["removed"], out["failed"]), (2, []))
 
 
+class RunActionIsSingleFlight(PhotosHubStatus):
+    """POST /api/photoshub/action ran a second copy of an action that was
+    still running (a second tab, a double click): two ``photoctl backup`` /
+    ``cleanup`` runs over the same tree at once.  A different action still
+    runs; the same one is a coded 409 until the first ends."""
+
+    def setUp(self):
+        super().setUp()
+        self._install_photoctl()
+
+    def test_same_action_twice_is_refused_while_running(self):
+        started, release = threading.Event(), threading.Event()
+        calls = []
+
+        def slow(cmd, **kw):
+            calls.append(cmd[1:])
+            if cmd[1:] == ["backup"]:
+                started.set()
+                release.wait(5)
+            return 0
+
+        results = {}
+        with mock.patch.object(photoshub_svc, "run_watchdog", side_effect=slow), \
+                mock.patch.object(photoshub_svc, "status", return_value={}):
+            t = threading.Thread(target=lambda: results.setdefault("first", photoshub_svc.run_action("backup")))
+            t.start()
+            self.assertTrue(started.wait(5))
+            with self.assertRaises(HTTPException) as raised:
+                photoshub_svc.run_action("backup")
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertEqual(raised.exception.detail["code"], "photoshub.action_running")
+            # Another action is not blocked by the running backup.
+            self.assertTrue(photoshub_svc.run_action("status")["ok"])
+            release.set()
+            t.join(5)
+            self.assertTrue(results["first"]["ok"])
+            # Released afterwards, also after a failing run.
+            self.assertTrue(photoshub_svc.run_action("backup")["ok"])
+        self.assertEqual(calls.count(["backup"]), 2)
+
+    def test_lock_is_released_when_the_runner_raises(self):
+        with mock.patch.object(photoshub_svc, "run_watchdog", side_effect=RuntimeError("x")), \
+                mock.patch.object(photoshub_svc, "status", return_value={}):
+            with self.assertRaises(RuntimeError):
+                photoshub_svc.run_action("sync")
+        with mock.patch.object(photoshub_svc, "run_watchdog", return_value=0), \
+                mock.patch.object(photoshub_svc, "status", return_value={}):
+            self.assertTrue(photoshub_svc.run_action("sync")["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

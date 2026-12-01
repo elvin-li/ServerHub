@@ -630,6 +630,7 @@ CODES: dict[str, tuple[int, str]] = {
     "photoshub.remove_failed": (502, "could not remove photos from the pending album: {detail}"),
     "photoshub.bad_action": (400, "unknown PhotosHub action: {action}"),
     "photoshub.action_failed": (500, "PhotosHub action failed: {detail}"),
+    "photoshub.action_running": (409, "PhotosHub {action} is already running; wait for it to finish"),
     "photoshub.bad_log": (400, "unknown PhotosHub log name"),
     "photoshub.not_installed": (404, "PhotosHub is not installed on this Mac"),
     # The photoctl helper (or the people-album python) vanished between the
