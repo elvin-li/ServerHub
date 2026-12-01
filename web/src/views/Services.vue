@@ -24,7 +24,7 @@
 
     <!-- Quick links -->
     <div v-if="asArray(status?.links).length" class="quick-links">
-      <a v-for="l in asArray(status.links)" :key="finiteText(l.url)" class="btn tiny" :href="finiteText(l.url, '')" target="_blank" rel="noopener">{{ finiteText(l.name) }}</a>
+      <a v-for="l in asArray(status.links)" :key="finiteText(l.url)" class="btn tiny" :href="hrefText(l.url)" target="_blank" rel="noopener">{{ finiteText(l.name) }}</a>
     </div>
 
     <!-- Toolbar: one row — refresh, filter, selects, then the compact toggle cluster -->
@@ -281,7 +281,7 @@ import {
 import { injectI18n } from '../i18n'
 import { groupI18nKey } from '../i18n/groupLabels'
 import { authState } from '../lib/authState'
-import { asArray, finiteN, finiteText } from '../lib/finite'
+import { asArray, finiteN, finiteText, hrefText } from '../lib/finite'
 import { canLogs, ledOf, portOf, serviceLabels, signatureOf } from '../lib/serviceActions'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'

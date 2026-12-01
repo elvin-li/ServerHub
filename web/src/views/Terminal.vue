@@ -94,9 +94,6 @@
 
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Terminal as XTerm } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
 import { getContainers, getTerminal } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteText, jsonDump, jsonLoad, recGet } from '../lib/finite'
@@ -131,6 +128,9 @@ let resizeObserver = null
 let intentionalClose = false
 let connectTimer = null
 let pageAlive = true
+// Bumped by every open and by closeTerminal(), so an open that was still waiting
+// for the xterm chunk when the dialog was closed (or reopened) abandons itself.
+let openGeneration = 0
 
 function clearConnectTimer() {
   if (connectTimer) clearTimeout(connectTimer)
@@ -206,9 +206,19 @@ async function openTerminal() {
   opening.value = true
   intentionalClose = false
   dialogOpen.value = true
+  const generation = ++openGeneration
   try {
     await nextTick()
     if (!pageAlive || !dialogOpen.value) return
+
+    // xterm is ~290 kB and only needed once a session is actually opened, so the
+    // page itself (target picker, status) paints without it.
+    const [{ Terminal: XTerm }, { FitAddon }] = await Promise.all([
+      import('@xterm/xterm'),
+      import('@xterm/addon-fit'),
+      import('@xterm/xterm/css/xterm.css'),
+    ])
+    if (!pageAlive || !dialogOpen.value || generation !== openGeneration) return
 
     term = new XTerm({
       cursorBlink: true,
@@ -279,8 +289,15 @@ async function openTerminal() {
       socket.close(4000, 'terminal open failed')
     }
     socket = null
-    if (!pageAlive) return
+    if (!pageAlive || generation !== openGeneration) return
     opening.value = false
+    if (!term) {
+      // The xterm chunk itself failed to load: there is no terminal to write the
+      // error into, so say it and close the empty dialog.
+      toast?.('❌ ' + finiteText(error?.message || String(error), ''))
+      closeTerminal()
+      return
+    }
     try {
       term?.writeln(`\r\n\x1b[31m${error?.message || error}\x1b[0m`)
     } catch {
@@ -345,6 +362,7 @@ function clearTerminal() {
 }
 
 function closeTerminal() {
+  openGeneration += 1
   intentionalClose = true
   clearConnectTimer()
   resizeObserver?.disconnect()

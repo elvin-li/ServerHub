@@ -25,7 +25,17 @@ def _append(name: str) -> int:
         return os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     except OSError:
         fallback = os.path.join(tempfile.gettempdir(), name)
-        return os.open(fallback, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # The fallback name is predictable, so never write *through* a
+        # symlink someone planted there (O_NOFOLLOW).  If even this cannot be
+        # opened, drop the log rather than refuse to start the panel.
+        try:
+            return os.open(
+                fallback,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                0o600,
+            )
+        except OSError:
+            return os.open(os.devnull, os.O_WRONLY)
 
 
 def main() -> None:

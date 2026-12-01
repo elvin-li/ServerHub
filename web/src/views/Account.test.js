@@ -101,7 +101,11 @@ describe('account self-service', () => {
     await flushPromises()
 
     await wrapper.find('.btns .primary').trigger('click')
-    await flushPromises()
+    // The QR library is a lazy chunk, so the enrollment panel appears once it
+    // has loaded rather than within the click's own flush.
+    await vi.waitFor(() => {
+      expect(wrapper.find('input[autocomplete="one-time-code"]').exists()).toBe(true)
+    })
     api.getTotpStatus.mockResolvedValue({ enabled: true, recovery_remaining: 1 })
     await wrapper.find('input[autocomplete="one-time-code"]').setValue('123456')
     await wrapper.find('.btns .primary').trigger('click')

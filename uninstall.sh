@@ -52,6 +52,10 @@ done
 # three-miss grace window.
 rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state" \
       "${TMPDIR:-/tmp}"/serverhub-watchdog.*.state
+# ...and a lock directory a SIGKILL'd tick left behind (empty, so rmdir only).
+for lock in "${TMPDIR:-/tmp}"/serverhub-watchdog.*.state.lck; do
+  if [[ -d "$lock" ]]; then rmdir "$lock" 2>/dev/null || true; fi
+done
 
 # The optional FileBrowser helper is installed by the Files page, not by
 # install.sh, but a full uninstall should not leave it running either.

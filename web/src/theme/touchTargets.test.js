@@ -87,6 +87,26 @@ describe('touch target sizes', () => {
     expect(pixels(rule.body, 'min-height')).toBeGreaterThanOrEqual(MINIMUM_PX)
   })
 
+  it('every button reaches a thumb-sized 32px on touch, tiny ones included', () => {
+    const plain = rules(coarse).find((r) => /(^|,)\s*button\s*(,|$)/.test(r.selector))
+    expect(plain, 'plain buttons have no coarse-pointer rule').toBeTruthy()
+    expect(pixels(plain.body, 'min-height')).toBeGreaterThanOrEqual(32)
+    expect(pixels(ruleFor(coarse, '.btn.tiny').body, 'min-height')).toBeGreaterThanOrEqual(32)
+  })
+
+  it('a dialog taller than the screen scrolls instead of being clipped', () => {
+    const modal = css.match(/\n\.modal\s*\{([^}]*)\}/)
+    expect(modal, 'no base .modal rule').toBeTruthy()
+    expect(modal[1]).toMatch(/overflow-y:\s*auto/)
+    expect(modal[1]).not.toMatch(/overflow:\s*hidden/)
+    // dvh: 85vh is taller than the visible area while the mobile URL bar shows.
+    expect(modal[1]).toMatch(/max-height:\s*85dvh/)
+  })
+
+  it('defines the keyframes the loading spinners animate with', () => {
+    expect(css).toMatch(/@keyframes spin\b/)
+  })
+
   it('the capsule switch grows with the rest', () => {
     const rule = ruleFor(coarseBlock(macSwitch), '.mac-switch')
     expect(rule, 'MacSwitch has no coarse-pointer rule').toBeTruthy()

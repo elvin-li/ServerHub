@@ -632,7 +632,7 @@
         <div class="form-grid" v-if="dockerInfo.engine_up">
           <label>{{ t('common.engine') }}</label>
           <div><span class="badge ok">{{ t('common.running') }}</span> {{ finiteText(dockerInfo.info?.Name, '') }}</div>
-          <label>Version</label>
+          <label>{{ t('settings.version') }}</label>
           <div class="mono">{{ finiteText(dockerInfo.info?.ServerVersion) }}</div>
           <label>OrbStack</label>
           <div class="mono">{{ finiteText(dockerInfo.orb_version) }}</div>
@@ -640,9 +640,9 @@
           <div class="mono">{{ finiteText(dockerInfo.info?.OperatingSystem) }} · {{ finiteText(dockerInfo.info?.Architecture) }}</div>
           <label>CPU / RAM</label>
           <div>{{ finiteN(dockerInfo.info?.NCPU) }} · {{ memGb(dockerInfo.info?.MemTotal) }} GB</div>
-          <label>Driver</label>
+          <label>{{ t('docker.driver') }}</label>
           <div class="mono">{{ finiteText(dockerInfo.info?.Driver) }} · {{ finiteText(dockerInfo.info?.DockerRootDir) }}</div>
-          <label>Containers</label>
+          <label>{{ t('docker.containers') }}</label>
           <div>
             {{ t('common.running') }} {{ finiteN(dockerInfo.info?.ContainersRunning, 0) }}
             · {{ t('common.stopped') }} {{ finiteN(dockerInfo.info?.ContainersStopped, 0) }}
@@ -695,7 +695,7 @@
         <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
         <div class="table-wrap" v-else-if="asArray(sysBundle.vms?.items).length">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('common.status') }}</th><th>Backend</th></tr></thead>
+          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('common.status') }}</th><th>{{ t('settings.col_backend') }}</th></tr></thead>
           <tbody>
             <tr v-for="v in asArray(asRecord(asRecord(sysBundle).vms).items)" :key="finiteText(asRecord(v).id)">
               <td>{{ finiteText(asRecord(v).name) }}</td>
@@ -951,7 +951,7 @@
         </div>
         <div class="table-wrap" style="margin-top:10px" v-if="asArray(sysBundle?.scheduler?.timers).length">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('common.name') }}</th><th>Interval</th></tr></thead>
+          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('settings.col_interval') }}</th></tr></thead>
           <tbody>
             <tr v-for="(tm, i) in asArray(asRecord(asRecord(sysBundle).scheduler).timers).slice(0, 15)" :key="i">
               <td class="mono" style="font-size:11px">{{ finiteText(asRecord(tm).label) }}</td>
@@ -988,7 +988,7 @@
           </div>
           <label>{{ t('settings.auth_localhost') }}</label>
           <div>{{ asRecord(asRecord(sysBundle).management).allow_localhost ? t('common.yes') : t('common.no') }}</div>
-          <label>Host IP</label>
+          <label>{{ t('tools.host_ip') }}</label>
           <div class="mono">{{ finiteText(sysBundle.management.host_ip) }}</div>
           <label>Nginx HTTPS</label>
           <div class="mono">{{ finiteText(sysBundle.management.nginx_https) }}</div>
@@ -1142,9 +1142,9 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import qrcode from 'qrcode-generator'
+import { qrSvg } from '../lib/qrSvg'
 import { asArray, asRecord, finiteN, finiteText, fmtTs, jsonText, withUnit } from '../lib/finite'
 import {
   changeAuthPassword, controlPanelService, forceAlertCheck, generateDiagnostics, getDockerInfo,
@@ -1161,9 +1161,12 @@ import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
 import { injectTheme } from '../theme'
 import LoadFailure from '../components/LoadFailure.vue'
-import NotifyChannels from '../components/NotifyChannels.vue'
-import ServiceSignatures from '../components/ServiceSignatures.vue'
-import GroupRules from '../components/GroupRules.vue'
+
+// Each of these is the whole body of one tab section, so they load when that tab
+// is first shown instead of inflating the Settings chunk for every tab.
+const NotifyChannels = defineAsyncComponent(() => import('../components/NotifyChannels.vue'))
+const ServiceSignatures = defineAsyncComponent(() => import('../components/ServiceSignatures.vue'))
+const GroupRules = defineAsyncComponent(() => import('../components/GroupRules.vue'))
 
 const toast = inject('toast')
 const route = useRoute()
@@ -1934,12 +1937,9 @@ async function loadTwofa() {
 /** Same rendering path as the WireGuard peer QR: qrcode-generator builds the
  *  SVG from encoded modules only (never interpolating the payload as markup),
  *  and the wrapper constrains it so the whole symbol stays visible. */
-function totpQrSvg(text) {
+async function totpQrSvg(text) {
   try {
-    const qr = qrcode(0, 'M')
-    qr.addData(text)
-    qr.make()
-    return qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+    return await qrSvg(text)
   } catch {
     return ''
   }
@@ -1950,7 +1950,9 @@ async function startTwofaEnroll() {
   try {
     const r = await enrollTotp()
     if (!pageAlive) return
-    twofaEnroll.value = { ...r, qrSvg: totpQrSvg(r.otpauth_uri) }
+    const qr = await totpQrSvg(r.otpauth_uri)
+    if (!pageAlive) return
+    twofaEnroll.value = { ...r, qrSvg: qr }
     twofaCode.value = ''
   } catch (e) {
     if (!pageAlive) return

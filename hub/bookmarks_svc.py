@@ -7,7 +7,9 @@ health:
 """
 from __future__ import annotations
 
+import http.client
 import re
+import socket
 import ssl
 import time
 import urllib.error
@@ -15,7 +17,7 @@ import urllib.parse
 import urllib.request
 from hub.config import cfg
 from hub.host_address import resolve_value
-from hub.http_guard import _ip_from_host
+from hub.http_guard import _ip_from_host, is_numeric_host
 from hub.errors import exc_detail
 from hub.util import LazyPool, cached_snapshot, fan_out, strftime_now
 
@@ -71,7 +73,10 @@ def _is_blocked_probe_host(host: str) -> bool:
     # a single-label LAN name (TLS off, then a connect to IMDS).
     addr = _ip_from_host(name)
     if addr is None:
-        return False
+        # A number-only host we cannot classify (``0x1a9fea9fe``,
+        # ``6425673729``) is still an IP literal to libc, and macOS wraps it
+        # to its low 32 bits: 169.254.169.254 and 127.0.0.1 respectively.
+        return is_numeric_host(name)
     return bool(
         addr.is_loopback
         or addr.is_link_local
@@ -112,7 +117,12 @@ def _is_private_host(host: str) -> bool:
     # ``http_guard.local_http_origin``: a host with no letter is an
     # integer IP we failed to classify, not a LAN name, and a torn IPv6
     # leftover (``fe80:``) is not one either.
-    return "." not in name and ":" not in name and any(c.isalpha() for c in name)
+    # ``is_numeric_host`` hosts are already blocked above, so a hex host
+    # such as ``0x1ffffffff`` (it has a letter) no longer lands here.
+    return (
+        "." not in name and ":" not in name and any(c.isalpha() for c in name)
+        and not is_numeric_host(name)
+    )
 
 
 class _SchemeSafeRedirects(urllib.request.HTTPRedirectHandler):
@@ -137,6 +147,72 @@ class _SchemeSafeRedirects(urllib.request.HTTPRedirectHandler):
         if _is_private_host(dest) and not _is_private_host(src):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _BlockedPeer(OSError):
+    """Every address the probe host resolved to is loopback / link-local / IMDS."""
+
+    def __init__(self):
+        super().__init__("blocked host")
+
+
+def _peer_blocked(ip) -> bool:
+    return bool(
+        ip is None
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+    )
+
+
+def _checked_connect(host: str, port: int, timeout):
+    """Resolve *host* once and dial the first answer that is not blocked.
+
+    :func:`_is_blocked_probe_host` decides from the typed name, so a DNS name
+    that answers 127.0.0.1 or 169.254.169.254 used to be probed anyway.  The
+    socket goes to the very address checked here, so a rebinding resolver
+    cannot hand the connect a different one.  Blocked answers are skipped
+    rather than fatal: a Mac's own ``.local`` name also answers ``fe80::``.
+    """
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    last: OSError = _BlockedPeer()
+    for _fam, _type, _proto, _canon, sa in infos:
+        if _peer_blocked(_ip_from_host(str(sa[0]).split("%", 1)[0])):
+            continue
+        try:
+            return socket.create_connection((sa[0], port), timeout)
+        except OSError as exc:
+            last = exc
+    raise last
+
+
+class _CheckedHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _checked_connect(self.host, self.port, self.timeout)
+
+
+class _CheckedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        sock = _checked_connect(self.host, self.port, self.timeout)
+        context = getattr(self, "_context", None) or ssl.create_default_context()
+        self.sock = context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _CheckedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_CheckedHTTPConnection, req)
+
+
+class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        context = self._context
+
+        def factory(*args, **kwargs):
+            kwargs.setdefault("context", context)
+            return _CheckedHTTPSConnection(*args, **kwargs)
+
+        return self.do_open(factory, req)
 
 
 def _probe_ms(t0: float) -> int:
@@ -173,7 +249,9 @@ def _probe(url: str, timeout: float = 3.0) -> dict:
             method="GET",
             headers={"User-Agent": "ServerHub-BookmarkProbe/1.0"},
         )
-        handlers: list = [_SchemeSafeRedirects]
+        # Checked handlers on every hop, redirects included: each connection
+        # resolves once and dials only an address that passed the check.
+        handlers: list = [_SchemeSafeRedirects, _CheckedHTTPHandler()]
         if scheme == "https":
             if _is_private_host(parts.hostname or ""):
                 # LAN service: a self-signed certificate is expected here, and
@@ -183,7 +261,10 @@ def _probe(url: str, timeout: float = 3.0) -> dict:
                 # Public host: verify, so a network attacker cannot decide what
                 # the dashboard reports about an internet-facing service.
                 ctx = ssl.create_default_context()
-            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+            handlers.append(_CheckedHTTPSHandler(context=ctx))
+        else:
+            # An http bookmark may 302 to https: verify that hop by default.
+            handlers.append(_CheckedHTTPSHandler(context=ssl.create_default_context()))
         # Empty ProxyHandler so HTTP(S)_PROXY cannot take this probe (and its
         # Host decision) to a resolver we did not check — the same hole notify
         # and the remote catalog already closed.

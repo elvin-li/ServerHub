@@ -96,3 +96,62 @@ describe('Tools leftover calendar', () => {
     wrapper.unmount()
   })
 })
+
+describe('Tools macOS update card states', () => {
+  const mountUpdates = async () => {
+    const wrapper = mount(Tools, {
+      global: {
+        provide: { toast: vi.fn() },
+        stubs: { RouterLink: { template: '<a><slot /></a>' }, SkeletonLoader: true, LoadFailure: true },
+      },
+    })
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === 'tools.tab_updates').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+  const base = { github: {}, brew: { count: 0, outdated: [] } }
+
+  it('shows a localized spinner row, not the raw word "checking"', async () => {
+    api.getToolsUpdates.mockResolvedValue({
+      ...base, macos: { ok: false, lines: [], raw: 'checking', has_updates: false, checking: true },
+    })
+    const wrapper = await mountUpdates()
+    const row = wrapper.find('[data-testid="macos-checking"]')
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toBe('tools.macos_checking')
+    expect(row.find('.inline-spinner').exists()).toBe(true)
+    expect(wrapper.text()).not.toMatch(/\bchecking\b/)
+    wrapper.unmount()
+  })
+
+  it('re-reads the snapshot once the server finishes the probe', async () => {
+    vi.useFakeTimers()
+    try {
+      api.getToolsUpdates
+        .mockResolvedValueOnce({ ...base, macos: { ok: false, lines: [], raw: 'checking', checking: true } })
+        .mockResolvedValue({ ...base, macos: { ok: true, lines: ['* Label: Safari 99'], raw: 'x', checking: false } })
+      const wrapper = await mountUpdates()
+      expect(wrapper.find('[data-testid="macos-checking"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(4100)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="macos-checking"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('Safari 99')
+      const calls = api.getToolsUpdates.mock.calls.length
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(api.getToolsUpdates.mock.calls.length).toBe(calls)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('explains a timed-out probe instead of printing "timeout"', async () => {
+    api.getToolsUpdates.mockResolvedValue({
+      ...base, macos: { ok: false, lines: [], raw: 'timeout', has_updates: false, checking: false },
+    })
+    const wrapper = await mountUpdates()
+    expect(wrapper.find('[data-testid="macos-timeout"]').text()).toBe('tools.macos_timeout')
+    wrapper.unmount()
+  })
+})

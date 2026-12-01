@@ -19,7 +19,7 @@
     <a
       v-if="recGet(service, 'url')"
       :class="openClass"
-      :href="finiteText(recGet(service, 'url'), '')"
+      :href="hrefText(recGet(service, 'url'))"
       target="_blank"
       rel="noopener"
       @click.stop
@@ -53,7 +53,7 @@
 <script setup>
 import { computed } from 'vue'
 import { injectI18n } from '../i18n'
-import { asArray, finiteText, recGet } from '../lib/finite.js'
+import { asArray, finiteText, hrefText, recGet } from '../lib/finite.js'
 import { canLogs, controlActs, primaryActs, serviceLabels } from '../lib/serviceActions'
 import MacSwitch from './MacSwitch.vue'
 

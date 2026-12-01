@@ -156,10 +156,18 @@ class WebhookUrlTests(unittest.TestCase):
 
     def test_unicode_digit_host_does_not_500(self):
         """``'١٢٣'.isdigit()`` is True; leftover ``int()`` made 0.0.0.123 local."""
+        import socket
+        from unittest.mock import patch
+
         url = "http://\u0661\u0662\u0663/"
         self.assertFalse(is_local_http_origin(url))
         is_allowed_webhook_url(url)  # public-name path; must not raise
-        self.assertIsNone(local_connect_peer("\u0661\u0662\u0663"))
+        # NXDOMAIN, as on a plain resolver.  A host behind a fake-IP proxy
+        # (Clash/Surge style) answers every name with 198.18.x.x, which
+        # Python counts as private, and the peer would look local.
+        with patch("hub.http_guard.socket.getaddrinfo",
+                   side_effect=socket.gaierror(socket.EAI_NONAME, "no such host")):
+            self.assertIsNone(local_connect_peer("\u0661\u0662\u0663"))
 
     def test_short_and_octal_ips_are_parsed(self):
         from hub.http_guard import is_local_http_origin

@@ -77,12 +77,14 @@ async def authenticate_websocket(websocket: WebSocket) -> tuple[str, str] | None
     native-client token: the exact browser session cookie is also used to bind
     short-lived capabilities such as VM console tickets.
     """
+    # Origin first: a cross-site page must get the same close code whether or
+    # not the visitor is signed in, or 4401 vs 4403 leaks the session state.
+    if not origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host")):
+        await reject_websocket(websocket, 4403, "auth.cross_site_denied")
+        return None
     token = websocket.cookies.get(COOKIE_NAME)
     if setup_required() or not verify_session(token):
         await reject_websocket(websocket, 4401, "auth.login_required")
-        return None
-    if not origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host")):
-        await reject_websocket(websocket, 4403, "auth.cross_site_denied")
         return None
     user = session_username(token)
     if not user:

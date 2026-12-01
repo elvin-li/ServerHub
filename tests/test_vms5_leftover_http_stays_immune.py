@@ -376,8 +376,11 @@ class ConsoleWebSocketBridgeTests(_VmSweepCase):
         return ("session-token", "admin")
 
     def test_unauthenticated_upgrade_gets_coded_error_frame(self):
+        # Same-origin browser handshake: a cross-site one now gets 4403
+        # auth.cross_site_denied before the cookie is looked at (S7).
         with self.client.websocket_connect(
-            f"/api/vms/utm:{_UUID}/console/ws?ticket=x"
+            f"/api/vms/utm:{_UUID}/console/ws?ticket=x",
+            headers={"origin": "http://testserver"},
         ) as ws:
             self.assertEqual(
                 ws.receive_json(), {"type": "error", "code": "auth.login_required"},

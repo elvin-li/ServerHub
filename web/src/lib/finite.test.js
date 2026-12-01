@@ -155,3 +155,31 @@ describe('jsonText leftover circular mappings', () => {
     expect(jsonLoad(undefined)).toBe(null)
   })
 })
+
+describe('hrefText', () => {
+  it('drops script-capable schemes from server-supplied links', async () => {
+    const { hrefText } = await import('./finite')
+    for (const bad of [
+      'javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)',
+      'java\tscript:alert(1)', 'java\nscript:alert(1)', '\u0001javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>', 'vbscript:msgbox(1)',
+      'file:///etc/passwd', 'blob:https://x/1',
+    ]) {
+      expect(hrefText(bad)).toBe('')
+    }
+  })
+
+  it('keeps web, relative and native-client links unchanged', async () => {
+    const { hrefText } = await import('./finite')
+    for (const ok of [
+      'http://nas.local:8080/', 'https://example.com/a?b=c', '/api/x', '#remote',
+      'vnc://mac.local', 'smb://mac.local/Media', 'afp://nas', 'ssh://pi',
+    ]) {
+      expect(hrefText(ok)).toBe(ok)
+    }
+    expect(hrefText(null)).toBe('')
+    expect(hrefText('')).toBe('')
+    expect(hrefText('NaN')).toBe('')
+    expect(hrefText({ toString: () => 'javascript:alert(1)' })).toBe('')
+  })
+})

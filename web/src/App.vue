@@ -206,6 +206,7 @@
       </div>
     </div>
     <AssistantDrawer
+      v-if="assistLoaded"
       :open="assistOpen"
       :seed="assistSeed"
       :seed-action="assistAction"
@@ -220,7 +221,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import {
   LayoutDashboard, HardDrive, FolderOpen, Share2, Users, Container, Layers,
   Package, Monitor, Server, Terminal, TerminalSquare, Network, Router, Bookmark, Globe,
@@ -232,7 +233,6 @@ import { startVisibleInterval } from './lib/poll'
 import { clearAdminPassword } from './lib/adminPassword'
 import { APP_ERROR_EVENT } from './lib/appError'
 import AdminPasswordDialog from './components/AdminPasswordDialog.vue'
-import AssistantDrawer from './components/AssistantDrawer.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AUTH_LOST_EVENT, getAssistantCatalog, getPhotosHubStatus, getStatus, logoutAuth, putSettings } from './api/client'
 import { ASSISTANT_EVENT, matchCatalog } from './lib/assistant'
@@ -340,7 +340,13 @@ const cmdQuery = ref('')
 const cmdIdx = ref(0)
 const cmdInput = ref(null)
 const cmdPanel = ref(null)
+// The drawer is only ever needed after the first Cmd+J / launcher click, so its
+// 14 kB stays out of the entry chunk until then. Once loaded it stays mounted
+// (v-if never flips back) so the conversation survives closing the drawer.
+const AssistantDrawer = defineAsyncComponent(() => import('./components/AssistantDrawer.vue'))
 const assistOpen = ref(false)
+const assistLoaded = ref(false)
+watch(assistOpen, (open) => { if (open) assistLoaded.value = true })
 const assistSeed = ref('')
 const assistAction = ref('')
 const assistCatalog = ref([])

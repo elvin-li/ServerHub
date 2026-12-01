@@ -40,6 +40,17 @@ die()  { printf '\033[1;31merror\033[0m %s\n' "$*" >&2; exit 1; }
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || ((10#$PORT < 1 || 10#$PORT > 65535)); then
   die "--port must be an integer between 1 and 65535"
 fi
+# "08086" passes the check above; the plist and the probes should see 8086.
+PORT=$((10#$PORT))
+
+# The checkout can live anywhere, so its path is interpolated into XML plists
+# and sed replacements.  A literal & < > (or, for sed, \ |) would corrupt both.
+xml_escape() {  # xml_escape <text>
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+sed_replacement_escape() {  # sed_replacement_escape <text> (for s|..|<here>|)
+  printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
+}
 
 STATIC_DIR="$BASE/static"
 STATIC_NEXT="$BASE/static.next"
@@ -201,14 +212,20 @@ xattr -d com.apple.provenance "$BASE/data" 2>/dev/null || true
 chmod 700 "$BASE/data" 2>/dev/null || true
 # Native clients and first-run setup use independent bearer secrets. They are
 # generated locally and never placed in services.yaml or command arguments.
+# umask is set inside a subshell so it does not leak into the plists and other
+# files this script writes later.
 if [[ ! -s "$BASE/data/.local-client-token" ]]; then
-  umask 077
-  "$VENV/bin/python" -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_urlsafe(32)+"\n")' "$BASE/data/.local-client-token"
+  (
+    umask 077
+    "$VENV/bin/python" -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_urlsafe(32)+"\n")' "$BASE/data/.local-client-token"
+  )
 fi
 chmod 600 "$BASE/data/.local-client-token"
 if [[ ! -s "$BASE/data/.setup-token" ]] && ! grep -q 'password_hash:' "$BASE/services.yaml" 2>/dev/null; then
-  umask 077
-  "$VENV/bin/python" -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_urlsafe(32)+"\n")' "$BASE/data/.setup-token"
+  (
+    umask 077
+    "$VENV/bin/python" -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_urlsafe(32)+"\n")' "$BASE/data/.setup-token"
+  )
 fi
 [[ ! -e "$BASE/data/.setup-token" ]] || chmod 600 "$BASE/data/.setup-token"
 if [[ -f "$BASE/services.yaml" ]]; then
@@ -222,7 +239,10 @@ fi
 mkdir -p "$AGENTS"
 
 write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-env-val]
-  local label="$1" script="$2" log="$3"
+  local label="$1" script="$2" log="$3" x_venv x_base x_logs
+  x_venv="$(xml_escape "$VENV")"
+  x_base="$(xml_escape "$BASE")"
+  x_logs="$(xml_escape "$LOGS")"
   cat > "$AGENTS/$label.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -231,10 +251,10 @@ write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-
 	<key>Label</key><string>$label</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$VENV/bin/python</string>
-		<string>$BASE/$script</string>
+		<string>$x_venv/bin/python</string>
+		<string>$x_base/$script</string>
 	</array>
-	<key>WorkingDirectory</key><string>$BASE</string>
+	<key>WorkingDirectory</key><string>$x_base</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -246,8 +266,8 @@ write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-
 	<!-- launchd throttles Background jobs on CPU and disk I/O.  The panel
 	     serves a UI someone is waiting on, so it is classified with the apps. -->
 	<key>ProcessType</key><string>Interactive</string>
-	<key>StandardOutPath</key><string>$LOGS/$log.out.log</string>
-	<key>StandardErrorPath</key><string>$LOGS/$log.err.log</string>
+	<key>StandardOutPath</key><string>$x_logs/$log.out.log</string>
+	<key>StandardErrorPath</key><string>$x_logs/$log.err.log</string>
 </dict>
 </plist>
 PLIST
@@ -295,8 +315,8 @@ fi
 # This probe restarts the panel after ~3 minutes of an unreachable port; see
 # deploy/panel-watchdog.sh for why it is deliberately slow to act.
 say "Installing launch agent: $LABEL_WATCHDOG"
-sed -e "s|__WATCHDOG__|$BASE/deploy/panel-watchdog.sh|" \
-    -e "s|__LOG__|$LOGS/serverhub-watchdog.err.log|" \
+sed -e "s|__WATCHDOG__|$(sed_replacement_escape "$(xml_escape "$BASE/deploy/panel-watchdog.sh")")|" \
+    -e "s|__LOG__|$(sed_replacement_escape "$(xml_escape "$LOGS/serverhub-watchdog.err.log")")|" \
     -e "s|__PORT__|$PORT|" \
     "$BASE/deploy/local.serverhub.watchdog.plist" > "$AGENTS/$LABEL_WATCHDOG.plist"
 chmod +x "$BASE/deploy/panel-watchdog.sh" 2>/dev/null || true
@@ -309,7 +329,8 @@ reload_agent "$LABEL_WATCHDOG"
 _retire_leftover_agent() {
   local label="$1"
   [[ "$label" == "$LABEL_PANEL" || "$label" == "$LABEL_MENUBAR" || "$label" == "$LABEL_WATCHDOG" ]] && return 0
-  local target="gui/$(id -u)/$label"
+  local target
+  target="gui/$(id -u)/$label"
   if launchctl print "$target" >/dev/null 2>&1; then
     say "Retiring leftover launch agent: $label"
     launchctl bootout "$target" 2>/dev/null || true
@@ -377,7 +398,9 @@ if command -v wg-quick >/dev/null 2>&1; then
   [[ -n "$WG_QUICK_BIN" ]] || WG_QUICK_BIN="$(command -v wg-quick)"
 
   if [[ -n "$WG_CONF" ]]; then
-    TMP_PLIST="$(mktemp -t wg-launchd)"
+    # macOS `mktemp -t` ignores $TMPDIR and writes to /var/folders; name the
+    # directory explicitly.
+    TMP_PLIST="$(mktemp "${TMPDIR:-/tmp}/serverhub-wg-launchd.XXXXXXXX")"
     # Unquoted heredoc delimiter so the probed paths expand.  The only other
     # shell metacharacter in this XML is none: `&amp;&amp;` is literal text and
     # must reach the plist verbatim (it is the escaped `&&` launchd needs).
@@ -402,40 +425,64 @@ if command -v wg-quick >/dev/null 2>&1; then
     <key>StandardOutPath</key><string>/var/log/wireguard-wg0.log</string>
 </dict></plist>
 WGPLIST
-    sudo cp "$TMP_PLIST" "$WG_PLIST_DST" && rm -f "$TMP_PLIST"
-    sudo chown root:wheel "$WG_PLIST_DST" 2>/dev/null || true
-    sudo chmod 644 "$WG_PLIST_DST" 2>/dev/null || true
-    # launchctl load/unload are deprecated and report nothing useful.  bootout
-    # may legitimately fail when the daemon was never loaded, but bootstrap's
-    # result is the one that decides whether the tunnel comes up at boot.
-    sudo launchctl bootout "system/$WG_LABEL" 2>/dev/null || true
-    wg_boot_rc=0
-    wg_boot_out="$(sudo launchctl bootstrap system "$WG_PLIST_DST" 2>&1)" || wg_boot_rc=$?
-    if [[ "$wg_boot_rc" -eq 0 ]]; then
-      say "WireGuard LaunchDaemon installed"
+    # `sudo cp ... && rm` did not stop the script when the copy failed (an
+    # `&&` list is exempt from set -e) and then bootstrapped whatever plist was
+    # already there.  Lint the file, install it with its final owner and mode
+    # in one step, and only then touch launchd.
+    if plutil -lint "$TMP_PLIST" >/dev/null 2>&1 \
+        && sudo install -m 0644 -o root -g wheel "$TMP_PLIST" "$WG_PLIST_DST"; then
+      # launchctl load/unload are deprecated and report nothing useful.  bootout
+      # may legitimately fail when the daemon was never loaded, but bootstrap's
+      # result is the one that decides whether the tunnel comes up at boot.
+      sudo launchctl bootout "system/$WG_LABEL" 2>/dev/null || true
+      wg_boot_rc=0
+      wg_boot_out="$(sudo launchctl bootstrap system "$WG_PLIST_DST" 2>&1)" || wg_boot_rc=$?
+      if [[ "$wg_boot_rc" -eq 0 ]]; then
+        say "WireGuard LaunchDaemon installed"
+      else
+        # WireGuard is optional, so a failure here must be loud but not fatal.
+        warn "WireGuard LaunchDaemon failed to load (launchctl bootstrap exit $wg_boot_rc):"
+        warn "  ${wg_boot_out:-launchctl printed nothing}"
+        warn "  daemon log: sudo tail -n 40 /var/log/wireguard-wg0.log"
+      fi
     else
-      # WireGuard is optional, so a failure here must be loud but not fatal.
-      warn "WireGuard LaunchDaemon failed to load (launchctl bootstrap exit $wg_boot_rc):"
-      warn "  ${wg_boot_out:-launchctl printed nothing}"
-      warn "  daemon log: sudo tail -n 40 /var/log/wireguard-wg0.log"
+      warn "could not install $WG_PLIST_DST (generated plist invalid, or sudo refused); skipping the WireGuard LaunchDaemon"
     fi
+    rm -f "$TMP_PLIST"
   else
     warn "wg0.conf not found in /opt/homebrew/etc/wireguard or /usr/local/etc/wireguard; skipping WireGuard LaunchDaemon"
   fi
 
-  # Set up PF NAT so WireGuard peers can reach the internet
+  # Set up PF NAT so WireGuard peers can reach the internet.  The panel stages
+  # the anchor body in data/; the pf.conf edit is rendered by the same code the
+  # panel uses (appending the lines at the end of a stock macOS pf.conf puts a
+  # nat-anchor after the filter anchors, which pf rejects -- and then no pf
+  # rules on the machine load at all).  It is parse-checked before /etc is
+  # touched, and optional like the rest of this block.
   if [[ -f "$BASE/data/pf-anchor-wireguard" ]]; then
-    sudo mkdir -p /etc/pf.anchors 2>/dev/null || true
-    sudo cp "$BASE/data/pf-anchor-wireguard" /etc/pf.anchors/serverhub-wireguard 2>/dev/null || true
-    if ! grep -q 'serverhub-wireguard' /etc/pf.conf 2>/dev/null; then
-      echo '' | sudo tee -a /etc/pf.conf >/dev/null
-      echo 'nat-anchor "serverhub-wireguard"' | sudo tee -a /etc/pf.conf >/dev/null
-      echo 'anchor "serverhub-wireguard"' | sudo tee -a /etc/pf.conf >/dev/null
-      echo 'load anchor "serverhub-wireguard" from "/etc/pf.anchors/serverhub-wireguard"' | sudo tee -a /etc/pf.conf >/dev/null
+    PF_STAGED="$(mktemp "${TMPDIR:-/tmp}/serverhub-pf-conf.XXXXXXXX")"
+    if "$VENV/bin/python" "$BASE/deploy/render-pf-conf.py" \
+        "$BASE/data/pf-anchor-wireguard" "$PF_STAGED"; then
+      sudo mkdir -p /etc/pf.anchors
+      sudo install -m 0644 -o root -g wheel \
+        "$BASE/data/pf-anchor-wireguard" /etc/pf.anchors/serverhub-wireguard
+      if ! cmp -s "$PF_STAGED" /etc/pf.conf; then
+        sudo cp -p /etc/pf.conf "/etc/pf.conf.serverhub-$(date +%Y%m%d-%H%M%S).bak"
+        sudo install -m 0644 -o root -g wheel "$PF_STAGED" /etc/pf.conf
+      fi
+      if sudo pfctl -f /etc/pf.conf 2>/dev/null; then
+        # -E takes a reference on pf; repeating it on every re-run would leave
+        # pf enabled after other tools release theirs.
+        pf_info="$(sudo pfctl -s info 2>/dev/null || true)"
+        [[ "$pf_info" == *"Status: Enabled"* ]] || sudo pfctl -E 2>/dev/null || true
+        say "PF NAT rules installed"
+      else
+        warn "pfctl could not load /etc/pf.conf; the WireGuard NAT rules are not active"
+      fi
+    else
+      warn "could not generate a valid /etc/pf.conf; skipping the PF NAT rules (pf.conf left untouched)"
     fi
-    sudo pfctl -E 2>/dev/null || true
-    sudo pfctl -f /etc/pf.conf 2>/dev/null || true
-    say "PF NAT rules installed"
+    rm -f "$PF_STAGED"
   fi
 fi
 

@@ -67,7 +67,7 @@
             <div class="k">docker</div><div class="mono">{{ finiteText(diag.docker_cli) }}</div>
             <div class="k">orb</div><div class="mono">{{ finiteText(diag.orb_cli) }}</div>
             <div class="k">Python</div><div>{{ finiteText(diag.python) }}</div>
-            <div class="k">Host IP</div><div class="mono">{{ finiteText(diag.host_ip) }}</div>
+            <div class="k">{{ t('tools.host_ip') }}</div><div class="mono">{{ finiteText(diag.host_ip) }}</div>
             <div class="k">{{ t('tools.metrics_pts') }}</div><div>{{ finiteN(diag.metrics_points) }} / 1h</div>
             <div class="k">{{ t('tools.time') }}</div><div class="mono">{{ finiteText(diag.ts) }}</div>
             <div class="k">{{ t('tools.version') }}</div><div>ServerHub {{ finiteText(diag.version) }}</div>
@@ -300,10 +300,10 @@
         <table class="dense fit-m">
           <thead>
             <tr>
-              <th>Label</th>
+              <th>{{ t('tools.col_label') }}</th>
               <th class="col-hide-m">RunAtLoad</th>
               <th class="col-hide-m">KeepAlive</th>
-              <th>Timer</th>
+              <th>{{ t('tools.col_timer') }}</th>
               <th class="col-hide-m">{{ t('tools.command') }}</th>
             </tr>
           </thead>
@@ -394,7 +394,7 @@
           <a
             v-if="updates.github?.html_url"
             class="btn"
-            :href="finiteText(updates.github.html_url, '')"
+            :href="hrefText(updates.github.html_url)"
             target="_blank"
             rel="noopener"
           >GitHub</a>
@@ -439,7 +439,11 @@
         </div>
         <div class="card">
           <h2 class="section-title" style="margin-top:0">macOS</h2>
-          <div class="mono" style="font-size:12px;white-space:pre-wrap;max-height:280px;overflow:auto">
+          <div v-if="updates.macos?.checking" class="sub" role="status" data-testid="macos-checking">
+            <span class="inline-spinner" aria-hidden="true"></span>{{ t('tools.macos_checking') }}
+          </div>
+          <div v-else-if="macosTimedOut" class="sub" data-testid="macos-timeout">{{ t('tools.macos_timeout') }}</div>
+          <div v-else class="mono" style="font-size:12px;white-space:pre-wrap;max-height:280px;overflow:auto">
             {{ asArray(updates.macos?.lines).map(n => finiteText(n, '')).filter(Boolean).join('\n') || finiteText(updates.macos?.raw) }}
           </div>
           <p class="hint">{{ t('tools.macos_install_hint') }}</p>
@@ -468,7 +472,7 @@
           <h2 class="section-title" style="margin-top:0">DNS</h2>
           <div class="form-row">
             <input v-model="dnsName" type="text" placeholder="example.com" :aria-label="t('tools.dns_name')"/>
-            <button class="primary" :disabled="loading" @click="doDns">Lookup</button>
+            <button class="primary" :disabled="loading" @click="doDns">{{ t('tools.lookup') }}</button>
             <button :disabled="loading" @click="doFlushDns">{{ t('tools.flush_dns') }}</button>
           </div>
           <pre class="mono net-out" v-if="dnsOut" role="log" aria-live="polite">{{ finiteText(dnsOut) }}</pre>
@@ -581,7 +585,7 @@
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { asArray, asRecord, finiteN, finiteText, fmtGb, jsonText, withUnit } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
 import { jobPollDelay } from '../lib/jobPoll'
 import {
   flushDns,
@@ -665,6 +669,12 @@ const syslogLevel = ref('error')
 const syslogMinutes = ref(60)
 const hw = ref(null)
 const updates = ref({})
+// The backend answers `raw: 'timeout'` (ok=false, no lines) when `softwareupdate -l`
+// ran out of time; show a sentence rather than the bare token.
+const macosTimedOut = computed(() => {
+  const m = updates.value?.macos
+  return !!m && m.ok === false && m.raw === 'timeout' && !asArray(m.lines).length
+})
 const about = ref(null)
 const ports = ref({ ports: [] })
 const pingHost = ref('')
@@ -908,11 +918,42 @@ async function loadUpdates(force = false) {
     const next = await getToolsUpdates(force)
     if (generation !== reloadGeneration || !pageAlive) return
     updates.value = next
+    scheduleMacosRecheck()
   } catch (e) {
     if (generation !== reloadGeneration || !pageAlive) return
     noteTabError('updates', e)
   }
   finally { if (pageAlive) loading.value = false }
+}
+
+// While the macOS probe is still running the server answers `checking`; the
+// finished run replaces it in its cached snapshot, so a plain re-read picks the
+// result up without the user pressing Refresh.  Bounded and cleared on unmount.
+const MACOS_RECHECK_MS = 4000
+const MACOS_RECHECK_MAX = 8
+let macosRecheckTimer = null
+let macosRechecks = 0
+function stopMacosRecheck() {
+  if (macosRecheckTimer) clearTimeout(macosRecheckTimer)
+  macosRecheckTimer = null
+}
+function scheduleMacosRecheck() {
+  stopMacosRecheck()
+  if (!updates.value?.macos?.checking) { macosRechecks = 0; return }
+  if (macosRechecks >= MACOS_RECHECK_MAX) return
+  macosRechecks += 1
+  const generation = reloadGeneration
+  macosRecheckTimer = setTimeout(async () => {
+    macosRecheckTimer = null
+    if (!pageAlive || generation !== reloadGeneration || tab.value !== 'updates') return
+    if (typeof document !== 'undefined' && document.hidden) { scheduleMacosRecheck(); return }
+    try {
+      const next = await getToolsUpdates(false)
+      if (!pageAlive || generation !== reloadGeneration) return
+      updates.value = next
+    } catch { /* keep the placeholder; the next tick (or Refresh) retries */ }
+    if (pageAlive && generation === reloadGeneration) scheduleMacosRecheck()
+  }, MACOS_RECHECK_MS)
 }
 
 async function checkGithub() {
@@ -1139,6 +1180,7 @@ onMounted(() => {
 onUnmounted(() => {
   pageAlive = false
   reloadGeneration += 1
+  stopMacosRecheck()
   stopUpdateJob()
 })
 </script>

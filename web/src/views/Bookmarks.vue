@@ -29,7 +29,7 @@
         :key="finiteText(recGet(b, 'id'), '') || finiteText(recGet(b, 'url'), '') || i"
         class="bm-page-card"
         :class="cardClass(b)"
-        :href="finiteText(recGet(b, 'url'), '')"
+        :href="hrefText(recGet(b, 'url'))"
         target="_blank"
         rel="noopener"
       >
@@ -58,7 +58,7 @@
 import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { getBookmarks } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, finiteN, finiteText, recGet } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, hrefText, recGet } from '../lib/finite'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
