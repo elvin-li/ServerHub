@@ -222,5 +222,36 @@ class PfConfRenderTests(ScratchCase):
         self.assertEqual(rc, 1)
 
 
+class UninstallRunTests(ScratchCase):
+    def test_uninstall_clears_watchdog_state_and_stale_lock_dirs(self):
+        """uninstall.sh run against shimmed launchctl/sudo and a scratch HOME."""
+        shims = self.root / "bin"
+        shims.mkdir()
+        log = self.root / "shim.log"
+        (shims / "launchctl").write_text(
+            "#!/bin/bash\nprintf 'launchctl %s\\n' \"$*\" >> \"$SHIM_LOG\"\nexit 113\n"
+        )
+        (shims / "sudo").write_text(
+            "#!/bin/bash\nprintf 'sudo %s\\n' \"$*\" >> \"$SHIM_LOG\"\nexit 0\n"
+        )
+        for shim in shims.iterdir():
+            shim.chmod(0o755)
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        (tmp / "serverhub-watchdog.8086.state").write_text("2")
+        (tmp / "serverhub-watchdog.8086.state.lck").mkdir()
+        keep = tmp / "unrelated.txt"
+        keep.write_text("x")
+        proc = subprocess.run(
+            ["/bin/bash", str(BASE / "uninstall.sh")],
+            env={"PATH": f"{shims}:/usr/bin:/bin", "HOME": str(self.root),
+                 "TMPDIR": str(tmp), "SHIM_LOG": str(log)},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), ["unrelated.txt"])
+        self.assertTrue(keep.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
