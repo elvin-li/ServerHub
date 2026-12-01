@@ -140,8 +140,8 @@ PYEOF
 
 # ── 2. /etc/pf.conf ──────────────────────────────────────────────────────────
 say "2/5  /etc/pf.conf"
-STAGED_CONF="$(mktemp -t serverhub-pf-conf)"
-STAGED_ANCHOR="$(mktemp -t serverhub-pf-anchor)"
+STAGED_CONF="$(mktemp "${TMPDIR:-/tmp}/serverhub-pf-conf.XXXXXXXX")"
+STAGED_ANCHOR="$(mktemp "${TMPDIR:-/tmp}/serverhub-pf-anchor.XXXXXXXX")"
 trap 'rm -f "$STAGED_CONF" "$STAGED_ANCHOR"' EXIT
 
 cd "$ROOT"
@@ -183,7 +183,7 @@ sudo /sbin/pfctl -E 2>&1 | tail -2
 
 # ── 3. LaunchDaemon ──────────────────────────────────────────────────────────
 say "3/5  boot LaunchDaemon"
-STAGED_PLIST="$(mktemp -t serverhub-wg-plist)"
+STAGED_PLIST="$(mktemp "${TMPDIR:-/tmp}/serverhub-wg-plist.XXXXXXXX")"
 trap 'rm -f "$STAGED_CONF" "$STAGED_ANCHOR" "$STAGED_PLIST"' EXIT
 "$PY" - "$STAGED_PLIST" <<'PYEOF'
 import pathlib, sys
