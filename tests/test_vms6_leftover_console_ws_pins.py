@@ -144,6 +144,26 @@ class _WsCase(unittest.TestCase):
             leaked = dict(vm_console._sessions)
         self.fail(f"console session reservation leaked: {leaked}")
 
+    def _close_and_wait_released(self, ws, timeout=10.0):
+        """Close the browser side and wait until the server handler has finished.
+
+        Starlette's TestClient cancels the ASGI task as soon as the ``with``
+        block exits.  A handler still inside ``bridge()`` when that cancel lands
+        re-raises CancelledError out of the client.  A session is released in
+        the handler's ``finally``, after ``bridge()`` returned, so an empty
+        session table means the handler is done and the cancel is a no-op.
+        """
+        ws.close()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with vm_console._lock:
+                if not vm_console._sessions:
+                    return
+            time.sleep(0.05)
+        with vm_console._lock:
+            leaked = dict(vm_console._sessions)
+        self.fail(f"console handler did not finish after close: {leaked}")
+
     @staticmethod
     def _drain_to_close(ws, limit=50):
         """Read until the server's close frame; never block past it."""
@@ -169,6 +189,7 @@ class SessionLifecycleTests(_WsCase):
                         ws2.receive_json(),
                         {"type": "error", "code": "vm_console.too_many_sessions"},
                     )
+                self._close_and_wait_released(ws1)
         self._assert_sessions_release()
 
     def test_oversize_client_frame_closes_cleanly(self):
@@ -226,6 +247,7 @@ class TargetEdgeTests(_WsCase):
                 self.assertTrue(ws.receive_bytes().startswith(b"RFB"))
                 ws.send_bytes(b"ping6")
                 self.assertEqual(ws.receive_bytes(), b"ping6")
+                self._close_and_wait_released(ws)
         self._assert_sessions_release()
 
     def test_allowlist_revoked_between_mint_and_upgrade(self):
