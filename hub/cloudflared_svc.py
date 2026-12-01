@@ -25,7 +25,10 @@ from hub.errors import api_error
 from hub.paths import AGENTS_DIR, BREW, user_home
 from hub.launchd_cache import invalidate_launchd
 from hub.proc_cache import invalidate_processes, ps_lines, ps_pid_commands
-from hub.util import fan_out, read_text_capped, safe_json_loads, sh, tail_file_lines, utf8_env
+from hub.util import (
+    fan_out, launchctl_timeout_text, read_text_capped, safe_json_loads, sh, tail_file_lines,
+    utf8_env,
+)
 
 def _probe_cf_bin() -> str:
     """First cloudflared path that is readable.  ``is_file`` EIO used to 500 import."""
@@ -1183,7 +1186,8 @@ def _launchctl_bootstrap() -> dict:
     )
     # enable for future logins
     sh(["/bin/launchctl", "enable", f"gui/{uid}/{LABEL}"], timeout=10)
-    sh(["/bin/launchctl", "kickstart", "-k", f"gui/{uid}/{LABEL}"], timeout=15)
+    rc_k, _out_k, err_k = sh(["/bin/launchctl", "kickstart", "-k", f"gui/{uid}/{LABEL}"], timeout=15)
+    kick_note = launchctl_timeout_text(rc_k, err_k, "kickstart", 15)
     _forget_host_state()
     msg = (_as_text(out) + _as_text(err)).strip()
     running = False
@@ -1209,7 +1213,7 @@ def _launchctl_bootstrap() -> dict:
         return {"ok": True, "message": msg or "Started"}
     reason = _start_failure_reason(info)
     _launchctl_bootout()
-    return {"ok": False, "message": reason}
+    return {"ok": False, "message": f"{reason} ({kick_note})" if kick_note else reason}
 
 
 def status() -> dict:

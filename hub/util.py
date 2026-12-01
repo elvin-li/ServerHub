@@ -1634,6 +1634,20 @@ def sh(cmd, timeout=10, shell=False, env=None):
         flight.done.set()
 
 
+def launchctl_timeout_text(rc, err, verb: str, timeout) -> str:
+    """``launchctl kickstart timed out after 10s`` when :func:`sh` gave up, else ``""``.
+
+    ``sh`` collapses a timeout into ``(-1, "", "timeout")``, a bare word that
+    names neither the command nor the wait.  Callers that show the result to a
+    person use this for the same sentence ``hub.actions`` prints.  Exact
+    ``int`` / ``str`` only: a leftover subclass must not get to run its own
+    ``__eq__`` on the way to a message.
+    """
+    if type(rc) is int and rc == -1 and type(err) is str and err == "timeout":
+        return f"launchctl {verb} timed out after {timeout}s"
+    return ""
+
+
 def _sh_spawn(cmd, timeout=10, shell=False, env=None):
     """Run *cmd* and keep at most :data:`_SH_CAP` leading bytes of each stream.
 

@@ -31,7 +31,7 @@ from hub.launchd_cache import running_labels as launchd_running_labels
 # every install and uninstall goes through it.
 from hub.paths import BREW, user_home
 from hub.proc_cache import invalidate_processes, process_matches
-from hub.util import LazyPool, cached_snapshot, fan_out, run_capped, sh
+from hub.util import LazyPool, cached_snapshot, fan_out, launchctl_timeout_text, run_capped, sh
 
 _pool = LazyPool(3, "hub-native")
 
@@ -1599,7 +1599,8 @@ def _launchctl_load(label: str, plist: Path) -> dict:
     # encode 500'd it after the install itself had already succeeded.
     msg = (
         f"bootstrap={_rc_int(r1[0])} kickstart={_rc_int(r2[0])} "
-        f"{(_as_text(r1[2]) or _as_text(r1[1]))} {(_as_text(r2[2]) or _as_text(r2[1]))}"
+        f"{(_as_text(r1[2]) or _as_text(r1[1]))} "
+        f"{launchctl_timeout_text(r2[0], r2[2], 'kickstart', 20) or (_as_text(r2[2]) or _as_text(r2[1]))}"
     ).strip()
     return {"ok": ok, "message": msg or ("ok" if ok else "start failed")}
 
