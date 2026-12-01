@@ -65,6 +65,7 @@ from hub import backups, rsync_svc
 from hub.app_factory import create_app
 from hub.auth import require_auth
 from hub.routers import settings_api
+from tests.fs_support import fs_accepts_undecodable_names
 
 #: Past CPython's default 4300-digit str<->int conversion limit.
 _HUGE_DIGITS = "9" * 5000
@@ -246,10 +247,13 @@ class BackupsListPoisonedStoresHttpTests(_BackupsSandbox):
         # os surrogateescape mints lone surrogates from an undecodable
         # on-disk name; a {path}-braced name used to KeyError str.format in
         # the restore-hint interpolation.
-        os.close(os.open(
-            bytes(self.backup_root) + b"/bad_\xff\xfe.sql.bak",
-            os.O_WRONLY | os.O_CREAT, 0o600,
-        ))
+        # APFS refuses the undecodable name; the other two artefacts still run.
+        undecodable = fs_accepts_undecodable_names(self.backup_root)
+        if undecodable:
+            os.close(os.open(
+                bytes(self.backup_root) + b"/bad_\xff\xfe.sql.bak",
+                os.O_WRONLY | os.O_CREAT, 0o600,
+            ))
         (self.backup_root / "configs_{path}{oops}.tgz").write_text("x")
         (self.backup_root / "immich_20260101_000000.sql.gz").write_text("d")
         status, text = request("GET", "/api/backups")
@@ -257,7 +261,7 @@ class BackupsListPoisonedStoresHttpTests(_BackupsSandbox):
         for ch in ("\ud800", "\udcff", "\udcfe"):
             self.assertNotIn(ch, text)
         payload = json.loads(text)
-        self.assertEqual(payload["total"], 3)
+        self.assertEqual(payload["total"], 3 if undecodable else 2)
         names = {row["name"] for row in payload["backups"]}
         self.assertIn("configs_{path}{oops}.tgz", names)
         self.assertIn("immich_20260101_000000.sql.gz", names)

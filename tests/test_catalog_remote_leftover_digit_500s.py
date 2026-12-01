@@ -43,6 +43,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from hub import audit, catalog, catalog_remote  # noqa: E402
+from tests.fs_support import skip_unless_undecodable_names
 
 #: Past CPython's default 4300-digit str<->int conversion limit; hex is the
 #: reachable YAML spelling (decimal literals already fail to parse).
@@ -285,6 +286,7 @@ class StatusSurrogatePinTests(RemoteSandbox):
         # surrogateescape is how a leftover file with undecodable bytes in
         # its name reaches Python; the stem lands in the override id.
         self.remote_dir.mkdir(parents=True, exist_ok=True)
+        skip_unless_undecodable_names(self, self.remote_dir)
         name = b"bad\xff.yml".decode("utf-8", "surrogateescape")
         (self.remote_dir / name).write_text("services: {}\n", errors="replace")
 

@@ -67,6 +67,7 @@ if str(BASE) not in sys.path:
 
 from hub import backups, snapshots_svc  # noqa: E402
 from hub.routers import nas_common, nas_storage  # noqa: E402
+from tests.fs_support import fs_accepts_undecodable_names
 
 #: The hex spelling parses uncapped (``int(x, 16)``), so a live over-cap int
 #: really can exist in memory; only rendering it back is impossible.
@@ -623,9 +624,12 @@ class RecoveryHostileMarkerTests(unittest.TestCase):
         (self.data_dir / f"{prefix}deep").write_text(
             "[" * 5000 + "]" * 5000, encoding="utf-8")
         # undecodable marker filename (os surrogateescape mints surrogates)
-        os.close(os.open(
-            bytes(self.data_dir) + b"/" + prefix.encode() + b"\xff\xfe",
-            os.O_WRONLY | os.O_CREAT, 0o600))
+        # (APFS refuses the name; the other four markers still run there.)
+        undecodable = fs_accepts_undecodable_names(self.data_dir)
+        if undecodable:
+            os.close(os.open(
+                bytes(self.data_dir) + b"/" + prefix.encode() + b"\xff\xfe",
+                os.O_WRONLY | os.O_CREAT, 0o600))
         # a \ud800 escape in the marker JSON itself
         (self.data_dir / f"{prefix}surr").write_text(
             '{"stack": "s\\ud800tack", "compose_path": ""}',
@@ -636,7 +640,7 @@ class RecoveryHostileMarkerTests(unittest.TestCase):
             mock.patch.object(backups, "_find_stack", return_value=None),
         ):
             recovered = self._recover()
-        self.assertEqual(len(recovered), 5)
+        self.assertEqual(len(recovered), 5 if undecodable else 4)
         # The returned rows must survive Starlette's strict encode.
         json.dumps(recovered, ensure_ascii=False,
                    allow_nan=False).encode("utf-8")
