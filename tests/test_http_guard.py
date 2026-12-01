@@ -159,7 +159,12 @@ class WebhookUrlTests(unittest.TestCase):
         url = "http://\u0661\u0662\u0663/"
         self.assertFalse(is_local_http_origin(url))
         is_allowed_webhook_url(url)  # public-name path; must not raise
-        self.assertIsNone(local_connect_peer("\u0661\u0662\u0663"))
+        # Hermetic DNS: a fake-IP resolver (Clash on the operator's LAN)
+        # answers 198.18.x for any name, which is not what this pins.
+        import socket
+        from unittest import mock
+        with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror):
+            self.assertIsNone(local_connect_peer("\u0661\u0662\u0663"))
 
     def test_short_and_octal_ips_are_parsed(self):
         from hub.http_guard import is_local_http_origin
