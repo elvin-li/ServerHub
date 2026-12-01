@@ -23,7 +23,7 @@ from pathlib import Path
 from hub import cli_args, secure_io
 from hub.errors import api_error
 from hub.paths import AGENTS_DIR, BREW, user_home
-from hub.launchd_cache import invalidate_launchd
+from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
 from hub.proc_cache import invalidate_processes, ps_lines, ps_pid_commands
 from hub.util import fan_out, read_text_capped, safe_json_loads, sh, tail_file_lines, utf8_env
 
@@ -810,6 +810,11 @@ def _launchd_job_info(label: str = LABEL) -> dict:
         "state": "",
         "runs": None,
         "last_exit": None,
+        # False when launchctl itself did not answer (sh's -1: timeout, spawn
+        # error, refused).  Under load ``launchctl print`` times out, and that
+        # is "unknown", not "not loaded": see _launchd_running and the start
+        # poll in _launchctl_bootstrap.
+        "answered": False,
     }
     try:
         uid = os.getuid()
@@ -821,9 +826,13 @@ def _launchd_job_info(label: str = LABEL) -> dict:
     # _rc_int: this compare sits *outside* the try, so an rc-subclass
     # ``__ne__`` bomb from a poisoned sh seam used to ride _is_running
     # into a 500 on GET /api/cloudflared/status.
-    if _rc_int(rc) != 0:
+    rc_n = _rc_int(rc)
+    if rc_n == -1:
         return empty
+    if rc_n != 0:
+        return dict(empty, answered=True)
     parsed = _parse_launchctl_print(out)
+    parsed["answered"] = True
     parsed["loaded"] = True
     parsed["running"] = parsed.get("state") == "running"
     return parsed
@@ -834,7 +843,21 @@ def _launchd_running() -> bool:
     # config, crash-loops on exit 1, and used to count as "the tunnel is up"
     # for one poll — which is the recover/crash flap on the Apps Cloudflared
     # row.
-    return bool(_launchd_job_info().get("running"))
+    info = _launchd_job_info()
+    if info.get("running"):
+        return True
+    if info.get("answered"):
+        return False
+    # `launchctl print` timed out (a loaded host; `ps aux` has usually timed out
+    # just before, so _process_running already said no).  The shared
+    # `launchctl list` has a longer timeout and is usually already cached by the
+    # status page; a live pid there is the same answer as `state = running`.
+    try:
+        return LABEL in launchd_listing().running
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
 
 
 def _is_running() -> bool:
@@ -1168,6 +1191,8 @@ def _raise_if_start_failed(result: dict) -> None:
     low = msg.lower()
     if "token is not valid" in low or "starts with eyj" in low:
         raise api_error("cloudflared.invalid_token")
+    if result.get("unconfirmed"):
+        raise api_error("cloudflared.start_unconfirmed", error=msg[-500:] or "no answer")
     raise api_error("cloudflared.start_failed", error=msg[-500:] or "not running")
 
 
@@ -1207,6 +1232,19 @@ def _launchctl_bootstrap() -> dict:
         time.sleep(0.4)
     if running:
         return {"ok": True, "message": msg or "Started"}
+    if _safe_isinstance(info, dict) and info.get("answered") is False:
+        # launchd never answered the poll (every `launchctl print` timed out),
+        # so nothing says the job failed.  Booting it out here unloaded tunnels
+        # that were starting fine on a loaded host; KeepAlive keeps a real
+        # crash loop visible on the status page instead.
+        return {
+            "ok": False,
+            "unconfirmed": True,
+            "message": (
+                "launchd did not answer while the tunnel was starting; it was left "
+                f"loaded. Check the status again in a moment, or {LOG_FILE}."
+            ),
+        }
     reason = _start_failure_reason(info)
     _launchctl_bootout()
     return {"ok": False, "message": reason}
