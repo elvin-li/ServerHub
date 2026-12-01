@@ -291,6 +291,15 @@ def _security(
             # interactive command channel with hex password data so the secret
             # stays out of both argv and plaintext command input.
             secure_args = [arg for arg in args if arg != "-w"]
+            # ``security -i`` runs one command per input line, and shlex
+            # quoting does not stop a line break: a username or label with
+            # "\n" used to append a second, attacker-chosen keychain command
+            # (dump-keychain, delete-generic-password, ...) to the session.
+            if any(
+                not _isinst(arg, str) or any(ord(ch) < 0x20 or ch == "\x7f" for ch in arg)
+                for arg in secure_args
+            ):
+                return 1, "invalid characters in keychain field"
             try:
                 secret_hex = password_input.encode("utf-8").hex()
             except UnicodeEncodeError as exc:
