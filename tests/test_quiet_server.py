@@ -30,7 +30,7 @@ sys.path.insert(0, str(BASE))
 
 import uvicorn  # noqa: E402
 
-from hub import quiet_server  # noqa: E402
+from hub import log_format, quiet_server  # noqa: E402
 
 
 async def _app(scope, receive, send):
