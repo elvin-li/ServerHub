@@ -2317,10 +2317,18 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
             related = []
             for c in containers:
                 cid = str(c.get("id") or "")
+                project = str(c.get("project") or "")
+                # A bare ``cid.startswith(source_id)`` also took other
+                # stacks' containers (stack ``app`` rewrote ``apple-tv``'s
+                # restart policy).  The name prefix is only a fallback for
+                # an unlabelled container, and needs a separator after it.
                 if (
-                    str(c.get("project") or "") == source_id
+                    project == source_id
                     or cid == source_id
-                    or (source_id and cid.startswith(str(source_id)))
+                    or (
+                        not project
+                        and any(cid.startswith(source_id + sep) for sep in "-_.")
+                    )
                 ):
                     related.append(c)
             if not related:

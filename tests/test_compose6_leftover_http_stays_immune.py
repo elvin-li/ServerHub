@@ -24,7 +24,7 @@ compose/compose2/3/4/5 sweeps asserted at the HTTP layer — answering coded
   (spaces, unicode, emoji, a leading dash, ``[::1]``, ``?``/``#``/``&``,
   newline, tab, 200-digit and hex-looking numerics, a surrogateescape byte)
   round-trips GET / validate / PUT as coded answers;
-* the validate temp file ``.compose-check.<pid>.yml`` occupied by a leftover
+* the validate temp file ``.compose-check.<pid>.<rand>.yml`` occupied by a leftover
   directory (soft refusal) or FIFO (recovered: squatter unlinked, check runs,
   temp cleaned) — never a hang, never a 500;
 * hostile compose documents through POST /api/compose/validate at the HTTP
@@ -58,6 +58,8 @@ VALID_COMPOSE = "services:\n  web:\n    image: nginx:alpine\n"
 #: so services.yaml can hand routes an already-int past CPython's str cap.
 _HUGE_HEX = "0x" + "f" * 4400
 _HUGE_DEC = "9" * 4400
+#: Pinned random suffix so a squatter can sit on the exact temp path.
+_SUFFIX = "9a149a149a149a14"
 
 
 class _Compose6Sandbox(unittest.TestCase):
@@ -382,9 +384,10 @@ class ValidateTempFileCollisionTests(_Compose6Sandbox):
 
     def test_a_leftover_directory_at_the_temp_path_is_a_soft_refusal(self):
         work = self.home / "work-9a14"
-        squatter = work / f".compose-check.{os.getpid()}.yml"
+        squatter = work / f".compose-check.{os.getpid()}.{_SUFFIX}.yml"
         squatter.mkdir(parents=True)
-        with mock.patch.object(compose_svc, "DOCKER", self._fake_docker()):
+        with mock.patch.object(compose_svc, "DOCKER", self._fake_docker()), \
+             mock.patch.object(compose_svc.secrets, "token_hex", return_value=_SUFFIX):
             resp = self._validate_text(VALID_COMPOSE, cwd=str(work))
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
@@ -396,9 +399,10 @@ class ValidateTempFileCollisionTests(_Compose6Sandbox):
     def test_a_leftover_fifo_at_the_temp_path_is_recovered_not_a_hang(self):
         work = self.home / "work-9a14"
         work.mkdir()
-        squatter = work / f".compose-check.{os.getpid()}.yml"
+        squatter = work / f".compose-check.{os.getpid()}.{_SUFFIX}.yml"
         os.mkfifo(squatter)
-        with mock.patch.object(compose_svc, "DOCKER", self._fake_docker()):
+        with mock.patch.object(compose_svc, "DOCKER", self._fake_docker()), \
+             mock.patch.object(compose_svc.secrets, "token_hex", return_value=_SUFFIX):
             resp = self._validate_text(VALID_COMPOSE, cwd=str(work))
         self.assertEqual(resp.status_code, 200, resp.text)
         self.assertTrue(resp.json()["ok"], resp.text)

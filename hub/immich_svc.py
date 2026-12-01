@@ -33,7 +33,7 @@ from pathlib import Path
 
 from hub import apple_container
 from hub.config import cfg
-from hub.docker_cli import engine_up
+from hub.docker_cli import cli_on_disk, engine_up
 from hub.http_guard import RedirectRefused, no_redirect_opener
 from hub.launchd_cache import loaded_labels
 from hub.paths import user_home
@@ -434,7 +434,12 @@ def run_checks(force: bool = False) -> dict:
     else:
         ready = engine_up()
         states = _shared_container_states() if ready else None
-        native_only = False
+        # No docker binary at all (OrbStack removed, a dangling symlink left
+        # behind) cannot be a Docker deployment of Immich: reporting
+        # "OrbStack is not running" sent the operator to start an engine
+        # this host no longer has.  Same verdict as the Apple branch above
+        # when its inventory holds no Immich containers.
+        native_only = not ready and not cli_on_disk()
     if ready and not native_only:
         for cname, label in (("immich_server", "Immich Server container"),
                              ("immich_redis", "Immich Valkey container")):

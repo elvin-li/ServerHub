@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import secrets
 from pathlib import Path
 
 import yaml
@@ -516,7 +517,11 @@ def validate_compose_text(content: str, cwd: str | None = None) -> dict:
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in work):
         return {"ok": False, "message": "invalid working directory"}
     try:
-        tmp = Path(work) / f".compose-check.{os.getpid()}.yml"
+        # Random suffix, not the bare pid: every request runs in one panel
+        # process, so two validations in the same folder (two creates both
+        # validate in ~/Services) shared one path -- one checked or deleted
+        # the other's file and a valid stack could come back "invalid".
+        tmp = Path(work) / f".compose-check.{os.getpid()}.{secrets.token_hex(8)}.yml"
     except (OSError, ValueError, TypeError):
         return {"ok": False, "message": "invalid working directory"}
     try:

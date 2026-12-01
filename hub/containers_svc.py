@@ -1340,18 +1340,41 @@ def _recreate_simple(name: str, image: str, j: dict, env: dict) -> bool:
     stop_text = _as_text(stop_text)
     if rc_stop not in (0,):
         j["log"].append(stop_text or f"stop exit {rc_stop}")
-    j["log"].append("$ docker rm " + name)
-    rc_rm, rm_text = run_capped([DOCKER, "rm", name], timeout=60, env=env, cap=2000)
-    rm_text = _as_text(rm_text)
-    if rc_rm not in (0,):
-        j["log"].append(rm_text or f"rm exit {rc_rm}")
+    # Rename aside instead of ``docker rm``: the run below can fail (a port
+    # taken meanwhile, a new image that will not start), and removing first
+    # left the operator with no container at all.
+    backup = f"{name}-serverhub-old-{_job_epoch()}"
+    j["log"].append(f"$ docker rename {name} {backup}")
+    rc_mv, mv_text = run_capped([DOCKER, "rename", name, backup], timeout=60, env=env, cap=2000)
+    if rc_mv != 0:
+        j["log"].append(_as_text(mv_text) or f"rename exit {rc_mv}")
+        j["log"].append("!! could not set the old container aside; restarting it unchanged")
+        run_capped([DOCKER, "start", name], timeout=120, env=env, cap=2000)
+        return False
     j["log"].append("$ " + " ".join(args[:12]) + " …")
     rc, text = run_capped(args, timeout=120, env=env, cap=2000)
     text = _as_text(text)
     if rc != 0:
         j["log"].append(text or f"exit {rc}")
+        # ``run -d`` may have created the container before failing to start it.
+        run_capped([DOCKER, "rm", "-f", name], timeout=60, env=env, cap=2000)
+        rc_back, back_text = run_capped(
+            [DOCKER, "rename", backup, name], timeout=60, env=env, cap=2000,
+        )
+        if rc_back == 0:
+            run_capped([DOCKER, "start", name], timeout=120, env=env, cap=2000)
+            j["log"].append(f"rolled back: restored the original {name}")
+        else:
+            j["log"].append(
+                f"!! rollback failed, the original container is kept as {backup}: "
+                + (_as_text(back_text) or f"exit {rc_back}")
+            )
         return False
     j["log"].append((text or "").strip() or "recreated")
+    j["log"].append(f"$ docker rm {backup}")
+    rc_rm, rm_text = run_capped([DOCKER, "rm", backup], timeout=60, env=env, cap=2000)
+    if rc_rm != 0:
+        j["log"].append(_as_text(rm_text) or f"rm exit {rc_rm}")
     return True
 
 
@@ -1439,7 +1462,9 @@ def start_update_container_job(name: str) -> dict:
                 svc_name = labels.get("com.docker.compose.service")
                 svc_name = svc_name if _isinst(svc_name, str) else ""
                 cmds = [
-                    [DOCKER, "compose", "-f", cf, "pull", name if svc_name else ""],
+                    # The service, not the container name: compose addresses
+                    # services, and ``media-web-1`` is service ``web``.
+                    [DOCKER, "compose", "-f", cf, "pull", svc_name],
                     [DOCKER, "compose", "-f", cf, "up", "-d", "--force-recreate",
                      svc_name or name],
                 ]
@@ -1496,16 +1521,17 @@ def start_update_container_job(name: str) -> dict:
                             j["log"].append("Image pulled. No compose metadata; recreating via stop→rm→create…")
                             ok_re = _recreate_simple(name, image, j, env)
                             j["rc"] = 0 if ok_re else 1
-            # mark image current
-            if image:
+            if j.get("rc") is None:
+                j["rc"] = 0
+            # mark image current -- only when the update went through: a
+            # failed pull used to clear the badge while the old image ran on.
+            if image and j.get("rc") == 0:
                 st = _load_update_status()
                 st[image] = {
                     "status": "false", "update": False,
                     "checked_at": strftime_now("%Y-%m-%d %H:%M:%S"),
                 }
                 _save_update_status(st)
-            if j.get("rc") is None:
-                j["rc"] = 0
             j["log"].append("== done ==")
         except _CONTROL_FLOW:
             raise
