@@ -1498,16 +1498,17 @@ def start_update_container_job(name: str) -> dict:
                             j["log"].append("Image pulled. No compose metadata; recreating via stop→rm→create…")
                             ok_re = _recreate_simple(name, image, j, env)
                             j["rc"] = 0 if ok_re else 1
-            # mark image current
-            if image:
+            if j.get("rc") is None:
+                j["rc"] = 0
+            # mark image current -- only when the update went through: a
+            # failed pull used to clear the badge while the old image ran on.
+            if image and j.get("rc") == 0:
                 st = _load_update_status()
                 st[image] = {
                     "status": "false", "update": False,
                     "checked_at": strftime_now("%Y-%m-%d %H:%M:%S"),
                 }
                 _save_update_status(st)
-            if j.get("rc") is None:
-                j["rc"] = 0
             j["log"].append("== done ==")
         except _CONTROL_FLOW:
             raise
