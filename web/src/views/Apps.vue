@@ -580,7 +580,7 @@
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'ports')).length || asArray(recGet(detail, 'listening')).length">
           <h3>{{ t('apps.sec_ports') }}</h3>
           <table class="mini-table" v-if="asArray(recGet(detail, 'ports')).length">
-            <thead><tr><th>{{ t('apps.col_ports') }}</th><th>target</th><th>ctr</th></tr></thead>
+            <thead><tr><th>{{ t('apps.col_ports') }}</th><th>{{ t('apps.col_target') }}</th><th>{{ t('apps.col_container') }}</th></tr></thead>
             <tbody>
               <tr v-for="(p,i) in asArray(recGet(detail, 'ports'))" :key="finiteText(recGet(p, 'published')) + ':' + finiteText(recGet(p, 'target')) + ':' + i">
                 <td class="mono">{{ finiteText(recGet(p, 'published')) }}</td>
@@ -598,7 +598,7 @@
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'networks')).length">
           <h3>{{ t('apps.sec_network') }}</h3>
           <table class="mini-table">
-            <thead><tr><th>network</th><th>IP</th><th>gw / ctr</th></tr></thead>
+            <thead><tr><th>{{ t('apps.col_network') }}</th><th>IP</th><th>{{ t('apps.col_gateway') }}</th></tr></thead>
             <tbody>
               <tr v-for="(n,i) in asArray(recGet(detail, 'networks'))" :key="finiteText(recGet(n, 'network')) + ':' + finiteText(recGet(n, 'ip')) + ':' + i">
                 <td class="mono">{{ finiteText(recGet(n, 'network')) }}</td>
@@ -612,7 +612,7 @@
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'mounts')).length">
           <h3>{{ t('apps.sec_mounts') }}</h3>
           <table class="mini-table">
-            <thead><tr><th>src</th><th>dst</th><th>type</th></tr></thead>
+            <thead><tr><th>{{ t('apps.col_src') }}</th><th>{{ t('apps.col_dst') }}</th><th>{{ t('apps.col_type') }}</th></tr></thead>
             <tbody>
               <tr v-for="(m,i) in asArray(recGet(detail, 'mounts'))" :key="finiteText(recGet(m, 'source')) + ':' + finiteText(recGet(m, 'destination')) + ':' + i">
                 <td class="mono path-cell" :title="finiteText(recGet(m, 'source'))">{{ finiteText(recGet(m, 'source')) }}</td>
@@ -626,7 +626,7 @@
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'containers')).length">
           <h3>{{ t('apps.sec_containers') }}</h3>
           <table class="mini-table">
-            <thead><tr><th>name</th><th>image</th><th>state</th><th>ports</th></tr></thead>
+            <thead><tr><th>{{ t('apps.col_name') }}</th><th>{{ t('apps.col_image') }}</th><th>{{ t('apps.col_state') }}</th><th>{{ t('apps.col_ports') }}</th></tr></thead>
             <tbody>
               <tr v-for="(c,i) in asArray(recGet(detail, 'containers'))" :key="finiteText(recGet(c, 'name')) + ':' + i">
                 <td class="mono">{{ finiteText(recGet(c, 'name')) }}</td>
@@ -639,12 +639,12 @@
         </section>
 
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'ips')).length">
-          <h3>VM IP</h3>
+          <h3>{{ t('apps.sec_vm_ip') }}</h3>
           <div class="mono">{{ asArray(recGet(detail, 'ips')).map(ip => finiteText(ip, '')).filter(Boolean).join(', ') }}</div>
         </section>
 
         <section class="drawer-sec" v-if="asArray(recGet(detail, 'env_sample')).length">
-          <h3>Env</h3>
+          <h3>{{ t('apps.sec_env') }}</h3>
           <pre class="env-pre">{{ asArray(recGet(detail, 'env_sample')).map(n => finiteText(n, '')).filter(Boolean).join('\n') }}</pre>
         </section>
 
