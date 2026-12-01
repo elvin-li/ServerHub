@@ -99,7 +99,16 @@ class ModelScanTests(_NativeOn):
         self.enterContext(mock.patch.object(proc_cache, "ps_pid_commands", _ps_must_not_run))
         self.enterContext(mock.patch.object(proc_cache, "ps_lines", _ps_must_not_run))
         self.enterContext(mock.patch.object(sensors_svc, "sh", _ps_must_not_run))
-        got = sensors_svc._local_model_memory()
+        # A freshly exec'd child can still show a zero footprint, or its
+        # arguments, for a moment on a loaded host: give the real reads time
+        # to settle instead of racing them (the assertions are unchanged).
+        got = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            got = sensors_svc._local_model_memory()
+            if got is not None and child.pid in got["pids"]:
+                break
+            time.sleep(0.05)
         self.assertIsNotNone(got)
         self.assertIn(child.pid, got["pids"])
         self.assertEqual(got["name"], "mlx-lm")
