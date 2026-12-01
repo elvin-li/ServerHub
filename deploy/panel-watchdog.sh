@@ -79,7 +79,13 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR"
   mkdir "$LOCK_DIR" 2>/dev/null || exit 0
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
+# The EXIT trap releases the lock.  INT/TERM/HUP must also END the script: a
+# handler that only cleans up lets bash carry on after it, so launchd's SIGTERM
+# on unload would resume mid-tick and count (or act on) a probe nobody finished.
+trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LOG"; }
 

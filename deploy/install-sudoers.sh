@@ -61,7 +61,29 @@ if ! id -u "$RUN_USER" >/dev/null 2>&1; then
   exit 1
 fi
 
-STAGED="$(mktemp -t serverhub-sudoers)"
+# The two substituted values end up inside sudoers command specs, where a
+# space, comma, colon, equals sign or backslash changes what the rule means
+# (and `&`, `|` or a backslash would corrupt the sed replacement below).  A
+# state root such as "/Users/me/My Services/serverhub" used to produce a file
+# that passed `visudo -c` yet granted a different command line than intended.
+# Refuse instead of guessing at the escaping.
+case "$RUN_USER" in
+  ''|*[!A-Za-z0-9_.-]*)
+    echo "refusing: account name '$RUN_USER' has characters that are not safe in a sudoers rule" >&2
+    exit 1 ;;
+esac
+case "$STATE_ROOT" in
+  *[!A-Za-z0-9_./+-]*)
+    echo "refusing: the install path '$STATE_ROOT' has characters (space, comma, colon, =, \\, & ...) that are not safe in a sudoers rule" >&2
+    echo "         move the checkout to a path made of letters, digits and _ . / + -" >&2
+    exit 1 ;;
+esac
+
+STAGED="$(mktemp "${TMPDIR:-/tmp}/serverhub-sudoers.XXXXXXXX")"
+# Do not leave the staged policy behind on any early exit; only a successful
+# --check keeps it, because it tells the operator where to look.
+KEEP_STAGED=0
+trap '[ "$KEEP_STAGED" = 1 ] || rm -f "$STAGED"' EXIT
 # The template is the single source of truth; only the two placeholders move.
 sed -e "s|__SERVERHUB_USER__|$RUN_USER|g" \
     -e "s|__SERVERHUB_STATE__|$STATE_ROOT|g" \
@@ -90,6 +112,7 @@ grep -cE '^\s+/' "$STAGED" | sed 's/^/  pinned rules: /'
 if [ "$CHECK_ONLY" -eq 1 ]; then
   echo "--check given: nothing installed"
   echo "generated file left at: $STAGED"
+  KEEP_STAGED=1
   exit 0
 fi
 
@@ -139,6 +162,7 @@ for tool in $PINNED_TOOLS; do
 done
 echo "  verified: not writable by $RUN_USER"
 
+BACKUP=""
 if [ -f "$TARGET" ]; then
   # The backup stays in /etc/sudoers.d, which sudo reads -- but sudo skips file
   # names containing a '.' or ending in '~' (sudoers(5)), so `serverhub.bak-...`
@@ -159,7 +183,19 @@ echo "installed $TARGET"
 if sudo visudo -c >/dev/null; then
   echo "combined sudoers policy is valid"
 else
-  echo "WARNING: combined policy failed validation; check /etc/sudoers.d" >&2
+  echo "WARNING: combined policy failed validation; putting the previous policy back" >&2
+  # Best effort: a broken policy can stop sudo itself from running, in which
+  # case the operator has to do this from a root shell.
+  if [ -n "$BACKUP" ]; then
+    restore=(cp -p "$BACKUP" "$TARGET")
+  else
+    restore=(rm -f "$TARGET")
+  fi
+  if sudo "${restore[@]}"; then
+    echo "restored the previous state of $TARGET" >&2
+  else
+    echo "could not restore automatically; from a root shell run: ${restore[*]}" >&2
+  fi
   exit 1
 fi
 
