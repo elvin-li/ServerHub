@@ -622,6 +622,26 @@ def latest_sample() -> dict | None:
     return None
 
 
+#: A row whose first key is an integer ``t`` (what the sampler writes).
+_T_PREFIX_RE = re.compile(r'\{\s*"t"\s*:\s*(\d{9,10})\s*[,}]')
+
+
+def _row_older_than(line: str, cutoff: int) -> bool:
+    """True when *line* is certainly a row the window drops, without parsing it.
+
+    Only a line that starts with an integer ``t`` below *cutoff*, holds no
+    other ``"t"`` token (a duplicate key would override it in ``json.loads``)
+    and no backslash escape (``"\\u0074"`` is the same key) qualifies.  Such
+    a row fails the ``t >= cutoff`` test whether or not the rest of the line
+    parses, so skipping it changes nothing.  The file keeps 2880 rows, a
+    one-hour window needs 40.
+    """
+    m = _T_PREFIX_RE.match(line)
+    if m is None or int(m.group(1)) >= cutoff:
+        return False
+    return line.count('"t"') == 1 and "\\" not in line
+
+
 def history(minutes: int = 60) -> list:
     # include buffered points not yet on disk
     now = sample_ts(time.time()) or 0
@@ -647,6 +667,8 @@ def history(minutes: int = 60) -> list:
                 METRICS_FILE, MAX_POINTS, max_bytes=4 * 1024 * 1024
             ):
                 if not line.strip():
+                    continue
+                if _row_older_than(line, cutoff):
                     continue
                 try:
                     o = safe_json_loads(line)

@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import json
 import random
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from hub import fast_json, metrics, metrics_rollup, util
 
@@ -266,6 +270,73 @@ def _nested_list(n):
     for _ in range(n):
         v = [v]
     return v
+
+
+def _reference_history(minutes):
+    """``metrics.history`` as it was before the older-row skip (file part only)."""
+    now = metrics.sample_ts(time.time()) or 0
+    cutoff = now - int(minutes) * 60
+    out = []
+    for line in util.tail_file_lines(metrics.METRICS_FILE, metrics.MAX_POINTS, max_bytes=4 * 1024 * 1024):
+        if not line.strip():
+            continue
+        try:
+            o = util.safe_json_loads(line)
+        except (ValueError, RecursionError):
+            continue
+        t = metrics.sample_ts(o.get("t") if isinstance(o, dict) else None)
+        if t is not None and t >= cutoff:
+            o = metrics._jsonable(o) if isinstance(o, dict) else None
+            if not isinstance(o, dict):
+                continue
+            o["t"] = t
+            out.append(o)
+    return out
+
+
+class HistoryOlderRowSkipTests(unittest.TestCase):
+    def _lines(self, now):
+        rows = []
+        for i in range(300):
+            t = now - (300 - i) * 90
+            rows.append(json.dumps({"t": t, "load1": 0.5, "cpu_used_pct": i % 50}))
+            rows.append(json.dumps({"t": t, "k": "v"}, separators=(",", ":")))
+        old = now - 3 * 3600
+        rows += [
+            '{"t":%d,"t":%d,"x":1}' % (old, now - 10),          # duplicate key: the last t wins
+            '{"t":%d,"\\u0074":%d}' % (old, now - 10),          # escaped duplicate
+            '{"t":%d,"note":"t"}' % old,                         # a second "t" token
+            '{"t":%d,"nested":{"t":%d}}' % (old, now - 10),
+            '{"t": %d, "a": [1,2' % old,                         # torn row
+            '{"t":%d,"a":NaN}' % old, '{"t":%d,"a":Infinity}' % (now - 5),
+            '{"t":"%d","a":1}' % old, '{"t":"%d","a":1}' % (now - 5),
+            '{"t":%d000,"a":1}' % old,                           # milliseconds
+            '{"t":%d.5,"a":1}' % old, '{"t":%d.5,"a":1}' % (now - 5),
+            '{"t":-5,"a":1}', '{"t":0,"a":1}', '{"t":12345678,"a":1}',
+            '  {"t":%d,"a":1}' % old, '{"a":1,"t":%d}' % old, '[%d]' % old, '"x"', "not json", "",
+            '{"t":%d}' % old, '{"t":%d }' % old, '{ "t" : %d , "a":1}' % old,
+            '{"t":%d,"a":1}' % (now - 2), '{"t":%d,"a":"\\ud800"}' % (now - 3),
+            '{"t":%d,"a":1}' % (now + 500),
+        ]
+        return rows
+
+    def test_every_window_matches_the_full_parse(self):
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "metrics.jsonl"
+            path.write_text("\n".join(self._lines(now)) + "\n", encoding="utf-8", errors="surrogatepass")
+            with mock.patch.object(metrics, "METRICS_FILE", path), mock.patch.object(metrics, "_write_buf", []):
+                for minutes in (1, 5, 30, 60, 240, 1440, 48 * 60):
+                    want = _reference_history(minutes)
+                    got = metrics.history(minutes)
+                    self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(want, sort_keys=True), minutes)
+                self.assertTrue(metrics.history(60))
+
+    def test_row_older_than_only_certain_rows(self):
+        self.assertTrue(metrics._row_older_than('{"t":1000000000,"a":1}', 2000000000))
+        self.assertFalse(metrics._row_older_than('{"t":1000000000,"t":3000000000}', 2000000000))
+        self.assertFalse(metrics._row_older_than('{"t":2000000000,"a":1}', 2000000000))
+        self.assertFalse(metrics._row_older_than('{"a":1,"t":1000000000}', 2000000000))
 
 
 if __name__ == "__main__":
