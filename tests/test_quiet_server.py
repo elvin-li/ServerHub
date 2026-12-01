@@ -178,7 +178,8 @@ class AppEntryTests(unittest.TestCase):
     """``python app.py``, the launchd entry point, with the server calls stubbed."""
 
     _SERVE_ARGS = {"host": "127.0.0.1", "port": 8086, "access_log": False,
-                   "log_level": "warning"}
+                   "log_level": "warning",
+                   "log_config": log_format.uvicorn_log_config()}
 
     def _run_app_py(self):
         app = object()
