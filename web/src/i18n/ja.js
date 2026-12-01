@@ -3040,6 +3040,7 @@ export default {
       duplicate_path: '{path} が重複して書き出されています',
       bad_action: 'サポートされていない nfsd 操作：{action}',
       nfsd_missing: 'このホストには nfsd がありません',
+      invalid_exports: 'nfsd がエクスポート表を拒否しました。何も変更されていません: {message}',
     },
     raid: {
       bad_device: 'デバイス識別子が不正です：{device}',

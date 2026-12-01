@@ -3046,6 +3046,7 @@ export default {
       duplicate_path: '{path} is exported more than once',
       bad_action: 'Unsupported nfsd action: {action}',
       nfsd_missing: 'nfsd is missing on this host',
+      invalid_exports: 'nfsd rejected the export table, nothing was changed: {message}',
     },
     raid: {
       bad_device: 'Invalid device identifier: {device}',

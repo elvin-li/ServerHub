@@ -3042,6 +3042,7 @@ export default {
       duplicate_path: '{path} 被重复导出',
       bad_action: '不支持的 nfsd 操作：{action}',
       nfsd_missing: '这台主机上缺少 nfsd',
+      invalid_exports: 'nfsd 拒绝了这份导出表，未做任何更改：{message}',
     },
     raid: {
       bad_device: '设备标识无效：{device}',

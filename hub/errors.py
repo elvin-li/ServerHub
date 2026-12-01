@@ -217,6 +217,8 @@ CODES: dict[str, tuple[int, str]] = {
     "nfs.map_conflict": (400, "maproot and mapall cannot both be set"),
     "nfs.duplicate_path": (409, "{path} is exported more than once"),
     "nfs.bad_action": (400, "unsupported nfsd action: {action}"),
+    # nfsd -F <staged> checkexports refused the table; /etc/exports untouched.
+    "nfs.invalid_exports": (400, "nfsd rejected the export table, nothing was changed: {message}"),
     # Confirmed-vanished nfsd (fresh disk probe on the failure path only).
     # 503 like the other tool-absent states (raid.diskutil_missing,
     # smart.smartctl_missing, usage.mdutil_missing).
