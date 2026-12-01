@@ -621,7 +621,7 @@
               </td>
               <td class="mono num">{{ finiteText(cstats[c.id]?.mem_pct, '') || finiteText(cstats[c.id]?.mem) }}</td>
               <td>
-                <a v-if="c.url" class="btn tiny primary" :href="finiteText(c.url, '')" target="_blank">WebUI</a>
+                <a v-if="c.url" class="btn tiny primary" :href="finiteText(c.url, '')" target="_blank">{{ t('common.webui') }}</a>
               </td>
             </tr>
             <tr v-if="containers && !asArray(containers).length">

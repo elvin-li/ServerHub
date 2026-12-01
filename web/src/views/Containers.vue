@@ -96,7 +96,7 @@
                 <th class="col-hide-m">{{ t('docker.ports') }}</th>
                 <th class="col-hide-m">{{ t('docker.mounts') }}</th>
                 <th class="col-hide-m">{{ t('docker.cpu_mem') }}</th>
-                <th v-if="advanced" class="col-hide-m">Net I/O</th>
+                <th v-if="advanced" class="col-hide-m">{{ t('docker.col_net_io') }}</th>
                 <th class="col-hide-m">{{ t('docker.autostart') }}</th>
                 <th class="col-hide-m">{{ t('docker.uptime') }}</th>
                 <th>{{ t('common.actions') }}</th>
@@ -178,7 +178,7 @@
                 </td>
                 <td class="col-hide-m">{{ finiteText(recGet(c, 'status')) }}</td>
                 <td class="ops">
-                  <a v-if="recGet(c, 'url')" class="btn tiny primary" :href="finiteText(recGet(c, 'url'), '')" target="_blank">WebUI</a>
+                  <a v-if="recGet(c, 'url')" class="btn tiny primary" :href="finiteText(recGet(c, 'url'), '')" target="_blank">{{ t('common.webui') }}</a>
                   <button v-if="recGet(c, 'raw_state')==='running'" class="tiny" :disabled="busy" @click="act(c,'restart')">{{ t('dashboard.act_restart') }}</button>
                   <button v-if="recGet(c, 'raw_state')==='running'" class="tiny hide-m" :disabled="busy" @click="act(c,'pause')">{{ t('docker.pause') }}</button>
                   <button v-if="recGet(c, 'raw_state')==='paused'" class="tiny primary hide-m" :disabled="busy" @click="act(c,'unpause')">{{ t('docker.unpause') }}</button>
@@ -208,7 +208,7 @@
       <SkeletonLoader v-if="!subLoaded.images" :cols="6" :rows="6" />
       <div v-else class="table-wrap">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('docker.repo') }}</th><th>Tag</th><th class="col-hide-m">ID</th><th>{{ t('docker.size') }}</th><th class="col-hide-m">{{ t('docker.created') }}</th><th>{{ t('common.actions') }}</th></tr></thead>
+          <thead><tr><th>{{ t('docker.repo') }}</th><th>{{ t('docker.col_tag') }}</th><th class="col-hide-m">ID</th><th>{{ t('docker.size') }}</th><th class="col-hide-m">{{ t('docker.created') }}</th><th>{{ t('common.actions') }}</th></tr></thead>
           <tbody>
             <tr v-for="(im,i) in asArray(images)" :key="finiteText(recGet(im, 'ID')) + ':' + finiteText(recGet(im, 'Tag')) + ':' + i">
               <td class="mono">
@@ -270,7 +270,7 @@
       <SkeletonLoader v-if="!subLoaded.networks" :cols="5" :rows="4" />
       <div v-else class="table-wrap">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('docker.driver') }}</th><th class="col-hide-m">Scope</th><th class="col-hide-m">ID</th><th>{{ t('common.actions') }}</th></tr></thead>
+          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('docker.driver') }}</th><th class="col-hide-m">{{ t('docker.col_scope') }}</th><th class="col-hide-m">ID</th><th>{{ t('common.actions') }}</th></tr></thead>
           <tbody>
             <tr v-for="n in asArray(networks)" :key="finiteText(recGet(n, 'Id'))">
               <td>
@@ -312,10 +312,10 @@
             <div class="k">{{ t('docker.version') }}</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'ServerVersion')) }}</div>
             <div class="k">OrbStack</div><div class="mono">{{ finiteText(recGet(engineInfo, 'orb_version')) }}</div>
             <div class="k">OS</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'OperatingSystem')) }}</div>
-            <div class="k">Arch</div><div>{{ finiteText(recGet(recGet(engineInfo, 'info'), 'Architecture')) }}</div>
+            <div class="k">{{ t('docker.f_arch') }}</div><div>{{ finiteText(recGet(recGet(engineInfo, 'info'), 'Architecture')) }}</div>
             <div class="k">CPU</div><div>{{ finiteN(recGet(recGet(engineInfo, 'info'), 'NCPU')) }}</div>
             <div class="k">{{ t('docker.mem') }}</div><div>{{ engineMem }} GB</div>
-            <div class="k">Root</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'DockerRootDir')) }}</div>
+            <div class="k">{{ t('docker.f_root') }}</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'DockerRootDir')) }}</div>
             <div class="k">{{ t('docker.driver') }}</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'Driver')) }}</div>
             <div class="k">{{ t('docker.log_driver') }}</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'LoggingDriver')) }}</div>
             <div class="k">Cgroup</div><div class="mono">{{ finiteText(recGet(recGet(engineInfo, 'info'), 'CgroupDriver')) }}</div>

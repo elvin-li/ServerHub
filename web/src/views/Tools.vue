@@ -67,7 +67,7 @@
             <div class="k">docker</div><div class="mono">{{ finiteText(diag.docker_cli) }}</div>
             <div class="k">orb</div><div class="mono">{{ finiteText(diag.orb_cli) }}</div>
             <div class="k">Python</div><div>{{ finiteText(diag.python) }}</div>
-            <div class="k">Host IP</div><div class="mono">{{ finiteText(diag.host_ip) }}</div>
+            <div class="k">{{ t('tools.host_ip') }}</div><div class="mono">{{ finiteText(diag.host_ip) }}</div>
             <div class="k">{{ t('tools.metrics_pts') }}</div><div>{{ finiteN(diag.metrics_points) }} / 1h</div>
             <div class="k">{{ t('tools.time') }}</div><div class="mono">{{ finiteText(diag.ts) }}</div>
             <div class="k">{{ t('tools.version') }}</div><div>ServerHub {{ finiteText(diag.version) }}</div>
@@ -300,10 +300,10 @@
         <table class="dense fit-m">
           <thead>
             <tr>
-              <th>Label</th>
+              <th>{{ t('tools.col_label') }}</th>
               <th class="col-hide-m">RunAtLoad</th>
               <th class="col-hide-m">KeepAlive</th>
-              <th>Timer</th>
+              <th>{{ t('tools.col_timer') }}</th>
               <th class="col-hide-m">{{ t('tools.command') }}</th>
             </tr>
           </thead>
@@ -472,7 +472,7 @@
           <h2 class="section-title" style="margin-top:0">DNS</h2>
           <div class="form-row">
             <input v-model="dnsName" type="text" placeholder="example.com" :aria-label="t('tools.dns_name')"/>
-            <button class="primary" :disabled="loading" @click="doDns">Lookup</button>
+            <button class="primary" :disabled="loading" @click="doDns">{{ t('tools.lookup') }}</button>
             <button :disabled="loading" @click="doFlushDns">{{ t('tools.flush_dns') }}</button>
           </div>
           <pre class="mono net-out" v-if="dnsOut" role="log" aria-live="polite">{{ finiteText(dnsOut) }}</pre>

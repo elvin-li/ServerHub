@@ -28,7 +28,7 @@
           <div class="app-badges" style="margin-top:6px">
             <span class="chip">{{ kindLabel(recGet(service, 'kind')) }}</span>
             <span class="chip" :class="stateChipClass(recGet(service, 'state'))">{{ stateLabel(recGet(service, 'state')) }}</span>
-            <span v-if="recGet(service, 'auto')" class="chip chip-muted">auto</span>
+            <span v-if="recGet(service, 'auto')" class="chip chip-muted">{{ t('services.kind_auto') }}</span>
             <span v-if="sig" class="chip chip-sig" :title="recGet(sig, 'confidence') === 'high' ? finiteText(recGet(sig, 'name')) : `${finiteText(recGet(sig, 'name'))}?`">
               {{ recGet(sig, 'confidence') === 'high' ? finiteText(recGet(sig, 'name')) : `${finiteText(recGet(sig, 'name'))}?` }}
             </span>
@@ -50,14 +50,14 @@
           <div class="k">{{ t('services.group') }}</div><div>{{ finiteText(recGet(service, 'group')) }}</div>
           <div class="k">URL</div><div class="mono">{{ finiteText(recGet(service, 'url')) }}</div>
           <div class="k">{{ t('services.port') }}</div><div class="mono">{{ portOf(service) }}</div>
-          <div v-if="recGet(service, 'image')" class="k">Image</div><div v-if="recGet(service, 'image')" class="mono">{{ finiteText(recGet(service, 'image')) }}</div>
-          <div v-if="recGet(service, 'restart_policy')" class="k">Restart</div><div v-if="recGet(service, 'restart_policy')">{{ finiteText(recGet(service, 'restart_policy')) }}</div>
+          <div v-if="recGet(service, 'image')" class="k">{{ t('services.f_image') }}</div><div v-if="recGet(service, 'image')" class="mono">{{ finiteText(recGet(service, 'image')) }}</div>
+          <div v-if="recGet(service, 'restart_policy')" class="k">{{ t('services.f_restart_policy') }}</div><div v-if="recGet(service, 'restart_policy')">{{ finiteText(recGet(service, 'restart_policy')) }}</div>
           <div v-if="recGet(service, 'compose_project')" class="k">Compose</div><div v-if="recGet(service, 'compose_project')" class="mono">{{ finiteText(recGet(service, 'compose_project')) }} / {{ finiteText(recGet(service, 'compose_service')) }}</div>
           <div v-if="recGet(service, 'plist')" class="k">plist</div><div v-if="recGet(service, 'plist')" class="mono break">{{ finiteText(recGet(service, 'plist')) }}</div>
-          <div v-if="recGet(service, 'program')" class="k">Program</div><div v-if="recGet(service, 'program')" class="mono break">{{ finiteText(recGet(service, 'program')) }}</div>
+          <div v-if="recGet(service, 'program')" class="k">{{ t('services.f_program') }}</div><div v-if="recGet(service, 'program')" class="mono break">{{ finiteText(recGet(service, 'program')) }}</div>
           <div v-if="recGet(service, 'run_at_load') != null" class="k">RunAtLoad</div><div v-if="recGet(service, 'run_at_load') != null">{{ recGet(service, 'run_at_load') ? t('common.yes') : t('common.no') }}</div>
-          <div v-if="recGet(service, 'start_cmd')" class="k">start</div><div v-if="recGet(service, 'start_cmd')" class="mono break">{{ finiteText(recGet(service, 'start_cmd')) }}</div>
-          <div v-if="recGet(service, 'stop_cmd')" class="k">stop</div><div v-if="recGet(service, 'stop_cmd')" class="mono break">{{ finiteText(recGet(service, 'stop_cmd')) }}</div>
+          <div v-if="recGet(service, 'start_cmd')" class="k">{{ t('services.adopt_start') }}</div><div v-if="recGet(service, 'start_cmd')" class="mono break">{{ finiteText(recGet(service, 'start_cmd')) }}</div>
+          <div v-if="recGet(service, 'stop_cmd')" class="k">{{ t('services.adopt_stop') }}</div><div v-if="recGet(service, 'stop_cmd')" class="mono break">{{ finiteText(recGet(service, 'stop_cmd')) }}</div>
         </div>
         <div v-if="asArray(recGet(service, 'ports')).length" class="ports-list mono">
           <div v-for="(p, i) in asArray(recGet(service, 'ports'))" :key="i">{{ finiteText(typeof p === 'object' ? jsonText(p, '') : p) }}</div>
