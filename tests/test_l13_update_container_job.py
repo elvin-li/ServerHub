@@ -27,7 +27,7 @@ INSPECT = (
 )
 
 
-class UpdateContainerJobTests(_JobSandbox):
+class UpdateContainerJobTests(_JobSandbox, unittest.TestCase):
     def _run(self, rc_for):
         cmds: list[list[str]] = []
         saved: list[dict] = []
