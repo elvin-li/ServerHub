@@ -606,6 +606,10 @@ def _unmounted_volume(path: str) -> str | None:
     try:
         if os.path.ismount(volume):
             return None
+        # macOS lists the boot volume as a symlink (``/Volumes/Macintosh HD
+        # -> /``) and ismount() is False for every symlink: judge its target.
+        if os.path.islink(volume) and os.path.ismount(os.path.realpath(volume)):
+            return None
     except (OSError, ValueError):
         pass
     return volume
