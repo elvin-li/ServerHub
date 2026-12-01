@@ -709,7 +709,12 @@ def save_settings(patch: dict) -> dict:
             if not _IFACE_RE.match(str(value)):
                 raise WireGuardError("wg.bad_interface", interface=str(value)[:20])
         elif key == "subnet":
-            if _usable_network(value) is None:
+            network = _usable_network(value)
+            # IPv4 with room for a server and at least one peer: peers are
+            # written as /32 host routes and the pf anchor NATs ``inet`` only,
+            # and a /31 or /32 puts the server (network + 1) at the broadcast
+            # address or outside the subnet.
+            if network is None or network.version != 4 or network.prefixlen > 30:
                 raise WireGuardError("wg.bad_subnet", subnet=str(value)[:40])
         elif key in ("listen_port", "mtu", "keepalive"):
             try:
@@ -2081,6 +2086,20 @@ def _validate_ip(value: str) -> str:
     network = ipaddress.ip_network(settings()["subnet"], strict=False)
     if address not in network:
         raise WireGuardError("wg.ip_outside_subnet", ip=str(address), subnet=str(network))
+    # The subnet's network and broadcast addresses are not host addresses: the
+    # server interface holds the whole prefix, so the kernel never routes a
+    # unicast packet to them over the tunnel.
+    if network.num_addresses > 2 and address in (
+        network.network_address, network.broadcast_address
+    ):
+        raise WireGuardError("wg.bad_ip", ip=str(address))
+    # Before the first write the config has no Address yet, so the server's
+    # own default (network + 1, what server_identity will write) is not in
+    # used_addresses(); a peer given it would collide with the server.
+    if address == network.network_address + 1 and not _as_text(
+        _mapping_get(_conf_interface(read_conf()), "Address")
+    ).strip():
+        raise WireGuardError("wg.ip_in_use", ip=f"{address}/32")
     return f"{address}/32"
 
 
