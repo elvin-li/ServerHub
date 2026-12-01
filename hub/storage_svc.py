@@ -984,6 +984,20 @@ def _read_disk_info(dev: str, info: dict) -> None:
                 info["protocol"] = _as_text(line.split(":", 1)[1].strip())
 
 
+#: smartctl exit-status bits that mean the device could not be read at all
+#: (bit 0: command line did not parse, bit 1: device open failed).  Every
+#: other bit is a *finding about a readable disk*: bit 2 some SMART command
+#: failed, bit 3 "SMART status check returned DISK FAILING", bits 4-7
+#: threshold / error-log / self-test-log findings (smartctl(8) EXIT STATUS).
+_SMARTCTL_UNREADABLE_BITS = 0b11
+_SMARTCTL_DISK_FAILING_BIT = 0b1000
+
+
+def _smart_readable(rc: int) -> bool:
+    """True when smartctl read the disk, whatever it then found."""
+    return rc >= 0 and not rc & _SMARTCTL_UNREADABLE_BITS
+
+
 def _probe_smart(dev: str, info: dict) -> dict:
     # Most macOS NVMe devices are readable as the login user.  Avoid a
     # failing sudo process on every disk; retry with passwordless sudo only
@@ -991,10 +1005,15 @@ def _probe_smart(dev: str, info: dict) -> dict:
     rc, sout, serr = _sh3(sh([SMARTCTL, "-a", dev], timeout=10))
     sout, serr = _as_text(sout), _as_text(serr)
     msg_lower = f"{sout}\n{serr}".lower()
-    if _rc_int(rc) not in (0, 4) and any(x in msg_lower for x in ("permission", "operation not permitted", "access denied")):
+    if not _smart_readable(_rc_int(rc)) and any(x in msg_lower for x in ("permission", "operation not permitted", "access denied")):
         rc, sout, serr = _sh3(sh(["/usr/bin/sudo", "-n", SMARTCTL, "-a", dev], timeout=10))
         sout, serr = _as_text(sout), _as_text(serr)
-    if _rc_int(rc) in (0, 4) and sout:
+    # The exit status is a bit mask.  Accepting only 0 and 4 turned a disk
+    # whose firmware says FAILING (bit 3, usually with 16/64/128) into an
+    # ``error`` row, and the SMART alert sweep skips error rows as unknown:
+    # the one disk that needed an alert never got one.
+    rc = _rc_int(rc)
+    if _smart_readable(rc) and sout:
         sm = {}
         attrs = []  # all raw SMART attributes for detail view
         in_smart_section = False
@@ -1109,6 +1128,11 @@ def _probe_smart(dev: str, info: dict) -> dict:
                         "type": parts[6],
                         "raw": raw_val,
                     })
+        if rc & _SMARTCTL_DISK_FAILING_BIT and (
+            sm.get("health", "").upper().rstrip("!") in ("", "PASSED", "OK")
+        ):
+            # smartctl's own verdict outranks a missing or stale text line.
+            sm["health"] = "FAILED!"
         if "health" not in sm:
             critical = str(sm.get("critical_warning") or "0").lower()
             sm["health"] = "PASSED" if critical in ("0", "0x00") else "WARNING"
