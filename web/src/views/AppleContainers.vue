@@ -89,10 +89,12 @@
       >{{ t(tab.label) }}</button>
       <button type="button" :disabled="busy" @click="load(true)">{{ t('common.refresh') }}</button>
     </div>
-    <p v-if="error" class="placeholder" role="alert">{{ error }}</p>
-    <p v-else-if="busy && !rows.length" class="placeholder">{{ t('common.loading') }}</p>
-    <p v-else-if="!rows.length" class="placeholder">{{ t('apple_container.empty') }}</p>
-    <div v-else class="table-wrap">
+    <!-- Rendered above the table, not instead of it: a failed action or refresh must
+         not blank rows the operator is still reading, and must offer a retry. -->
+    <LoadFailure v-if="error" :detail="error" :retry="() => load(true)" :busy="busy" />
+    <SkeletonLoader v-if="!loaded && !error" :cols="5" :rows="4" />
+    <p v-else-if="loaded && !rows.length" class="placeholder">{{ t('apple_container.empty') }}</p>
+    <div v-else-if="rows.length" class="table-wrap">
       <table>
         <thead>
           <tr>
@@ -154,6 +156,8 @@ import {
 } from '../api/client.js'
 import { asArray, finiteText, hrefText } from '../lib/finite.js'
 import { injectI18n } from '../i18n/index.js'
+import LoadFailure from '../components/LoadFailure.vue'
+import SkeletonLoader from '../components/SkeletonLoader.vue'
 
 const { t } = injectI18n()
 const tabs = [
@@ -168,6 +172,10 @@ const xiaomihub = ref(null)
 const logs = ref(null)
 const busy = ref(false)
 const error = ref('')
+// False until the current tab's inventory has been read once; without it the
+// first load rendered "nothing here" (and a failed one did too).
+const loaded = ref(false)
+let loadGeneration = 0
 
 function stateLabel(state) {
   if (state === 'running') return t('apple_container.running')
@@ -200,18 +208,22 @@ async function request(task) {
   try {
     await task()
   } catch (err) {
-    error.value = err.message
+    error.value = finiteText(err?.message || String(err), '')
   } finally {
     busy.value = false
   }
 }
 
 async function refreshRows(force = false) {
+  const generation = ++loadGeneration
   const [inv, xh] = await Promise.all([
     appleInventory(currentTab.value, force),
     appleXiaomiHubStatus(force).catch(() => null),
   ])
+  // A slower answer for the tab the user already left must not overwrite this one.
+  if (generation !== loadGeneration) return
   rows.value = asArray(inv.items)
+  loaded.value = true
   if (xh) xiaomihub.value = xh
 }
 
@@ -223,6 +235,7 @@ function selectTab(tab) {
   if (currentTab.value === tab) return
   currentTab.value = tab
   rows.value = []
+  loaded.value = false
   logs.value = null
   return load(false)
 }

@@ -140,8 +140,8 @@ PYEOF
 
 # ── 2. /etc/pf.conf ──────────────────────────────────────────────────────────
 say "2/5  /etc/pf.conf"
-STAGED_CONF="$(mktemp -t serverhub-pf-conf)"
-STAGED_ANCHOR="$(mktemp -t serverhub-pf-anchor)"
+STAGED_CONF="$(mktemp "${TMPDIR:-/tmp}/serverhub-pf-conf.XXXXXXXX")"
+STAGED_ANCHOR="$(mktemp "${TMPDIR:-/tmp}/serverhub-pf-anchor.XXXXXXXX")"
 trap 'rm -f "$STAGED_CONF" "$STAGED_ANCHOR"' EXIT
 
 cd "$ROOT"
@@ -183,7 +183,7 @@ sudo /sbin/pfctl -E 2>&1 | tail -2
 
 # ── 3. LaunchDaemon ──────────────────────────────────────────────────────────
 say "3/5  boot LaunchDaemon"
-STAGED_PLIST="$(mktemp -t serverhub-wg-plist)"
+STAGED_PLIST="$(mktemp "${TMPDIR:-/tmp}/serverhub-wg-plist.XXXXXXXX")"
 trap 'rm -f "$STAGED_CONF" "$STAGED_ANCHOR" "$STAGED_PLIST"' EXIT
 "$PY" - "$STAGED_PLIST" <<'PYEOF'
 import pathlib, sys
@@ -202,16 +202,20 @@ echo "    installed $TARGET"
 
 # ── 4. restart the tunnel ────────────────────────────────────────────────────
 say "4/5  tunnel"
-CONF=/opt/homebrew/etc/wireguard/wg0.conf
-sudo /opt/homebrew/bin/bash /opt/homebrew/bin/wg-quick down "$CONF" 2>&1 | tail -2 || true
+# Homebrew's prefix is /opt/homebrew on Apple silicon and /usr/local on Intel
+# (install.sh and hub/wireguard_svc.py probe both).
+BREW_PREFIX=/opt/homebrew
+[ -x "$BREW_PREFIX/bin/wg-quick" ] || BREW_PREFIX=/usr/local
+CONF="$BREW_PREFIX/etc/wireguard/wg0.conf"
+sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" down "$CONF" 2>&1 | tail -2 || true
 # wg-quick does not clean up after a teardown that was interrupted, and the
 # leftover record makes every subsequent `up` abort with "already exists".
 sudo rm -f /var/run/wireguard/wg0.name
-sudo /opt/homebrew/bin/bash /opt/homebrew/bin/wg-quick up "$CONF" 2>&1 | tail -3
+sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" up "$CONF" 2>&1 | tail -3
 
 # ── 5. verify ────────────────────────────────────────────────────────────────
 say "5/5  verification"
-DEV="$(/opt/homebrew/bin/wg show interfaces | tr ' ' '\n' | tail -1)"
+DEV="$("$BREW_PREFIX/bin/wg" show interfaces | tr ' ' '\n' | tail -1)"
 echo "    device                : ${DEV:-none}"
 echo "    ip forwarding         : $(sysctl -n net.inet.ip.forwarding)"
 printf '    pf                    : '; sudo /sbin/pfctl -s info 2>/dev/null | head -1
@@ -220,6 +224,6 @@ sudo /sbin/pfctl -a serverhub-wireguard -s nat 2>/dev/null | head -1 || echo "(n
 echo "    listening             : $(netstat -an -p udp | awk '/\.51821/{print $1" "$4}' | tr '\n' ' ')"
 echo
 echo "    peers (handshake = a client actually reached this server):"
-sudo /opt/homebrew/bin/wg show "$DEV" 2>/dev/null | sed 's/^/      /'
+sudo "$BREW_PREFIX/bin/wg" show "$DEV" 2>/dev/null | sed 's/^/      /'
 echo
 echo "done."

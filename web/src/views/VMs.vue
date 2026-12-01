@@ -50,7 +50,7 @@
           {{ t('vms.console_unavailable_orbstack') }}
         </div>
         <div class="btns">
-          <a v-if="webUrl(v)" class="btn tiny primary" :href="hrefText(webUrl(v))" target="_blank" rel="noopener">WebUI</a>
+          <a v-if="webUrl(v)" class="btn tiny primary" :href="hrefText(webUrl(v))" target="_blank" rel="noopener">{{ t('common.webui') }}</a>
           <button
             v-if="hasWebConsole(v)"
             class="tiny primary"
