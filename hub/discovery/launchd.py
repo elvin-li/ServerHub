@@ -20,6 +20,7 @@ from hub.adaptive import (
 from hub.config import override
 from hub.group_rules import configured_group_rules, resolve_group
 from hub.host_address import resolve_template
+from hub.launchd_cache import _EMPTY as _EMPTY_LISTING
 from hub.launchd_cache import listing as launchd_listing
 from hub.paths import AGENTS_DIR
 from hub.proc_utils import pids_for_argv
@@ -200,6 +201,26 @@ def launchctl_table():
     return launchd_listing().jobs
 
 
+_ORIG_LAUNCHCTL_TABLE = launchctl_table
+
+#: Detail for a row whose launchd state could not be read this pass.
+_LISTING_UNAVAILABLE = "launchd state unavailable (launchctl list failed or timed out)"
+
+
+def _launchctl_table_and_health():
+    """``(table, failed)``: failed when ``launchctl list`` did not answer.
+
+    A timed-out or failed listing comes back as the shared empty listing.  Read
+    as data, it says no agent is loaded, and every KeepAlive job turned "down /
+    Not loaded" at once on a loaded host.  A patched ``launchctl_table`` (tests)
+    is taken at its word.
+    """
+    if launchctl_table is not _ORIG_LAUNCHCTL_TABLE:
+        return launchctl_table(), False
+    snap = launchd_listing()
+    return snap.jobs, snap is _EMPTY_LISTING
+
+
 def _probe_port(port) -> bool | None:
     """Port reachability that never raises, for use inside the pool."""
     try:
@@ -315,7 +336,7 @@ def _parse_plist(path: str, raw, parsed: dict):
 
 def discover_launchd():
     global _plist_cache
-    table = launchctl_table()
+    table, listing_failed = _launchctl_table_and_health()
     # Two network waits used to sit inside this loop, once per installed
     # LaunchAgent: the port reachability check (a connect that costs its whole
     # timeout when nothing is listening) and enrich_service, which probes a
@@ -571,6 +592,11 @@ def discover_launchd():
                 )
             else:
                 state, detail, actions = "down", ("Loaded but not running" if loaded else "Not loaded"), ["start", "logs"]
+        if listing_failed and not loaded and state == "down":
+            # "launchctl did not answer" is not "the job is unloaded": the
+            # next sweep with a real listing decides, so a slow host does not
+            # page every agent at once and a real outage still alerts.
+            state, detail = "unknown", _LISTING_UNAVAILABLE
         if url and "open" not in actions:
             actions = list(actions) + ["open"]
 

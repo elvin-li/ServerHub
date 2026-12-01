@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import re
 import fcntl
 import os
@@ -362,6 +363,15 @@ def _bootstrap() -> None:
         pass
 
 
+#: Read errors that say nothing about the file's content.  Any other OSError
+#: (oversize, FIFO, a directory in the way) is a real state of services.yaml.
+_TRANSIENT_READ_ERRNOS = frozenset(
+    getattr(errno, name) for name in
+    ("EIO", "ESTALE", "EMFILE", "ENFILE", "EINTR", "EAGAIN", "ETIMEDOUT", "ENOMEM")
+    if hasattr(errno, name)
+)
+
+
 def cfg():
     with _cfg_lock:
         p = YAML_PATH
@@ -383,8 +393,21 @@ def cfg():
                 data = _as_config(
                     load_yaml_int_capped(read_text_capped(p, _YAML_CAP)) or {}
                 )
+            except OSError as exc:
+                if exc.errno not in _TRANSIENT_READ_ERRNOS:
+                    # Oversize / FIFO / not-a-file: a real state of the
+                    # file, read as the empty config as before.
+                    data = {}
+                    _cfg["data"] = data
+                    _cfg["mtime"] = m
+                    return data
+                # Transient (EIO/ESTALE/EMFILE): keep serving the last good
+                # config and leave the mtime unrecorded so the next call
+                # retries.  Publishing {} under the new mtime blanked notify
+                # channels, overrides and jobs until the next write.
+                return _cfg["data"]
             except (
-                OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError,
+                UnicodeDecodeError, yaml.YAMLError, RecursionError,
                 TypeError, ValueError, AttributeError, KeyError,
             ):
                 data = {}
