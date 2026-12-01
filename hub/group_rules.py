@@ -102,6 +102,9 @@ def _utf8_text(value) -> str:
     """Drop leftover ``\\ud800`` / RecursionError so matching cannot 500."""
     if value is None:
         return ""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")

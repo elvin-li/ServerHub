@@ -57,6 +57,10 @@ from hub.util import read_text_capped, safe_json_loads
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_INF = float("inf")
+_MISSING = object()
+#: ``str(n)`` cannot reach the digit cap for |n| below this.
+_SMALL_INT = 10**15
 
 
 def _isinst(value, types) -> bool:
@@ -165,6 +169,16 @@ def _finite_num(raw):
     """Finite int/float, or None.  Bools and inf/nan are not numbers here."""
     if type(raw) is bool or raw is None:
         return None
+    kind = type(raw)
+    if kind is float:
+        if raw != raw or raw == _INF or raw == -_INF:
+            return None
+        return raw
+    if kind is int:
+        try:
+            return float(raw)
+        except OverflowError:
+            return None
     if _isinst(raw, str):
         text = raw.strip()
         if not text:
@@ -209,6 +223,9 @@ def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
     if value is None:
         return ""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")
@@ -272,6 +289,19 @@ def _jsonable(value, depth: int = 0):
         return None
     if value is None or type(value) is bool:
         return value
+    # Exact JSON types (everything json.loads produces) skip the subclass
+    # guards below; the answers are the ones those branches give.
+    kind = type(value)
+    if kind is float:
+        if value != value or value == _INF or value == -_INF:
+            return None
+        return value
+    if kind is int and -_SMALL_INT < value < _SMALL_INT:
+        return value  # far below CPython's int->str digit cap
+    if kind is str:
+        return value if value.isascii() else _utf8_text(value)
+    if kind is list:
+        return [_jsonable(v, depth + 1) for v in value]
     if _isinst(value, int):
         if type(value) is not int:
             try:
@@ -318,15 +348,28 @@ def _jsonable(value, depth: int = 0):
             except BaseException:
                 return None
         out = {}
+        inline = depth < 32  # the depth guard at the top would not fire for a child
         for k, v in value.items():
-            if not _isinst(k, (str, bytes, bytearray)):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
+            if type(k) is not str:
+                if not _isinst(k, (str, bytes, bytearray)):
+                    try:
+                        k = str(k)
+                    except _CONTROL_FLOW:
+                        raise
+                    except BaseException:
+                        continue
+                k = _utf8_text(k)
+            elif not k.isascii():
+                k = _utf8_text(k)
+            if inline:
+                kind = type(v)
+                if kind is float:
+                    out[k] = v if v == v and v != _INF and v != -_INF else None
                     continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
+                if kind is int and -_SMALL_INT < v < _SMALL_INT:
+                    out[k] = v
+                    continue
+            out[k] = _jsonable(v, depth + 1)
         return out
     if _isinst(value, (list, tuple, set, frozenset)):
         for base in (list, tuple, set, frozenset):
@@ -495,7 +538,7 @@ def _atomic_write(path, payload: str) -> None:
 def _round(v: float):
     """Compact on-disk numbers: 2 decimals normally, integers once the value
     is large enough (network bps) that decimals are noise."""
-    if v != v or v in (float("inf"), float("-inf")):
+    if v != v or v in (_INF, -_INF):
         return 0
     if abs(v) >= 1000:
         return int(round(v))
@@ -522,9 +565,9 @@ def _aggregate_window(rows: list[dict], window_start: int) -> dict:
         w = int(w) if w is not None and w > 0 else 1
         total_n += w
         for key, val in row.items():
-            if not _isinst(key, str):
-                continue
             if type(key) is not str:
+                if not _isinst(key, str):
+                    continue
                 # Exact-str the key before the tuple membership below: a
                 # leftover str-subclass key whose ``__eq__`` raises gets
                 # reflected priority in ``key in ("t", "n")`` (subclass of
@@ -539,12 +582,27 @@ def _aggregate_window(rows: list[dict], window_start: int) -> dict:
                     continue
             if key in ("t", "n") or key.endswith("_max"):
                 continue
-            num = _finite_num(val)
-            if num is None:
-                continue
+            # Exact float/int cells (all that json.loads yields besides
+            # str/None/bool) are read inline; anything else, including
+            # NaN/inf, takes _finite_num exactly as before.
+            kind = type(val)
+            if kind is float:
+                if val != val or val == _INF or val == -_INF:
+                    continue
+                num = val
+            elif kind is int:
+                try:
+                    num = float(val)
+                except OverflowError:
+                    continue
+            else:
+                num = _finite_num(val)
+                if num is None:
+                    continue
             sums[key] = sums.get(key, 0.0) + num * w
             weights[key] = weights.get(key, 0.0) + w
-            peak = _finite_num(row.get(f"{key}_max", num))
+            raw_peak = row.get(f"{key}_max", _MISSING)
+            peak = num if raw_peak is _MISSING else _finite_num(raw_peak)
             if peak is None:
                 peak = num
             if key not in maxes or peak > maxes[key]:

@@ -209,6 +209,9 @@ def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
     if value is None:
         return ""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")
@@ -310,22 +313,6 @@ def _hit(sig: dict, confidence: str) -> dict:
     return out
 
 
-def _iter_signatures(extras: list[dict] | None):
-    """Operator-defined signatures first, so they override a built-in slug."""
-    seen: set[str] = set()
-    for sig in extras or []:
-        if not _isinst(sig, dict):
-            continue
-        slug = sig.get("slug")
-        if not slug or slug in seen:
-            continue
-        seen.add(slug)
-        yield sig
-    for sig in _SIGNATURES:
-        if sig["slug"] not in seen:
-            yield sig
-
-
 def image_basename(image: str) -> str:
     """Last path component of a container image, without tag or digest.
 
@@ -341,6 +328,13 @@ def image_basename(image: str) -> str:
         name = name.rsplit(":", 1)[0]
     name = name.strip().lower()
     return name if name and name != "sha256" else ""
+
+
+#: ``_SIGNATURES`` rows split once: (signature, slug, proc tokens, ports).
+_BUILTIN_ROWS: tuple = tuple(
+    (sig, sig["slug"], tuple(sig.get("procs") or ()), tuple(sig.get("ports") or ()))
+    for sig in _SIGNATURES
+)
 
 
 def identify(
@@ -361,7 +355,15 @@ def identify(
     img = image_basename(image)
     port_only: dict | None = None
     image_hit: dict | None = None
-    for sig in _iter_signatures(extras):
+    seen: set[str] = set()
+    # Operator-defined signatures first, so they override a built-in slug.
+    for sig in extras or []:
+        if not _isinst(sig, dict):
+            continue
+        slug = sig.get("slug")
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
         tokens = tuple(sig.get("procs") or ())
         by_proc = any(_proc_matches(low, t) for t in tokens)
         by_image = bool(img) and (
@@ -374,6 +376,28 @@ def identify(
         if by_image and image_hit is None:
             image_hit = _hit(sig, "high")
         if by_port and port_only is None:
+            port_only = _hit(sig, "low")
+    # The built-in table is module data, so its rows are read pre-split and
+    # the process test is _proc_matches written out: this runs once per
+    # listening port per status build.
+    low_len = len(low)
+    for sig, slug, tokens, ports in _BUILTIN_ROWS:
+        if slug in seen:
+            continue
+        if low:
+            for t in tokens:
+                if t and (
+                    low == t
+                    or (len(t) >= 5 and low.startswith(t))
+                    or (low_len >= 5 and t.startswith(low))
+                ):
+                    return _hit(sig, "high")
+        if img and image_hit is None and (
+            any(_proc_matches(img, t) for t in tokens)
+            or _proc_matches(img, slug)
+        ):
+            image_hit = _hit(sig, "high")
+        if port is not None and port_only is None and port in ports:
             port_only = _hit(sig, "low")
     if image_hit:
         return image_hit

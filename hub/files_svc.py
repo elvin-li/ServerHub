@@ -23,7 +23,7 @@ from hub.config import settings_section
 from hub.errors import api_error, exc_detail
 from hub.host_address import host_ip
 from hub.paths import AGENTS_DIR, BASE, STATE_ROOT, UID, user_home
-from hub.util import read_bytes_capped, sh, utf8_env
+from hub.util import launchctl_timeout_text, read_bytes_capped, sh, utf8_env
 
 
 # Ctrl-C and interpreter teardown are the only BaseExceptions the new broad
@@ -1586,12 +1586,15 @@ def ensure_filebrowser() -> dict:
         raise api_error("files.fb_not_installed")
 
     dom = f"gui/{UID}"
+    kick_note = ""
     if _exists(FB_PLIST):
         # _sh_triple: the results are ignored, but a *raising* patched/odd
         # runner used to escape these fire-and-forget spawns and 500 POST
         # /api/files/filebrowser/ensure raw.
         _sh_triple(["/bin/launchctl", "bootstrap", dom, str(FB_PLIST)], timeout=10)
-        _sh_triple(["/bin/launchctl", "kickstart", "-k", f"{dom}/{FB_LABEL}"], timeout=10)
+        rc_k, _out_k, err_k = _sh_triple(
+            ["/bin/launchctl", "kickstart", "-k", f"{dom}/{FB_LABEL}"], timeout=10)
+        kick_note = launchctl_timeout_text(rc_k, err_k, "kickstart", 10)
     elif _exists(FB_BIN):
         # Direct start without KeepAlive. Pass an argv vector so spaces or shell
         # metacharacters in the user's home path can never change the command.
@@ -1653,7 +1656,8 @@ def ensure_filebrowser() -> dict:
     st3 = filebrowser_status()
     return {
         "ok": st3["running"],
-        "message": "Start command sent" if st3["running"] else "Start timed out; check the logs",
+        "message": "Start command sent" if st3["running"] else (
+            "Start timed out; check the logs" + (f" ({kick_note})" if kick_note else "")),
         **st3,
         "started": st3["running"],
     }
@@ -1728,15 +1732,19 @@ def set_filebrowser_ondemand(enabled: bool = True) -> dict:
     # used to escape these fire-and-forget spawns and 500 POST
     # /api/files/filebrowser/ondemand *after* the plist was already written.
     dom = f"gui/{UID}"
+    kick_note = ""
     _sh_triple(["/bin/launchctl", "bootout", f"{dom}/{FB_LABEL}"], timeout=8)
     if not enabled:
         # re-enable resident mode
         _sh_triple(["/bin/launchctl", "bootstrap", dom, str(FB_PLIST)], timeout=8)
-        _sh_triple(["/bin/launchctl", "kickstart", f"{dom}/{FB_LABEL}"], timeout=8)
+        rc_k, _out_k, err_k = _sh_triple(
+            ["/bin/launchctl", "kickstart", f"{dom}/{FB_LABEL}"], timeout=8)
+        kick_note = launchctl_timeout_text(rc_k, err_k, "kickstart", 8)
     return {
         "ok": True,
         "ondemand": enabled,
-        "message": "Set to on-demand (not resident at boot)" if enabled else "Set to resident (starts at boot)",
+        "message": ("Set to on-demand (not resident at boot)" if enabled else "Set to resident (starts at boot)")
+        + (f" ({kick_note})" if kick_note else ""),
         "plist": _as_text(FB_PLIST),
     }
 

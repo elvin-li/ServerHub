@@ -13,7 +13,7 @@ from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
 from hub.paths import NGINX as NGINX_BIN
 from hub.paths import user_home
 from hub.status import invalidate_status
-from hub.util import sh
+from hub.util import launchctl_timeout_text, sh
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -695,7 +695,8 @@ def reload_nginx() -> dict:
         _invalidate_quietly(invalidate_launchd, invalidate_status)
         return {
             "ok": rc2 == 0,
-            "message": _sh_message(err2, out2, probe_msg or "kickstart"),
+            "message": launchctl_timeout_text(rc2, err2, "kickstart", 30)
+            or _sh_message(err2, out2, probe_msg or "kickstart"),
         }
     _invalidate_quietly(invalidate_status)
     return {"ok": True, "message": "Reloaded\n" + probe_msg}

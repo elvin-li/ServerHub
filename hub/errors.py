@@ -362,6 +362,13 @@ CODES: dict[str, tuple[int, str]] = {
     "container.not_found": (404, "container not found"),
     "container.empty_command": (400, "command is empty"),
     "container.list_failed": (500, "could not list {kind}"),
+    # Apple container / XiaomiHub routes (hub/routers/containers.py).  These used
+    # to raise bare English HTTPException strings the SPA could not translate.
+    "container.apple_unavailable": (503, "Apple container is unavailable"),
+    "container.apple_action_failed": (409, "Apple container operation failed"),
+    "container.apple_logs_unavailable": (404, "Container logs are unavailable"),
+    "container.xiaomihub_not_installed": (404, "XiaomiHub is not installed"),
+    "container.xiaomihub_action_failed": (409, "XiaomiHub operation failed"),
     "compose.unknown_stack": (404, "unknown stack: {stack}"),
     "compose.bad_stack_id": (400, "stack id must be 1-41 letters, digits, underscore or dash"),
     "compose.empty_content": (400, "compose file content is empty"),

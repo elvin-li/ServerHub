@@ -15,7 +15,10 @@ from hub import cli_args
 from hub.docker_cli import _jsonable, engine_up
 from hub.errors import CODES, api_error
 from hub.launchd_cache import invalidate_launchd, loaded_labels
-from hub.util import cached_snapshot, fan_out, read_bytes_capped, run_capped, sh, strftime_now, utf8_env
+from hub.util import (
+    cached_snapshot, fan_out, launchctl_timeout_text, read_bytes_capped, run_capped, sh,
+    strftime_now, utf8_env,
+)
 from hub.brew_cache import brew_services_list, invalidate_brew_services
 
 # Imported for the panel/launcher label spellings rather than restating them here:
@@ -653,7 +656,12 @@ def set_launchd_autostart(label: str, enabled: bool) -> dict:
         rc, out, err = sh(["/bin/launchctl", "bootstrap", dom, str(path)], timeout=10)
         logs.append(_as_text(out) or _as_text(err) or _rc_note("bootstrap", rc))
         sh(["/bin/launchctl", "enable", f"{dom}/{label}"], timeout=5)
-        sh(["/bin/launchctl", "kickstart", "-k", f"{dom}/{label}"], timeout=10)
+        rc_k, _out_k, err_k = sh(["/bin/launchctl", "kickstart", "-k", f"{dom}/{label}"], timeout=10)
+        # The toggle itself worked; only say so when the start kick gave up, so the
+        # person is not left reading a bare "timeout" (or nothing) in the result.
+        kick_note = launchctl_timeout_text(rc_k, err_k, "kickstart", 10)
+        if kick_note:
+            logs.append(kick_note)
     else:
         rc, out, err = sh(["/bin/launchctl", "bootout", f"{dom}/{label}"], timeout=10)
         logs.append(_as_text(out) or _as_text(err) or _rc_note("bootout", rc))

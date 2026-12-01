@@ -679,6 +679,22 @@ def json_nesting_exceeds(raw, max_depth: int = JSON_MAX_DEPTH) -> bool:
         )
     else:
         return False
+    # Depth never exceeds the number of opening brackets, quoted or not, so a
+    # document with no more than *limit* of them cannot nest too deep.  Two C
+    # scans replace the per-character loop for every ordinary row.  Unbound
+    # base ``count`` (a subclass override or a lying ``__class__`` falls
+    # through to the full scan below, which behaves as before).
+    try:
+        if quote == _STR_QUOTE:
+            total = str.count(data, "{") + str.count(data, "[")
+        else:
+            total = bytes.count(data, b"{") + bytes.count(data, b"[")
+        if total <= limit:
+            return False
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     depth = 0
     in_str = False
     escape = False
@@ -1632,6 +1648,20 @@ def sh(cmd, timeout=10, shell=False, env=None):
             if _sh_memo_flights.get(key) is flight:
                 del _sh_memo_flights[key]
         flight.done.set()
+
+
+def launchctl_timeout_text(rc, err, verb: str, timeout) -> str:
+    """``launchctl kickstart timed out after 10s`` when :func:`sh` gave up, else ``""``.
+
+    ``sh`` collapses a timeout into ``(-1, "", "timeout")``, a bare word that
+    names neither the command nor the wait.  Callers that show the result to a
+    person use this for the same sentence ``hub.actions`` prints.  Exact
+    ``int`` / ``str`` only: a leftover subclass must not get to run its own
+    ``__eq__`` on the way to a message.
+    """
+    if type(rc) is int and rc == -1 and type(err) is str and err == "timeout":
+        return f"launchctl {verb} timed out after {timeout}s"
+    return ""
 
 
 def _sh_spawn(cmd, timeout=10, shell=False, env=None):
