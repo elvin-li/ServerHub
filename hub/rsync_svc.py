@@ -580,6 +580,51 @@ def _write_run_log(job_id: str, lines: list[str]) -> None:
         pass
 
 
+#: Where macOS mounts external volumes.  A module constant so tests can point
+#: it at a temp dir.
+_VOLUMES_ROOT = "/Volumes"
+
+
+def _unmounted_volume(path: str) -> str | None:
+    """The ``/Volumes/<name>`` *path* lives on when that is not a mount point.
+
+    An ejected or not-yet-attached disk can leave its ``/Volumes/<name>``
+    directory behind on the boot volume (an unclean eject, a tool that
+    created it).  ``exists()`` is then true for an empty source -- which
+    ``--delete`` turns into "empty the backup" -- and a local destination
+    there writes the backup onto the internal disk instead of the external
+    one.  None when *path* is not under the volumes root or the volume is
+    really mounted.
+    """
+    root = _VOLUMES_ROOT.rstrip("/") + "/"
+    if not path.startswith(root):
+        return None
+    name = path[len(root):].split("/", 1)[0]
+    if not name or name in (".", ".."):
+        return None
+    volume = root + name
+    try:
+        if os.path.ismount(volume):
+            return None
+        # macOS lists the boot volume as a symlink (``/Volumes/Macintosh HD
+        # -> /``) and ismount() is False for every symlink: judge its target.
+        if os.path.islink(volume) and os.path.ismount(os.path.realpath(volume)):
+            return None
+    except (OSError, ValueError):
+        pass
+    return volume
+
+
+def _empty_dir(path: str) -> bool:
+    try:
+        with os.scandir(path) as it:
+            for _entry in it:
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def run_job(params: dict, *, log: list[str], timeout: int = 3600,
             job_id: str = "") -> int:
     """Execute one rsync job under the shared watchdog.  Returns the exit code.
@@ -612,6 +657,18 @@ def run_job(params: dict, *, log: list[str], timeout: int = 3600,
             # otherwise translate into "empty the destination".
             log.append(f"!! source does not exist: {p['src']}")
             return -1
+    for side in ("src", "dest"):
+        if not p[side].startswith("/"):
+            continue
+        volume = _unmounted_volume(p[side])
+        if volume is not None:
+            log.append(f"!! {side} volume is not mounted: {volume}")
+            return -1
+    if p["delete"] and p["src"].startswith("/") and _empty_dir(p["src"]):
+        # An empty source with --delete deletes the whole destination.  A
+        # source that is legitimately empty has nothing to back up anyway.
+        log.append(f"!! source is empty and --delete is on; refusing: {p['src']}")
+        return -1
     log.append(f"$ {' '.join(argv)}")
     rc = run_watchdog(argv, timeout=timeout, log=log, env=dict(os.environ))
     log.append(f"== rsync exit {rc}")

@@ -13,7 +13,10 @@ from hub.launchd_cache import running_labels as launchd_running_labels
 from hub.nginx_svc import overview as nginx_overview, test_config as nginx_test
 from hub.paths import AGENTS_DIR, SMARTCTL, user_home
 from hub.errors import exc_detail
-from hub.util import fan_out, port_open, read_bytes_capped, sh, strftime_now
+from hub.util import (
+    SMARTCTL_DISK_FAILING_BIT, fan_out, port_open, read_bytes_capped, sh, smartctl_readable,
+    strftime_now,
+)
 from hub.brew_cache import brew_services_list
 from pathlib import Path
 
@@ -671,8 +674,13 @@ def _smart_checks() -> list[dict]:
     # ``__eq__`` bomb detonated ``rc in (0, 4)`` into the same silent wipe.
     rc = _rc_int(rc)
     out = _as_text(out)
-    if rc in (0, 4) and out:
-        ok = "PASSED" in out.upper() or "OK" in out.upper()
+    # smartctl's exit status is a bit mask: a failing disk exits 8 (DISK
+    # FAILING), and ``rc in (0, 4)`` made the System disk SMART check vanish
+    # for exactly that disk instead of turning red.
+    if smartctl_readable(rc) and out:
+        ok = not rc & SMARTCTL_DISK_FAILING_BIT and (
+            "PASSED" in out.upper() or "OK" in out.upper()
+        )
         return [_check(
             "smart_disk0", "System disk SMART",
             "error", ok,

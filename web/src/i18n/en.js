@@ -2944,6 +2944,7 @@ export default {
     },
     disk: {
       confirm_name_mismatch: 'Confirmation must equal the volume name {name} or device id {id}',
+      identity_changed: '{device} is no longer the disk the page showed; refresh and try again',
       confirm_required: 'Destructive operations require confirmation',
       name_required: 'A new name of 1-64 characters is required',
       system_protected: 'System disks and system volumes cannot be managed',
@@ -3045,6 +3046,7 @@ export default {
       duplicate_path: '{path} is exported more than once',
       bad_action: 'Unsupported nfsd action: {action}',
       nfsd_missing: 'nfsd is missing on this host',
+      invalid_exports: 'nfsd rejected the export table, nothing was changed: {message}',
     },
     raid: {
       bad_device: 'Invalid device identifier: {device}',
@@ -3199,6 +3201,7 @@ export default {
       invalid_id: 'invalid disk id',
       not_found: 'Disk not found: {disk}',
       diskutil_missing: 'diskutil is missing on this host',
+      identity_changed: '{disk} is no longer the disk the page showed; refresh and try again',
     },
     apps: {
       bad_id: 'id must be kind:source, e.g. docker:plex / native:native-redis / launchd:label / vm:uuid',

@@ -9,7 +9,9 @@ import time
 from hub import disk_identity
 from hub.disk_snapshot import df_lines
 from hub.paths import SMARTCTL, user_home
-from hub.util import LazyPool, fan_out, sh, ttl_memo
+from hub.util import (
+    SMARTCTL_DISK_FAILING_BIT, LazyPool, fan_out, sh, smartctl_readable, ttl_memo,
+)
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -991,10 +993,15 @@ def _probe_smart(dev: str, info: dict) -> dict:
     rc, sout, serr = _sh3(sh([SMARTCTL, "-a", dev], timeout=10))
     sout, serr = _as_text(sout), _as_text(serr)
     msg_lower = f"{sout}\n{serr}".lower()
-    if _rc_int(rc) not in (0, 4) and any(x in msg_lower for x in ("permission", "operation not permitted", "access denied")):
+    if not smartctl_readable(_rc_int(rc)) and any(x in msg_lower for x in ("permission", "operation not permitted", "access denied")):
         rc, sout, serr = _sh3(sh(["/usr/bin/sudo", "-n", SMARTCTL, "-a", dev], timeout=10))
         sout, serr = _as_text(sout), _as_text(serr)
-    if _rc_int(rc) in (0, 4) and sout:
+    # The exit status is a bit mask.  Accepting only 0 and 4 turned a disk
+    # whose firmware says FAILING (bit 3, usually with 16/64/128) into an
+    # ``error`` row, and the SMART alert sweep skips error rows as unknown:
+    # the one disk that needed an alert never got one.
+    rc = _rc_int(rc)
+    if smartctl_readable(rc) and sout:
         sm = {}
         attrs = []  # all raw SMART attributes for detail view
         in_smart_section = False
@@ -1109,6 +1116,11 @@ def _probe_smart(dev: str, info: dict) -> dict:
                         "type": parts[6],
                         "raw": raw_val,
                     })
+        if rc & SMARTCTL_DISK_FAILING_BIT and (
+            sm.get("health", "").upper().rstrip("!") in ("", "PASSED", "OK")
+        ):
+            # smartctl's own verdict outranks a missing or stale text line.
+            sm["health"] = "FAILED!"
         if "health" not in sm:
             critical = str(sm.get("critical_warning") or "0").lower()
             sm["health"] = "PASSED" if critical in ("0", "0x00") else "WARNING"

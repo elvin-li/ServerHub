@@ -206,12 +206,16 @@ def storage_manage():
 
 class DiskPowerBody(BaseModel):
     action: str  # sleep | wake | eject
+    # The row the page showed ({name, size_gb}); disk numbers move on replug.
+    expect: Optional[dict] = None
 
 
 @router.post("/api/storage/disks/{disk_id}/power")
 def storage_disk_power(disk_id: str, body: DiskPowerBody, request: Request = None):
     try:
-        result = _rendered(disk_power_svc.disk_power_action(disk_id, body.action))
+        result = _rendered(disk_power_svc.disk_power_action(
+            disk_id, body.action, expect=body.expect,
+        ))
         _audit_disk_change(audit.DISK_CHANGED, request,
                            action=body.action, disk=disk_id)
         return result
@@ -230,6 +234,8 @@ class DiskManageBody(BaseModel):
     fs: Optional[str] = None  # APFS | ExFAT | JHFS+ | MS-DOS
     confirm: bool = False
     confirm_name: Optional[str] = None  # must match current volume name for format
+    # The row the page showed ({size_bytes, volume_name}); disk numbers move on replug.
+    expect: Optional[dict] = None
 
 
 @router.post("/api/storage/manage/{device_id}")
@@ -242,6 +248,7 @@ def storage_manage_action(device_id: str, body: DiskManageBody, request: Request
             fs=body.fs,
             confirm=body.confirm,
             confirm_name=body.confirm_name,
+            expect=body.expect,
         ))
         _audit_disk_change(audit.DISK_CHANGED, request,
                            action=body.action, disk=device_id,

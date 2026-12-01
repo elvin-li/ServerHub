@@ -544,7 +544,7 @@ class DeleteAllSnapshotsHostileListingTests(unittest.TestCase):
         self.assertEqual(
             run.call_args[0][0], [[snapshots_svc.TMUTIL,
                                    "deletelocalsnapshots",
-                                   "2026-08-01-120000"]])
+                                   "/"]])
 
 
 class RenderedContractTests(unittest.TestCase):

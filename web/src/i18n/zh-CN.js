@@ -2940,6 +2940,7 @@ export default {
     },
     disk: {
       confirm_name_mismatch: '确认名称必须等于卷名「{name}」或设备 id「{id}」',
+      identity_changed: '{device} 已不是页面显示的那块磁盘，请刷新后重试',
       confirm_required: '破坏性操作需要确认',
       name_required: '需要有效的新名称（1–64 字符）',
       system_protected: '系统盘和系统卷不可管理',
@@ -3041,6 +3042,7 @@ export default {
       duplicate_path: '{path} 被重复导出',
       bad_action: '不支持的 nfsd 操作：{action}',
       nfsd_missing: '这台主机上缺少 nfsd',
+      invalid_exports: 'nfsd 拒绝了这份导出表，未做任何更改：{message}',
     },
     raid: {
       bad_device: '设备标识无效：{device}',
@@ -3195,6 +3197,7 @@ export default {
       invalid_id: '无效的磁盘 id',
       not_found: '找不到磁盘：{disk}',
       diskutil_missing: '此主机上缺少 diskutil',
+      identity_changed: '{disk} 已不是页面显示的那块磁盘，请刷新后重试',
     },
     apps: {
       bad_id: 'id 格式应为 kind:source，如 docker:plex / native:native-redis / launchd:label / vm:uuid',

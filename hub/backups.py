@@ -253,9 +253,10 @@ def _prune(pattern: str, retain: int = RETAIN) -> None:
     module did not write -- other tooling's pre-images, a large manual dump -- and
     a wide glob would delete them.
 
-    Sorting by name rather than mtime is sound because the stamp is a fixed-width
-    ``%Y%m%d_%H%M%S``, so lexicographic and chronological order coincide; the same
-    reasoning the services.yaml rotation in hub/config.py relies on.
+    Ranking by the stamp rather than mtime is sound because the stamp is a
+    fixed-width ``%Y%m%d_%H%M%S``, so lexicographic and chronological order
+    coincide; the same reasoning the services.yaml rotation in hub/config.py
+    relies on.  Only exact ``<head><stamp>[-N]<tail>`` names are ranked.
 
     Called only after a run has been judged successful, so a failing job can never
     rotate away the last good copy.  Removals are logged: a backup disappearing is
@@ -265,10 +266,30 @@ def _prune(pattern: str, retain: int = RETAIN) -> None:
         retain = max(1, int(retain))
     except (TypeError, ValueError, OverflowError):
         retain = RETAIN
+    # The glob alone is too wide: pg target ids may contain ``_``, so
+    # ``teslamate_*.sql.bak`` also matched ``teslamate_old_<stamp>.sql.bak``,
+    # and those name-sorted above every real stamp -- a successful dump
+    # deleted itself and kept the other target's files.  Only names that
+    # are exactly ``<head><stamp>[-N]<tail>`` are this job's artefacts;
+    # anything else (a hand-named copy, another target) is left alone and
+    # not counted.  The ``-N`` collision suffix from _private_dest ranks
+    # after its base and numerically (``-10`` after ``-2``).
+    head, star, tail = Path(pattern).name.partition("*")
+    if not star:
+        return
+    own = re.compile(
+        re.escape(head) + r"(\d{8}_\d{6})(?:-([1-9]\d{0,5}))?" + re.escape(tail)
+    )
+    ranked = []
     try:
-        found = sorted(BACKUP_ROOT.glob(pattern), reverse=True)
+        for path in BACKUP_ROOT.glob(pattern):
+            m = own.fullmatch(path.name)
+            if m is not None:
+                ranked.append(((m.group(1), int(m.group(2) or 1)), path))
     except OSError:
         return
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    found = [path for _key, path in ranked]
     for old in found[retain:]:
         try:
             old.unlink()
@@ -941,7 +962,10 @@ def restore_hint(name: str) -> str:
     for prefix, template in _RESTORE_HINTS:
         if name.startswith(prefix):
             return template
-    for target in pg_targets():
+    # Longest id first: ``teslamate_old_<stamp>`` also starts with
+    # ``teslamate_``, and the hint carries ``--clean`` -- restoring one
+    # target's dump into another target's database is not a hint.
+    for target in sorted(pg_targets(), key=lambda t: len(t["id"]), reverse=True):
         if name.startswith(f"{target['id']}_"):
             port = "" if target["port"] == 5432 else f" -p {target['port']}"
             return (
@@ -2111,8 +2135,6 @@ def recover_interrupted_stack_backups() -> list[dict]:
     the alert is the durable record, and keeping a stale marker would re-run
     this on every subsequent restart.
     """
-    from hub.paths import DOCKER
-
     recovered: list[dict] = []
     try:
         markers = sorted(DATA_DIR.glob(f"{_INFLIGHT_PREFIX}*"))
@@ -2131,54 +2153,75 @@ def recover_interrupted_stack_backups() -> list[dict]:
         if not _isa(info, dict):
             info = {}
         stack_id = str(info.get("stack") or marker.name[len(_INFLIGHT_PREFIX):])
-        compose_path = str(info.get("compose_path") or "")
-        if not compose_path:
-            stack = _find_stack(stack_id)
-            compose_path = str((stack or {}).get("compose_path") or "")
-        started = None
-        detail = "no compose file recorded for this stack"
-        if compose_path:
-            rc, out, err = _run_argv(
-                [DOCKER, "compose", "-f", compose_path, "start"], timeout=300,
-            )
-            started = rc == 0
-            detail = "restarted" if started else (
-                f"compose start {_exit_text(rc)}: {(err or out).strip()[:200]}"
-            )
-        log.warning("interrupted stack backup found for %s: %s", stack_id, detail)
+        # This runs on a thread beside the scheduler.  A backup of the same
+        # stack that started meanwhile rewrote this (same-named) marker and
+        # owns it: starting the stack would bring it up mid-archive, and the
+        # unlink below would erase that backup's crash record.  Its own
+        # finally restarts the stack, so skip; held across the start below
+        # so no new backup can issue its stop in between.
+        with _job_locks_guard:
+            job_lock = _job_locks.setdefault(f"appdata:{stack_id}", threading.Lock())
+        if not job_lock.acquire(blocking=False):
+            log.info("stack %s is being backed up now; leaving its marker alone", stack_id)
+            continue
         try:
-            from hub import alerts
-            alerts.emit_alert(
-                kind="backup",
-                level="warn",
-                alert_id=f"backup:stack:{stack_id}",
-                title="ServerHub stack backup interrupted",
-                message=(
-                    f"the panel died during a backup of stack '{stack_id}' "
-                    f"(after compose stop); automatic recovery: {detail}"
-                ),
-            )
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Recovery must finish even when the alert pipeline is broken.
-            pass
-        try:
-            marker.unlink()
-        except OSError:
-            pass
-        # _as_text on both: an undecodable marker *filename* (os
-        # surrogateescape) or a ``\ud800`` escape in the marker JSON put lone
-        # surrogates in this row, and the returned list feeds JSON encoders
-        # the same way every other result in this module does.  The raw
-        # stack_id above stays raw on purpose — _find_stack must keep
-        # matching a stack whose own id carries the same surrogates.
-        recovered.append({
-            "stack": _as_text(stack_id),
-            "started": started,
-            "detail": _as_text(detail),
-        })
+            row = _recover_one(marker, stack_id, info)
+        finally:
+            job_lock.release()
+        recovered.append(row)
     return recovered
+
+
+def _recover_one(marker: Path, stack_id: str, info: dict) -> dict:
+    from hub.paths import DOCKER
+
+    compose_path = str(info.get("compose_path") or "")
+    if not compose_path:
+        stack = _find_stack(stack_id)
+        compose_path = str((stack or {}).get("compose_path") or "")
+    started = None
+    detail = "no compose file recorded for this stack"
+    if compose_path:
+        rc, out, err = _run_argv(
+            [DOCKER, "compose", "-f", compose_path, "start"], timeout=300,
+        )
+        started = rc == 0
+        detail = "restarted" if started else (
+            f"compose start {_exit_text(rc)}: {(err or out).strip()[:200]}"
+        )
+    log.warning("interrupted stack backup found for %s: %s", stack_id, detail)
+    try:
+        from hub import alerts
+        alerts.emit_alert(
+            kind="backup",
+            level="warn",
+            alert_id=f"backup:stack:{stack_id}",
+            title="ServerHub stack backup interrupted",
+            message=(
+                f"the panel died during a backup of stack '{stack_id}' "
+                f"(after compose stop); automatic recovery: {detail}"
+            ),
+        )
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        # Recovery must finish even when the alert pipeline is broken.
+        pass
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    # _as_text on both: an undecodable marker *filename* (os
+    # surrogateescape) or a ``\ud800`` escape in the marker JSON put lone
+    # surrogates in this row, and the returned list feeds JSON encoders
+    # the same way every other result in this module does.  The raw
+    # stack_id above stays raw on purpose — _find_stack must keep
+    # matching a stack whose own id carries the same surrogates.
+    return {
+        "stack": _as_text(stack_id),
+        "started": started,
+        "detail": _as_text(detail),
+    }
 
 
 def backup_stack(stack_id: str, *, retain: int = RETAIN, stop_first: bool = True,
