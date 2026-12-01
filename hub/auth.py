@@ -2095,10 +2095,29 @@ def require_auth(
         # yet materialised a hash (setup-adjacent tests and a half-written
         # config); is_admin() alone would fail closed in that window.
         legacy_name = _cfg_text(_pick(_auth_cfg().get("username"), "admin")).strip() or "admin"
+        # Same bucket as POST /api/auth/login.  Without it every protected
+        # route was an unthrottled password oracle: Basic is checked on each
+        # request, so a script could guess at full speed past the 5/300 s
+        # login limit.  The slot is reserved before the scrypt check and
+        # released on success, so a working script never spends its budget.
+        client = request_client_id(request)
+        allowed, retry = login_allowed(client)
+        if not allowed:
+            raise api_error("auth.rate_limited", retry=retry)
         if verify_account_password(credentials.username, credentials.password) and (
             is_admin(credentials.username)
             or constant_time_equals(credentials.username, legacy_name)
         ):
+            release_login_reservation(client)
+            # A password alone must not reach an account that enrolled a
+            # second factor: Basic has no step to present the code, so the
+            # browser login's TOTP requirement was bypassed by sending the
+            # same password as an Authorization header.  Scripts on such an
+            # account use an API key instead.
+            from hub import twofa_svc
+
+            if twofa_svc.enabled(credentials.username):
+                raise api_error("auth.totp_required")
             request.state.serverhub_auth_kind = "basic-admin"
             return True
     if local_client:
