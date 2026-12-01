@@ -1308,11 +1308,14 @@ def _journal_int(text: str) -> int:
         return 0
 
 
-#: Marker on a registry answer that stands in for a file that exists but could
-#: not be read.  _save_registry sets that file aside before replacing it: the
-#: registry holds the only stored copy of each peer's private key, and an empty
-#: stand-in saved over it used to drop every other peer's key after one add.
-_UNREADABLE = "_unreadable"
+class _UnreadableRegistry(dict):
+    """The empty registry answered for a file that exists but could not be read.
+
+    Same contents as a fresh ``{"peers": {}}``; only its type tells
+    _save_registry to set that file aside before replacing it.  The registry
+    holds the only stored copy of each peer's private key, and an empty
+    stand-in saved over it used to drop every other peer's key after one add.
+    """
 
 
 def _load_registry() -> dict:
@@ -1323,9 +1326,9 @@ def _load_registry() -> dict:
     except FileNotFoundError:
         return {"peers": {}}
     except (OSError, ValueError, RecursionError):
-        return {"peers": {}, _UNREADABLE: True}
+        return _UnreadableRegistry(peers={})
     if not _isa(data, dict) or not _isa(data.get("peers"), dict):
-        return {"peers": {}, _UNREADABLE: True}
+        return _UnreadableRegistry(peers={})
     peers = {k: v for k, v in data["peers"].items() if _isa(v, dict)}
     out = dict(data)
     out["peers"] = peers
@@ -1358,8 +1361,7 @@ def _save_registry(data: dict) -> None:
                 return 0
         return value
 
-    if _isa(data, dict) and data.get(_UNREADABLE):
-        data = {k: v for k, v in data.items() if k != _UNREADABLE}
+    if type(data) is _UnreadableRegistry:
         if not _set_aside_unreadable_registry():
             # Could not keep a copy: leave the file alone rather than replace
             # the only stored keys with a near-empty map.  The config write

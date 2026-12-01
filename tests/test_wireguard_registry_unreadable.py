@@ -30,10 +30,10 @@ class UnreadableRegistryTests(PeerOpsTestCase):
         self.assertEqual(aside[0].stat().st_mode & 0o777, 0o600)
         self.assertIn(created["pub"], self._registry())
 
-    def test_the_marker_is_not_written_into_the_registry(self):
+    def test_the_saved_registry_is_plain_json(self):
         self.registry.write_text(BROKEN)
         wireguard_svc.add_peer(name="phone")
-        self.assertNotIn("_unreadable", json.loads(self.registry.read_text()))
+        self.assertEqual(list(json.loads(self.registry.read_text())), ["peers"])
 
     def test_a_missing_registry_sets_nothing_aside(self):
         self.assertFalse(self.registry.exists())
