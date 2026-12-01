@@ -93,6 +93,7 @@ import { getMaintenance, getMaintenanceLog, runMaintenance } from '../api/client
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, recGet } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
+import { jobPollDelay, tabHidden } from '../lib/jobPoll'
 import { useDismissable } from '../composables/useDismissable'
 import LoadFailure from '../components/LoadFailure.vue'
 
@@ -112,6 +113,8 @@ const logText = ref('')
 const curId = ref(null)
 let pollTimer = null
 let pollGeneration = 0
+// Consecutive failed log reads; backs the tail off while the host is not answering.
+let pollFailures = 0
 let listTimer = null
 
 const anyRunning = computed(() => asArray(tasks.value).some((row) => recGet(row, 'running')))
@@ -183,6 +186,7 @@ async function run(task) {
 
 function stopLogPolling() {
   pollGeneration += 1
+  pollFailures = 0
   if (pollTimer) clearTimeout(pollTimer)
   pollTimer = null
 }
@@ -190,9 +194,16 @@ function stopLogPolling() {
 async function pollLog(generation) {
   const id = curId.value
   if (!id || generation !== pollGeneration || !pageAlive) return
+  // A hidden tab asks the host for nothing; the loop stays armed and reads the
+  // log again shortly after the tab is shown.
+  if (tabHidden()) {
+    pollTimer = setTimeout(() => { void pollLog(generation) }, 1500)
+    return
+  }
   try {
     const j = asRecord(await getMaintenanceLog(id))
     if (generation !== pollGeneration || curId.value !== id || !pageAlive) return
+    pollFailures = 0
     logText.value = finiteText(recGet(j, 'log'), '') + (recGet(j, 'running') ? '\n⏳…' : (recGet(j, 'rc') == null ? '' : '\n' + t('maintenance.log_end', { rc: finiteN(recGet(j, 'rc')) })))
     if (!recGet(j, 'running')) {
       stopLogPolling()
@@ -201,12 +212,14 @@ async function pollLog(generation) {
     }
   } catch (e) {
     if (generation !== pollGeneration || !pageAlive) return
+    pollFailures++
     // Say so instead of leaving the modal on maintenance.log_loading forever.
-    // The loop still re-arms so a transient failure recovers on its own.
-    logText.value = asTrimmed(`${logText.value === t('maintenance.log_loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
+    // The loop still re-arms so a transient failure recovers on its own, backing
+    // off, and the warning is added once per outage rather than every tick.
+    if (pollFailures === 1) logText.value = asTrimmed(`${logText.value === t('maintenance.log_loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
   }
   if (generation === pollGeneration && curId.value === id && pageAlive) {
-    pollTimer = setTimeout(() => { void pollLog(generation) }, 1500)
+    pollTimer = setTimeout(() => { void pollLog(generation) }, jobPollDelay(1500, pollFailures))
   }
 }
 

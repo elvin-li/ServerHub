@@ -126,6 +126,7 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteText, recGet } from '../lib/finite'
+import { jobPollDelay } from '../lib/jobPoll'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -320,6 +321,7 @@ function watchJob(id) {
   jobLog.value = '…'
   busy.value = true
   const generation = jobPollGeneration
+  let failures = 0
 
   const poll = async () => {
     jobTimer = null
@@ -332,6 +334,7 @@ function watchJob(id) {
     try {
       const j = asRecord(await getStackJob(id))
       if (generation !== jobPollGeneration) return
+      failures = 0
       jobLog.value = finiteText(recGet(j, 'log'), '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
@@ -341,11 +344,13 @@ function watchJob(id) {
       }
     } catch (e) {
       if (generation !== jobPollGeneration) return
+      failures++
       // Surface it rather than leaving jobLog frozen on '…' forever, which is
-      // what a failed first poll looked like.
-      jobLog.value = asTrimmed(`${jobLog.value === '…' ? '' : finiteText(jobLog.value, '')}\n⚠ ${finiteText(e.message, '') || finiteText(e)}`)
+      // what a failed first poll looked like.  Once per outage: the loop backs
+      // off instead of adding a line every tick.
+      if (failures === 1) jobLog.value = asTrimmed(`${jobLog.value === '…' ? '' : finiteText(jobLog.value, '')}\n⚠ ${finiteText(e.message, '') || finiteText(e)}`)
     }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
+    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
   }
 
   void poll()

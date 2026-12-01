@@ -852,6 +852,7 @@ import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 import MacSwitch from '../components/MacSwitch.vue'
 import { startVisibleInterval } from '../lib/poll'
+import { jobPollDelay, tabHidden } from '../lib/jobPoll'
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -1453,23 +1454,34 @@ async function cfRefresh() {
 function startCfLoginPolling() {
   stopCfLoginPolling()
   const generation = cfPollGeneration
+  let failures = 0
 
   const poll = async () => {
     cfPollTimer = null
+    // No requests from a hidden tab; the loop stays armed so the sign-in is
+    // noticed shortly after the operator comes back.
+    if (tabHidden()) {
+      if (generation === cfPollGeneration) cfPollTimer = setTimeout(poll, 2500)
+      return
+    }
     try {
       const pollResult = await pollCloudflareLogin()
       if (generation !== cfPollGeneration) return
+      failures = 0
       if (pollResult.logged_in) {
         stopCfLoginPolling()
         toast('✅ ' + t('apps.cf_logged_in'))
         await cfRefresh()
         return
       }
-    } catch (_) { /* Poll errors are intentionally nonfatal. */ }
+    } catch (_) {
+      /* Poll errors are intentionally nonfatal; back off while they last. */
+      if (generation === cfPollGeneration) failures++
+    }
 
     // setTimeout after await keeps at most one request in flight.
     if (generation === cfPollGeneration) {
-      cfPollTimer = setTimeout(poll, 2500)
+      cfPollTimer = setTimeout(poll, jobPollDelay(2500, failures))
     }
   }
 
@@ -2140,6 +2152,7 @@ function openJob(jobId, title) {
   logOpen.value = true
   logText.value = t('common.loading')
   const generation = jobPollGeneration
+  let failures = 0
   const poll = async () => {
     jobTimer = null
     if (!curJob.value) return
@@ -2150,6 +2163,7 @@ function openJob(jobId, title) {
     try {
       const j = asRecord(await getStackJob(curJob.value))
       if (generation !== jobPollGeneration) return
+      failures = 0
       logText.value = finiteText(recGet(j, 'log'), '') + (recGet(j, 'running') ? '\n⏳…' : '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
@@ -2158,9 +2172,10 @@ function openJob(jobId, title) {
       }
     } catch (e) {
       if (generation !== jobPollGeneration) return
-      logText.value = asTrimmed(`${logText.value === t('common.loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
+      failures++
+      if (failures === 1) logText.value = asTrimmed(`${logText.value === t('common.loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
     }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
+    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
   }
   void poll()
 }

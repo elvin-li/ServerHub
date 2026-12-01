@@ -438,6 +438,7 @@
 <script setup>
 import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { startVisibleInterval } from '../lib/poll'
+import { jobPollDelay } from '../lib/jobPoll'
 import {
   batchContainers, containerAction, checkContainerUpdates, containersAll, createNetwork,
   createVolume, execContainer, getContainers, getDockerInfo, getImages, getNetworks,
@@ -757,6 +758,7 @@ function watchJob(id) {
   jobId.value = id
   jobLog.value = t('common.loading')
   const generation = jobPollGeneration
+  let failures = 0
 
   const poll = async () => {
     jobTimer = null
@@ -773,6 +775,7 @@ function watchJob(id) {
     try {
       const j = asRecord(await getStackJob(id))
       if (generation !== jobPollGeneration) return
+      failures = 0
       jobLog.value = finiteText(recGet(j, 'log'), '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
@@ -783,10 +786,12 @@ function watchJob(id) {
       if (generation !== jobPollGeneration) return
       // Say so instead of leaving the log frozen at its last content. The loop
       // still re-arms (a transient failure should recover), but the operator can
-      // now see that the job status is not being read.
-      jobLog.value = asTrimmed(`${jobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`)
+      // now see that the job status is not being read.  Once per outage; the
+      // loop backs off instead of adding a line every tick.
+      failures++
+      if (failures === 1) jobLog.value = asTrimmed(`${jobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`)
     }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
+    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
   }
 
   void poll()
