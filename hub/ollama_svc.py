@@ -86,6 +86,11 @@ MAX_CHAT_HISTORY_CHARS = 8000
 #: One NDJSON line from a streaming /api/chat is a token or two; anything
 #: near this cap is not the daemon we think it is.
 MAX_NDJSON_LINE = 64 * 1024
+#: Whole streamed /api/chat reply: bytes and wall time.  A 256-token reply is
+#: a few KB and well under a minute even on a cold model load.
+MAX_STREAM_BYTES = 4 * 1024 * 1024
+STREAM_DEADLINE = 2 * GENERATE_TIMEOUT
+_STREAM_CUT = b'{"error":"the chat stream exceeded its size or time limit","done":true}\n'
 CHAT_ROLES = frozenset({"user", "assistant", "system"})
 #: Unloading only frees memory; it should be near-instant but give it slack.
 UNLOAD_TIMEOUT = 30.0
@@ -1708,15 +1713,29 @@ def start_chat_stream(name: str, messages: list, num_predict: int = 128):
     resp = _open_chat_http(payload)
 
     def lines():
+        # GENERATE_TIMEOUT is a per-read socket timeout, so a peer that keeps
+        # trickling bytes (or one endless line, which the drain below used to
+        # read forever without yielding) held the upstream connection and a
+        # threadpool worker open with no end: the browser leaving could not
+        # stop it either, because nothing was ever sent to notice the
+        # disconnect.  A capped reply (num_predict <= 256) is a few KB, so a
+        # byte budget and a wall deadline end only a stream that is not one.
+        deadline = time.monotonic() + STREAM_DEADLINE
+        budget = MAX_STREAM_BYTES
         try:
             while True:
+                if budget <= 0 or time.monotonic() > deadline:
+                    yield _STREAM_CUT
+                    break
                 line = resp.readline(MAX_NDJSON_LINE)
                 if not line:
                     break
+                budget -= len(line)
                 if len(line) >= MAX_NDJSON_LINE and not line.endswith(b"\n"):
                     # Drain the rest of this monster line; do not forward it.
-                    while True:
+                    while budget > 0 and time.monotonic() <= deadline:
                         more = resp.readline(MAX_NDJSON_LINE)
+                        budget -= len(more)
                         if not more or more.endswith(b"\n"):
                             break
                     continue
