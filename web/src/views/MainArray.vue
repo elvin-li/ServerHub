@@ -1127,7 +1127,7 @@ async function power(d, action) {
   busy.value = true
   lastMsg.value = t('main_extra.running')
   try {
-    const j = asRecord(await setDiskPower(row.id, action))
+    const j = asRecord(await setDiskPower(row.id, action, action === 'wake' ? undefined : powerExpect(row)))
     if (generation !== loadSeq || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? `✅ ${labels[action]} ${finiteText(recGet(row, 'id'))}` : `❌ ${finiteText(recGet(j, 'message'))}`)
@@ -1140,6 +1140,26 @@ async function power(d, action) {
     // The 45s poll's refresh() bumps loadSeq while an action is in flight.
     if (pageAlive) busy.value = false
   }
+}
+
+// The row's identity as the page saw it.  BSD names (disk4, disk4s1) are
+// handed out again after a replug; the server re-reads the device and
+// refuses with a 409 when the name now means another disk.
+function powerExpect(row) {
+  const out = {}
+  const name = recGet(row, 'name')
+  if (typeof name === 'string' && name.trim()) out.name = name.trim()
+  const size = recGet(row, 'size_gb')
+  if (typeof size === 'number' && Number.isFinite(size)) out.size_gb = size
+  return Object.keys(out).length ? out : undefined
+}
+function manageExpect(row) {
+  const out = {}
+  const size = recGet(row, 'size_bytes')
+  if (Number.isSafeInteger(size) && size > 0) out.size_bytes = size
+  const name = recGet(row, 'volume_name')
+  if (typeof name === 'string' && name.trim()) out.volume_name = name.trim()
+  return Object.keys(out).length ? out : undefined
 }
 
 async function manage(v, action) {
@@ -1156,7 +1176,7 @@ async function manage(v, action) {
   busy.value = true
   lastMsg.value = t('main_extra.running')
   try {
-    const j = asRecord(await manageStorageDevice(row.id, { action }))
+    const j = asRecord(await manageStorageDevice(row.id, { action, expect: manageExpect(row) }))
     if (generation !== loadSeq || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? `✅ ${action} ${finiteText(recGet(row, 'id'))}` : `❌ ${finiteText(recGet(j, 'message'))}`)
@@ -1183,6 +1203,7 @@ async function doRename() {
     const j = asRecord(await manageStorageDevice(recGet(renameTarget.value, 'id'), {
       action: 'rename',
       name: asTrimmed(renameName.value),
+      expect: manageExpect(renameTarget.value),
     }))
     if (generation !== loadSeq || !pageAlive) return
     toast(recGet(j, 'ok') ? '✅ ' + t('main_extra.renamed') : `❌ ${finiteText(recGet(j, 'message'))}`)
@@ -1219,6 +1240,7 @@ async function doFormat() {
       fs: formatFs.value,
       confirm: true,
       confirm_name: asTrimmed(formatConfirm.value),
+      expect: manageExpect(formatTarget.value),
     }))
     if (generation !== loadSeq || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')

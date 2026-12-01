@@ -161,6 +161,12 @@ CODES: dict[str, tuple[int, str]] = {
     "disk.unsupported_fs": (400, "unsupported filesystem {fs}; choose one of {choices}"),
     "disk.whole_disk_only": (400, "eraseDisk only applies to a whole disk (diskN)"),
     "disk.unknown_action": (400, "unknown action: {action}"),
+    # The page's row no longer describes the device behind this BSD name:
+    # disk numbers are handed out again after a replug, so diskN may now be
+    # a different disk.  Refused rather than run against the wrong media.
+    "disk.identity_changed": (
+        409, "{device} is no longer the disk the page showed; refresh and try again",
+    ),
     "disk.invalid_device": (400, "invalid device id: {device}"),
     # A diskutil confirmed vanished by a fresh disk probe on the mutation
     # failure path.  503 like the other tool-absent states
@@ -211,6 +217,8 @@ CODES: dict[str, tuple[int, str]] = {
     "nfs.map_conflict": (400, "maproot and mapall cannot both be set"),
     "nfs.duplicate_path": (409, "{path} is exported more than once"),
     "nfs.bad_action": (400, "unsupported nfsd action: {action}"),
+    # nfsd -F <staged> checkexports refused the table; /etc/exports untouched.
+    "nfs.invalid_exports": (400, "nfsd rejected the export table, nothing was changed: {message}"),
     # Confirmed-vanished nfsd (fresh disk probe on the failure path only).
     # 503 like the other tool-absent states (raid.diskutil_missing,
     # smart.smartctl_missing, usage.mdutil_missing).
@@ -434,6 +442,7 @@ CODES: dict[str, tuple[int, str]] = {
     "cloudflared.token_fetch_failed": (400, 'could not fetch the tunnel token: {error}'),
     "cloudflared.invalid_token": (400, 'invalid Cloudflare tunnel token; paste the connector token from Zero Trust → Tunnels (it starts with eyJ)'),
     "cloudflared.start_failed": (503, 'the tunnel process died after start: {error}'),
+    "cloudflared.start_unconfirmed": (503, 'launchd did not confirm the tunnel started; it was left loaded: {error}'),
     "cloudflared.plist_write_failed": (503, 'could not write the tunnel LaunchAgent plist: {error}'),
     "cloudflared.no_token": (400, 'no tunnel token saved yet'),
     "cloudflared.invalid_name": (400, 'invalid tunnel name (letters, digits, . _ - only)'),
@@ -454,6 +463,9 @@ CODES: dict[str, tuple[int, str]] = {
     "disk_power.unknown_action": (400, "unknown disk power action: {action}"),
     "disk_power.invalid_id": (400, "invalid disk id"),
     "disk_power.not_found": (404, "disk not found: {disk}"),
+    "disk_power.identity_changed": (
+        409, "{disk} is no longer the disk the page showed; refresh and try again",
+    ),
     # A diskutil confirmed vanished by a fresh disk probe on the failure
     # path.  503 like disk.diskutil_missing: the pre-fix answers — a bare
     # "not found" body, or the 404 "disk not found" when the vanished binary

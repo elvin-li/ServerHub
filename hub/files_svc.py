@@ -1120,8 +1120,37 @@ def _rmtree_iterative(top: Path) -> None:
                 pass
 
 
+def _resolve_entry_safe(path: str | None, root_id: str | None = None) -> Path:
+    """Like :func:`_resolve_safe`, but a symlink as the last component is the
+    entry itself, not its target.
+
+    Delete and rename act on directory entries.  Resolving the last component
+    made deleting ``latest -> photos/2024`` remove the real ``photos/2024``
+    tree, made renaming the link move its target, and let a link that sits
+    outside every root (but points inside one) pass the root check.  The
+    parent is resolved and checked under the root exactly as before; only a
+    link name is kept unresolved, so every non-link path is unchanged.
+    """
+    if type(path) is not str or path in ("", ".", "/"):
+        return _resolve_safe(path, root_id)
+    raw_text = path
+    try:
+        raw = Path(os.path.expanduser(raw_text))
+        name = raw.name
+        is_link = bool(name) and name not in (".", "..") and raw.is_symlink()
+    except (OSError, ValueError):
+        is_link = False
+    if not is_link:
+        return _resolve_safe(path, root_id)
+    parent = _resolve_safe(str(raw.parent), root_id)
+    entry = parent / name
+    if is_protected(entry):
+        raise api_error("files.path_protected")
+    return entry
+
+
 def delete_path(path: str, root_id: str | None = None) -> dict:
-    p = _resolve_safe(path, root_id)
+    p = _resolve_entry_safe(path, root_id)
     # never delete roots themselves
     for r in default_roots():
         resolved = _try_resolve(r["path"])
@@ -1203,7 +1232,10 @@ def _rename_no_clobber(src: Path, dest: Path) -> None:
     ``unlink`` is exclusive for files; directories use ``RENAME_EXCL``.
     """
     try:
-        directory = src.is_dir() and not src.is_symlink()
+        # A symlink takes the RENAME_EXCL path too: Darwin link(2) follows
+        # a symlink, so link+unlink turned a renamed link into a hard link
+        # to its target (and failed outright for a link to a directory).
+        directory = src.is_symlink() or src.is_dir()
     except OSError:
         directory = False
     if directory:
@@ -1218,7 +1250,7 @@ def _rename_no_clobber(src: Path, dest: Path) -> None:
 
 
 def rename_path(path: str, new_name: str, root_id: str | None = None) -> dict:
-    p = _resolve_safe(path, root_id)
+    p = _resolve_entry_safe(path, root_id)
     new_name = _clean_component(new_name)
     if not new_name or new_name in (".", ".."):
         raise api_error("files.bad_name")

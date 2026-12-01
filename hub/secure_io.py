@@ -18,6 +18,7 @@ import errno
 import fcntl
 import os
 import stat
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -131,6 +132,29 @@ def create_secret_text(path: Path | str, content: str, *, encoding: str = "utf-8
     return True
 
 
+#: One lock per staging path.  The tmp name is ``<name>.<pid>.tmp`` (the
+#: files deny-list and other tests pin that shape), so two threads of this
+#: process writing one file shared it: the second writer's O_EXCL failed and
+#: its cleanup unlinked the first writer's tmp, whose ``os.replace`` then
+#: raised -- both updates lost.  Serialising same-process writers per path
+#: keeps the name and the O_EXCL/NOFOLLOW refusal of a planted tmp.
+_stage_locks_guard = threading.Lock()
+_stage_locks: dict[str, threading.Lock] = {}
+
+
+def _stage_lock(tmp: Path) -> threading.Lock:
+    key = os.fspath(tmp)
+    with _stage_locks_guard:
+        lock = _stage_locks.get(key)
+        if lock is None:
+            if len(_stage_locks) > 4096:
+                # Bounded: drop idle entries rather than grow forever.
+                for k in [k for k, v in _stage_locks.items() if not v.locked()]:
+                    del _stage_locks[k]
+            lock = _stage_locks[key] = threading.Lock()
+        return lock
+
+
 def replace_secret_text(
     path: Path | str, content: str, *, encoding: str = "utf-8"
 ) -> Path:
@@ -144,20 +168,21 @@ def replace_secret_text(
     # Per-writer temp: a fixed "name.tmp" collides when two panel processes
     # save secrets concurrently (config save + credentials apply).
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    try:
-        # O_EXCL so a pre-created guessable tmp cannot be truncated and
-        # filled with the secret, then os.replace'd onto the live file.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, SECRET_MODE)
-        with os.fdopen(fd, "w", encoding=encoding) as fh:
-            fh.write(content)
-        os.replace(tmp, p)
-        os.chmod(p, SECRET_MODE)
-    except BaseException:
+    with _stage_lock(tmp):
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            # O_EXCL so a pre-created guessable tmp cannot be truncated and
+            # filled with the secret, then os.replace'd onto the live file.
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, SECRET_MODE)
+            with os.fdopen(fd, "w", encoding=encoding) as fh:
+                fh.write(content)
+            os.replace(tmp, p)
+            os.chmod(p, SECRET_MODE)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return p
 
 
@@ -177,21 +202,22 @@ def replace_bytes(
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            if fsync:
-                fh.flush()
-                os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, p)
-    except BaseException:
+    with _stage_lock(tmp):
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                if fsync:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            os.chmod(tmp, mode)
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return p
 
 

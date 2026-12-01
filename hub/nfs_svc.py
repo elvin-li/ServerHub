@@ -703,9 +703,16 @@ def _active_exports() -> list[dict]:
     return rows
 
 
-def check_exports() -> dict:
-    """Validate the live ``/etc/exports`` without changing anything."""
-    rc, out, err = _sh_triple([NFSD, "checkexports"], timeout=10)
+def check_exports(exports_file: Path | None = None) -> dict:
+    """Validate the live ``/etc/exports`` (or *exports_file*) without changing anything.
+
+    ``nfsd -F <file> checkexports`` is nfsd's own way to vet an alternate
+    table "prior to putting the changes in place" (nfsd(8)).
+    """
+    argv = [NFSD, "checkexports"]
+    if exports_file is not None:
+        argv = [NFSD, "-F", str(exports_file), "checkexports"]
+    rc, out, err = _sh_triple(argv, timeout=10)
     # Same or-seam as _nfsd_status: the bare ``out or err`` ran a leftover
     # ``__bool__`` bomb ahead of the laundering and 500'd GET /api/nfs.
     text = (_as_text(out) or _as_text(err)).strip()
@@ -808,6 +815,19 @@ def save_exports(entries: list[dict]) -> dict:
         # surrogate-bearing paths, and this is the second layer — render_line
         # is also what the panel displays, so the two must not disagree.
         return {"ok": False, "error": "failed", "message": _as_text(exc)[:200]}
+
+    # Vet the staged table before it replaces the live one.  The check used
+    # to run only after the install and ``nfsd update``: a table nfsd
+    # rejects (unknown -maproot user, a path it cannot resolve) went live
+    # and the working configuration it replaced was gone.  An nfsd that
+    # cannot be spawned at all is left to the install below to report.
+    staged = check_exports(_STAGE_PATH)
+    if not _truthy(staged.get("ok")) and _nfsd_on_disk():
+        return {
+            "ok": False,
+            "error": "invalid_exports",
+            "message": _as_text(staged.get("detail"))[:600] or "nfsd rejected the export table",
+        }
 
     # _admin_sequence (_admin_result inside): the raw run_admin_sequence
     # payload used to 500 this route at ``result.get("ok")`` — and a

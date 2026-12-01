@@ -32,7 +32,10 @@ from hub.config import cfg, update_settings
 from hub.macos_admin import run_admin
 from hub.paths import DATA_DIR, SMARTCTL
 from hub.secure_io import file_lock, replace_bytes
-from hub.util import cached_snapshot, fan_out, read_text_capped, safe_json_loads, sh, strftime_now
+from hub.util import (
+    cached_snapshot, fan_out, read_text_capped, safe_json_loads, sh, smartctl_readable,
+    strftime_now,
+)
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -248,7 +251,7 @@ def _raw_smartctl(argv: list[str], *, timeout: int) -> tuple[int, str, str]:
     rc, out, err = _spawn([SMARTCTL, *argv], timeout)
     rc, out, err = _rc_int(rc), _as_text(out), _as_text(err)
     blob = f"{out}\n{err}".lower()
-    if rc not in (0, 4) and any(
+    if not smartctl_readable(rc) and any(
         token in blob for token in ("permission", "operation not permitted", "access denied")
     ):
         rc, out, err = _spawn(["/usr/bin/sudo", "-n", SMARTCTL, *argv], timeout)
@@ -286,7 +289,7 @@ def device_type(device: str) -> tuple[str, ...]:
             return cached
         for flags in _DEVICE_TYPE_CANDIDATES:
             rc, out, err = _raw_smartctl([*flags, "-i", device], timeout=12)
-            if rc in (0, 4) and not _unsupported(out, err):
+            if smartctl_readable(_rc_int(rc)) and not _unsupported(out, err):
                 _device_type_cache[device] = flags
                 return flags
         _device_type_cache[device] = ()
@@ -382,7 +385,7 @@ def _spawn_missing(rc: int, out, err) -> bool:
     # _rc_int: this predicate takes raw ``sh`` answers, and an rc-subclass
     # ``__eq__`` bomb used to detonate the membership probe itself.
     rc = _rc_int(rc)
-    if rc in (0, 4):
+    if smartctl_readable(rc):
         return False
     out_t, err_t = _as_text(out), _as_text(err)
     if rc == -1 and (out_t.strip() == "not found" or err_t.strip() == "not found"):
@@ -544,7 +547,7 @@ def _capabilities(
     # will not talk to us at all" (every external enclosure on macOS) is not the
     # same as "the drive answered and says it has no self-test" (Apple NVMe), and
     # only the second one means the disk is fine but untestable.
-    no_access = _unsupported(out, err) or (rc not in (0, 4) and not text)
+    no_access = _unsupported(out, err) or (not smartctl_readable(_rc_int(rc)) and not text)
     selftest_unsupported = (
         "self-tests not supported" in log_blob or "self-test not supported" in lowered
     )
@@ -573,7 +576,7 @@ def _capabilities(
 
     del log_rc  # the log is read for its wording, not its exit status
     return {
-        "readable": not no_access and rc in (0, 4) and bool(text),
+        "readable": not no_access and smartctl_readable(_rc_int(rc)) and bool(text),
         "available": bool(supported),
         "supported": supported,
         "reason": reason,
@@ -679,7 +682,9 @@ def _selftest_log(device: str, selftest: tuple[int, str, str] | None = None) -> 
     rather than guessed values.
     """
     rc, out, _ = selftest if selftest is not None else _selftest_raw(device)
-    if rc not in (0, 4) or not out:
+    # Bit mask, not ``in (0, 4)``: a log holding a failed test makes smartctl
+    # exit with bit 7 (128) set, and that is the log this page must show.
+    if not smartctl_readable(_rc_int(rc)) or not out:
         return []
     rows: list[dict] = []
     for line in out.splitlines():
@@ -722,7 +727,7 @@ def _in_progress(device: str, caps_raw: tuple[int, str, str] | None = None) -> d
     """
     rc, out, _ = caps_raw if caps_raw is not None else _caps_raw(device)
     out = _as_text(out)
-    if rc not in (0, 4) or not out:
+    if not smartctl_readable(_rc_int(rc)) or not out:
         return {"running": False, "percent_remaining": None}
     m = re.search(r"Self-test routine in progress.*?(\d+)%\s*of test remaining", out, re.DOTALL | re.IGNORECASE)
     if not m:

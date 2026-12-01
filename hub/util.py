@@ -981,6 +981,29 @@ def _exc_text(exc, cap: int = 200) -> str:
     return text[: max(0, cap_n)]
 
 
+#: smartctl exit-status bits meaning the device could not be read at all
+#: (bit 0: command line did not parse, bit 1: device open failed).  Every
+#: other bit is a finding about a disk that *was* read: bit 2 some SMART
+#: command failed, bit 3 "SMART status check returned DISK FAILING", bits
+#: 4-7 threshold / error-log / self-test-log findings (smartctl(8)).
+SMARTCTL_UNREADABLE_BITS = 0b11
+SMARTCTL_DISK_FAILING_BIT = 0b1000
+
+
+def smartctl_readable(rc) -> bool:
+    """True when a smartctl exit status means the disk was read.
+
+    The status is a bit mask, so ``rc in (0, 4)`` is wrong: a drive whose
+    firmware reports FAILING exits 8 (usually 8|16|64), and one whose error
+    or self-test log holds entries exits 64/128 -- exactly the disks the
+    SMART pages and alerts exist for.  Negative (spawn sentinels, a junk rc
+    coerced to -255) and non-int values are unreadable.
+    """
+    if type(rc) is not int:
+        return False
+    return rc >= 0 and not rc & SMARTCTL_UNREADABLE_BITS
+
+
 def strftime_now(fmt: str, default: str = "") -> str:
     """``time.strftime`` of the current clock.
 

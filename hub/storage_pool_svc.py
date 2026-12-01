@@ -548,17 +548,48 @@ def _pick_target(members: list[dict], policy: str, counter: int = 0) -> str | No
     return max(usable, key=lambda m: m["avail_gb"])["mount"]
 
 
+def _disk_groups(members: list[dict]) -> list[tuple[float, float, float, list[str]]]:
+    """``(total, used, avail, mounts)`` per physical disk the members live on.
+
+    Two APFS volumes in one container each report the container's size and
+    the same free space, and two partitions of one disk die with that disk:
+    neither is an independent member.  Grouping is storage_svc's own
+    (``aggregate_capacity``), so the pool and the storage page agree.  A
+    member without a disk id stands alone.
+    """
+    from hub import storage_svc
+
+    try:
+        agg = storage_svc.aggregate_capacity(members)
+        groups = agg.get("groups") or []
+        out = []
+        for g in groups:
+            out.append((
+                _json_gb(g.get("total_gb")), _json_gb(g.get("used_gb")),
+                _json_gb(g.get("avail_gb")), [str(m) for m in g.get("mounts") or []],
+            ))
+        if sum(len(g[3]) for g in out) == len(members):
+            return out
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    return [(m["total_gb"], m["used_gb"], m["avail_gb"], [m["mount"]]) for m in members]
+
+
 def _summarise(members: list[dict]) -> dict:
     """Pool totals.
 
     Capacity adds up because members are independent, but the largest single
     file the pool can accept is bounded by the *biggest single member's* free
     space — not by the sum.  Reporting only the sum is how a JBOD union
-    surprises people, so both numbers are returned.
+    surprises people, so both numbers are returned.  Members sharing one
+    disk/container are counted once (see :func:`_disk_groups`).
     """
-    total = _json_gb(sum(m["total_gb"] for m in members))
-    used = _json_gb(sum(m["used_gb"] for m in members))
-    avail = _json_gb(sum(m["avail_gb"] for m in members))
+    groups = _disk_groups(members)
+    total = _json_gb(sum(g[0] for g in groups))
+    used = _json_gb(sum(g[1] for g in groups))
+    avail = _json_gb(sum(g[2] for g in groups))
     largest_single_write = _json_gb(
         max((m["avail_gb"] for m in members), default=0.0)
     )
@@ -580,19 +611,28 @@ def _fault_model(members: list[dict]) -> list[dict]:
     """Per-member blast radius, stated in the units the operator cares about.
 
     The point of the whole design: this table would read "all data lost" for
-    every row under RAID0 or an APFS volume group.
+    every row under RAID0 or an APFS volume group.  Losing a member's disk
+    loses every member on that disk, so survivors and ``other_members_affected``
+    are computed per disk, not per mount.
     """
-    total = _json_gb(sum(m["total_gb"] for m in members))
+    groups = _disk_groups(members)
+    total = _json_gb(sum(g[0] for g in groups))
+    by_mount = {}
+    for g in groups:
+        for mount in g[3]:
+            by_mount[mount] = g
     rows = []
     for m in members:
+        g = by_mount.get(m["mount"]) or (m["total_gb"], m["used_gb"], m["avail_gb"], [m["mount"]])
         rows.append(
             {
                 "mount": m["mount"],
                 "disk_id": m["disk_id"],
                 "at_risk_gb": _json_gb(m["used_gb"]),
-                "survives_gb": _json_gb(total - m["total_gb"]),
-                # Spelled out rather than implied: independence is the feature.
-                "other_members_affected": False,
+                "survives_gb": _json_gb(total - g[0]),
+                # Spelled out rather than implied: independence is the feature,
+                # and members sharing one disk do not have it.
+                "other_members_affected": len(g[3]) > 1,
             }
         )
     return rows

@@ -122,7 +122,10 @@ def api_nfs_save(body: NfsSaveBody, request: Request):
     # An nfsd confirmed vanished by a fresh disk probe answers the coded 503,
     # not the generic 500 "the privileged macOS operation failed" that sends
     # the operator back to a password dialog that cannot help.
-    return raise_service_error(result, {"nfsd_missing": "nfs.nfsd_missing"})
+    return raise_service_error(result, {
+        "nfsd_missing": "nfs.nfsd_missing",
+        "invalid_exports": "nfs.invalid_exports",
+    })
 
 
 @router.post("/api/nfs/server")

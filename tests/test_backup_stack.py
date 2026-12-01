@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -339,6 +340,41 @@ class StartupRecoveryTests(_Harness):
             recovered = backups.recover_interrupted_stack_backups()
         self.assertIs(recovered[0]["started"], True)
         self.assertFalse(backups._inflight_marker("photoprism").exists())
+
+    def test_marker_of_a_backup_running_now_is_left_to_that_backup(self):
+        """Recovery runs on a thread beside the scheduler.  A backup of the
+        same stack that started meanwhile owns the (same-named) marker: a
+        compose start would bring the stack up mid-archive, and unlinking
+        the marker would lose the record if the panel then died."""
+        backups._write_inflight("photoprism", str(self.compose_path))
+        lock = backups._job_locks.setdefault("appdata:photoprism", threading.Lock())
+        self.assertTrue(lock.acquire(blocking=False))
+        try:
+            with mock.patch("hub.alerts.emit_alert") as emit:
+                recovered = backups.recover_interrupted_stack_backups()
+        finally:
+            lock.release()
+        self.assertEqual(recovered, [])
+        self.assertEqual(self.calls, [], "no compose start mid-backup")
+        emit.assert_not_called()
+        self.assertTrue(backups._inflight_marker("photoprism").exists())
+
+    def test_recovery_holds_the_stack_lock_while_it_starts(self):
+        backups._write_inflight("photoprism", str(self.compose_path))
+        held = []
+        original = backups._run_argv
+
+        def probe(argv, **kwargs):
+            lock = backups._job_locks.get("appdata:photoprism")
+            held.append(lock is not None and lock.locked())
+            return original(argv, **kwargs)
+
+        with mock.patch.object(backups, "_run_argv", probe), \
+                mock.patch("hub.alerts.emit_alert"):
+            recovered = backups.recover_interrupted_stack_backups()
+        self.assertIs(recovered[0]["started"], True)
+        self.assertEqual(held, [True])
+        self.assertFalse(backups._job_locks["appdata:photoprism"].locked())
 
 
 class StackMountsJsonTests(unittest.TestCase):

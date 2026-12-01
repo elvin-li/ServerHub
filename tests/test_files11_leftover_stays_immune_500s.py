@@ -316,7 +316,10 @@ class FilesystemLeftoverStaysImmuneTests(_FilesSandbox):
             json={"path": str(self.root / "loop_a"), "new_name": "z", "root_id": "r"},
         )
         _assert_below_500(self, resp, "rename loop")
-        self.assertGreaterEqual(resp.status_code, 400)
+        # A looping link is still a directory entry: rename acts on the link
+        # itself (never on what it points at), so renaming it succeeds.
+        self.assertEqual(resp.status_code, 200, resp.text[:300])
+        self.assertTrue((self.root / "z").is_symlink())
 
     def test_deleting_the_fifo_succeeds_without_opening_it(self):
         resp = client().post(
