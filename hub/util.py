@@ -837,6 +837,86 @@ def _exe_missing(cmd, shell: bool = False) -> bool:
     return True
 
 
+#: Read probes that only time out when the host is stalled (``ps``, ``diskutil
+#: info``, ``top``, ``ifconfig`` ...).  After a timeout the same argv is not
+#: spawned again for a growing hold, so a wedged host is not hammered by every
+#: poll: serverhub.err.log showed ``ps aux`` x23, ``diskutil info`` x20 and
+#: ``top -l`` x7 timeouts.  Answered as a timeout, exactly what the spawn would
+#: have returned.  Reads only; actions (launchctl, docker ...) are never held.
+_PROBE_HOLD_FIRST = 20.0
+_PROBE_HOLD_MAX = 300.0
+_PROBE_HOLD_SWEEP_AT = 256
+_probe_clock = time.monotonic
+_probe_lock = threading.Lock()
+_probe_hold: dict[tuple[str, ...], tuple[float, int]] = {}
+_PROBE_ANY = frozenset({"ps", "top", "ifconfig"})
+_PROBE_VERB = {
+    "diskutil": ("info",),
+    "ipconfig": ("getifaddr",),
+    "utmctl": ("list",),
+    "orbctl": ("list",),
+    "orb": ("list",),
+    "networksetup": ("-listallhardwareports", "-listnetworkserviceorder",
+                     "-getairportpower"),
+}
+
+
+def _probe_key(cmd) -> tuple[str, ...] | None:
+    if not _isinst(cmd, (list, tuple)) or not cmd:
+        return None
+    if not all(_isinst(part, str) for part in cmd):
+        return None
+    base = os.path.basename(cmd[0])
+    if base in _PROBE_ANY:
+        return tuple(cmd)
+    if base == "brew":
+        return tuple(cmd) if tuple(cmd[1:3]) == ("services", "list") else None
+    if base == "cloudflared":
+        return tuple(cmd) if tuple(cmd[1:3]) == ("tunnel", "list") else None
+    verbs = _PROBE_VERB.get(base)
+    if verbs and len(cmd) > 1 and cmd[1] in verbs:
+        return tuple(cmd)
+    return None
+
+
+def _probe_held(cmd) -> bool:
+    """True while *cmd* is a read probe that timed out recently."""
+    if not _probe_hold:
+        return False
+    key = _probe_key(cmd)
+    if key is None:
+        return False
+    with _probe_lock:
+        entry = _probe_hold.get(key)
+        return entry is not None and _probe_clock() < entry[0]
+
+
+def _probe_timed_out(cmd) -> None:
+    key = _probe_key(cmd)
+    if key is None:
+        return
+    now = _probe_clock()
+    with _probe_lock:
+        entry = _probe_hold.get(key)
+        streak = (entry[1] if entry else 0) + 1
+        hold = min(_PROBE_HOLD_FIRST * (2 ** (streak - 1)), _PROBE_HOLD_MAX)
+        if len(_probe_hold) > _PROBE_HOLD_SWEEP_AT:
+            for spent, (until, _n) in list(_probe_hold.items()):
+                if until <= now - _PROBE_HOLD_MAX:
+                    del _probe_hold[spent]
+        _probe_hold[key] = (now + hold, streak)
+
+
+def _probe_ok(cmd) -> None:
+    if not _probe_hold:
+        return
+    key = _probe_key(cmd)
+    if key is None:
+        return
+    with _probe_lock:
+        _probe_hold.pop(key, None)
+
+
 def _exc_text(exc, cap: int = 200) -> str:
     """Exception text that cannot RecursionError leftover ``str(e)`` or UTF-8 500."""
     if exc is None:
@@ -1309,15 +1389,19 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
     if runner is None and subprocess.run is _ORIG_SUBPROCESS_RUN:
         if _exe_missing(argv):
             return -1, b"", b"not found"
+        if _probe_held(argv):
+            return -1, b"", b"timeout"
         try:
             rc, out_b, _, truncated = _run_pipe_bounded(
                 argv, timeout=timeout, env=utf8_env(),
                 merge_stderr=False, mode="head", cap=cap, detect_truncation=True,
             )
+            _probe_ok(argv)
             if truncated:
                 return -1, b"", b"truncated"
             return rc, out_b, b""
         except subprocess.TimeoutExpired:
+            _probe_timed_out(argv)
             _log_once("timeout", cmd, "command timed out: %s")
             return -1, b"", b"timeout"
         except FileNotFoundError:
@@ -1546,8 +1630,11 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
             if verb == "list":
                 return 0, "UUID                                 Status   Name", ""
             return 1, "", "UTM is not running"
-    if subprocess.run is _ORIG_SUBPROCESS_RUN and _exe_missing(cmd, shell):
-        return -1, "", "not found"
+    if subprocess.run is _ORIG_SUBPROCESS_RUN and not shell:
+        if _exe_missing(cmd, shell):
+            return -1, "", "not found"
+        if _probe_held(cmd):
+            return -1, "", "timeout"
     try:
         spawn_counts.record(cmd, shell=shell)
     except _CONTROL_FLOW:
@@ -1560,12 +1647,16 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
                 cmd, timeout=timeout, shell=shell, env=utf8_env(env),
                 merge_stderr=False, mode="head", cap=_SH_CAP,
             )
+            if not shell:
+                _probe_ok(cmd)
             return (
                 rc,
                 out_b.decode("utf-8", "replace").strip(),
                 err_b.decode("utf-8", "replace").strip(),
             )
         except subprocess.TimeoutExpired:
+            if not shell:
+                _probe_timed_out(cmd)
             _log_once("timeout", cmd, "command timed out: %s")
             return -1, "", "timeout"
         except FileNotFoundError:
