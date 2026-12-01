@@ -56,7 +56,11 @@ class AlertsAuditPathEioTests(unittest.TestCase):
 
     def test_load_state_exists_eio_does_not_500(self):
         """Dying-mount ``STATE_FILE.exists`` EIO used to 500 POST /api/alerts/check."""
-        with mock.patch.object(Path, "exists", side_effect=EIO):
+        # _load_state stats the file directly (Path.exists would re-raise EIO),
+        # so EIO is injected at os.stat.  Patching Path.exists left the real
+        # alert_state.json in the shared test state dir readable, and the answer
+        # then depended on which test wrote it first.
+        with mock.patch.object(alerts.os, "stat", side_effect=EIO):
             self.assertEqual(alerts._load_state(), {})
 
     def test_audit_recent_exists_eio_does_not_500(self):
