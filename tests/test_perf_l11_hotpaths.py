@@ -153,7 +153,7 @@ def _deep(n):
 
 class JsonableShortcutTests(unittest.TestCase):
     def _each(self, fn):
-        for v in _VALUES + [_deep(30), _deep(40), {"k": _deep(35)}]:
+        for v in _VALUES + [_deep(30), _deep(40), {"k": _deep(35)}] + [_nested_dict(n) for n in (29, 30, 31, 32, 33, 34)]:
             want = fn(_subclassed(v))
             got = fn(v)
             self.assertEqual(repr(got), repr(want), repr(v)[:80])
@@ -337,6 +337,86 @@ class HistoryOlderRowSkipTests(unittest.TestCase):
         self.assertFalse(metrics._row_older_than('{"t":1000000000,"t":3000000000}', 2000000000))
         self.assertFalse(metrics._row_older_than('{"t":2000000000,"a":1}', 2000000000))
         self.assertFalse(metrics._row_older_than('{"a":1,"t":1000000000}', 2000000000))
+
+
+def _reference_aggregate_window(rows, window_start):
+    """``metrics_rollup._aggregate_window`` before the inline number reads."""
+    mr = metrics_rollup
+    sums, weights, maxes = {}, {}, {}
+    total_n = 0
+    for row in rows:
+        w = mr._finite_num(row.get("n", 1))
+        w = int(w) if w is not None and w > 0 else 1
+        total_n += w
+        for key, val in row.items():
+            if not mr._isinst(key, str):
+                continue
+            if type(key) is not str:
+                try:
+                    key = str(key)
+                except BaseException:
+                    continue
+            if key in ("t", "n") or key.endswith("_max"):
+                continue
+            num = mr._finite_num(val)
+            if num is None:
+                continue
+            sums[key] = sums.get(key, 0.0) + num * w
+            weights[key] = weights.get(key, 0.0) + w
+            peak = mr._finite_num(row.get(f"{key}_max", num))
+            if peak is None:
+                peak = num
+            if key not in maxes or peak > maxes[key]:
+                maxes[key] = peak
+    out = {"t": int(window_start), "n": total_n}
+    for key in sums:
+        out[key] = mr._round(sums[key] / weights[key])
+        out[f"{key}_max"] = mr._round(maxes[key])
+    return out
+
+
+class AggregateWindowTests(unittest.TestCase):
+    def _rows(self):
+        rng = random.Random(3)
+        cells = [None, True, False, 0, 3, -2, 10**30, 10**400, 0.0, -0.0, 1.5, 999.994, 1234.5678, 5e9,
+                 float("nan"), _INF, -_INF, "", "12", " 1.5 ", "x", [], {}, _I(4), _F(2.5), _S("7")]
+        keys = ["load1", "cpu_used_pct", "net_rx_bps", "mem_free_pct", "x", "t", "n", "a_max", "gpu_util_pct"]
+        rows = []
+        for _ in range(120):
+            row = {"t": 1767000000 + rng.randint(0, 1000)}
+            for k in rng.sample(keys, rng.randint(0, len(keys))):
+                row[k] = rng.choice(cells)
+            for k in ("load1", "cpu_used_pct", "net_rx_bps"):
+                if rng.random() < 0.5:
+                    row[k + "_max"] = rng.choice(cells)
+            if rng.random() < 0.4:
+                row["n"] = rng.choice([1, 2, 5, 0, -3, 2.5, "4", None, True, float("nan")])
+            if rng.random() < 0.05:
+                row[_S("odd")] = 1.5
+                row[7] = 2.5
+            rows.append(row)
+        return rows
+
+    def test_matches_the_reference_for_every_grouping(self):
+        rows = self._rows()
+        for size in (1, 2, 3, 7, 40, 120):
+            for start in range(0, len(rows), size):
+                group = rows[start:start + size]
+                got = metrics_rollup._aggregate_window(group, 1767000000)
+                want = _reference_aggregate_window(group, 1767000000)
+                self.assertEqual(repr(got), repr(want), (size, start))
+
+    def test_decimate_unchanged(self):
+        rows = [{"t": 1767000000 + i * 300, "load1": (i % 7) * 0.5, "net_rx_bps": i * 1000.5,
+                 "load1_max": (i % 7) * 0.75, "n": 1} for i in range(2016)]
+        got = metrics_rollup._decimate(rows, 1767000000, 1767000000 + 604800, 1500)
+        by_ref = {}
+        span = 604800
+        bucket = -(-span // 1500)
+        for r in rows:
+            by_ref.setdefault((r["t"] - 1767000000) // bucket, []).append(r)
+        want = [_reference_aggregate_window(g, 1767000000 + i * bucket) for i, g in sorted(by_ref.items())]
+        self.assertEqual(json.dumps(got), json.dumps(want))
 
 
 if __name__ == "__main__":
