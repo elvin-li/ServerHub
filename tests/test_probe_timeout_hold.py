@@ -138,3 +138,22 @@ class ProbeHoldTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KickstartTimeoutIsReportedTests(unittest.TestCase):
+    def test_actions_launchctl_names_the_command_that_timed_out(self):
+        from hub import actions
+
+        with patch.object(actions, "sh", return_value=(-1, "", "timeout")), \
+                patch.object(actions, "invalidate_launchd"):
+            rc, _, err = actions._launchctl(["kickstart", "-k", "gui/501/x"])
+        self.assertEqual(rc, -1)
+        self.assertEqual(err, "launchctl kickstart timed out after 10s")
+
+    def test_other_failures_pass_through(self):
+        from hub import actions
+
+        with patch.object(actions, "sh", return_value=(113, "", "Could not find service")), \
+                patch.object(actions, "invalidate_launchd"):
+            self.assertEqual(actions._launchctl(["kickstart", "x"]),
+                             (113, "", "Could not find service"))
