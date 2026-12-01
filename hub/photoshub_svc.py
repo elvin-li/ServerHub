@@ -864,8 +864,24 @@ def remove_from_pending(ids: list[str]) -> dict:
     album_id = _pending_album_id(_pending_album_name())
     if not album_id:
         raise api_error("photoshub.album_missing")
-    _immich_api("DELETE", f"/api/albums/{album_id}/assets", {"ids": clean})
-    return {"removed": len(clean), "album_id": album_id}
+    answer = _immich_api("DELETE", f"/api/albums/{album_id}/assets", {"ids": clean})
+    # Immich answers one ``{id, success, error}`` row per asset; a refused id
+    # (not_found, no_permission) used to be counted — and audited — as
+    # removed.  No list (an older Immich's empty 2xx) trusts the status.
+    failed = []
+    if isinstance(answer, list):
+        wanted = set(clean)
+        for row in answer:
+            if not isinstance(row, dict) or row.get("success") is not False:
+                continue
+            rid = _as_text(row.get("id")).strip()
+            if rid in wanted:
+                failed.append({"id": rid, "error": _as_text(row.get("error"))[:60] or "failed"})
+    removed = len(clean) - len(failed)
+    if clean and removed <= 0:
+        reasons = sorted({f["error"] for f in failed})
+        raise api_error("photoshub.remove_failed", detail=", ".join(reasons)[:160])
+    return {"removed": removed, "failed": failed, "album_id": album_id}
 
 
 def _rc_int(rc: Any) -> Any:
