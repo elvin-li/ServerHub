@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from hub import audit, auth, files_svc
@@ -90,7 +91,11 @@ async def files_upload(
     file: UploadFile = File(...),
 ):
     result = await files_svc.upload(path, file, root_id=root_id)
-    _audit_write(request, "upload", path=path, name=file.filename or "")
+    # audit.record takes a file lock and appends to disk: worker thread, so a
+    # contended trail cannot stall the event loop.
+    await run_in_threadpool(
+        _audit_write, request, "upload", path=path, name=file.filename or ""
+    )
     return result
 
 

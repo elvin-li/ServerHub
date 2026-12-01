@@ -231,6 +231,69 @@ def _sync_reap(proc: subprocess.Popen | None) -> int | None:
         return proc.poll()
 
 
+def _spawn_pty(argv: list[str], cwd: str | None, cols: int, rows: int,
+               start_entry: dict) -> tuple[int, subprocess.Popen[bytes]]:
+    """Open the PTY, start the child and audit ``pty_start`` (blocking).
+
+    Runs in a worker thread: ``fork``/``exec`` with ``close_fds`` takes tens of
+    milliseconds on a loaded host and the audit append waits on a file lock;
+    inline on the event loop either one stalls every other request.  On any
+    failure the fds opened here are closed and a started child is killed and
+    reaped before the exception propagates, so the caller owns nothing.
+    """
+    master_fd = slave_fd = -1
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        master_fd, slave_fd = pty.openpty()
+        _set_size(master_fd, cols, rows)
+        env = terminal_svc._color_env()
+        env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor"})
+        proc = subprocess.Popen(
+            argv,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        os.set_blocking(master_fd, False)
+        terminal_svc._audit(start_entry)
+        return master_fd, proc
+    except BaseException:
+        for fd in (master_fd, slave_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if proc is not None:
+            _sync_reap(proc)
+        raise
+
+
+def _discard_spawn(fut: "asyncio.Future") -> None:
+    """Done-callback for a spawn whose awaiting handler was cancelled.
+
+    A worker thread cannot be interrupted, so a child it started after the
+    handler went away has no owner: close its fd and reap it here.
+    """
+    try:
+        if fut.cancelled() or fut.exception() is not None:
+            return
+        master_fd, proc = fut.result()
+    except BaseException:
+        return
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    _sync_reap(proc)
+
+
 async def terminal_websocket(websocket: WebSocket) -> None:
     authenticated = await authenticate_websocket(websocket)
     if authenticated is None:
@@ -243,7 +306,10 @@ async def terminal_websocket(websocket: WebSocket) -> None:
     cols = _bounded_int(websocket.query_params.get("cols"), 100, 20, MAX_COLS)
     rows = _bounded_int(websocket.query_params.get("rows"), 30, 5, MAX_ROWS)
     try:
-        argv, cwd = _argv(target, container, shell)
+        # Worker thread: it stats the shell, the working directory and the
+        # config, and a configured cwd on a spun-down external drive blocks
+        # for the whole spin-up.
+        argv, cwd = await asyncio.to_thread(_argv, target, container, shell)
     except PermissionError as exc:
         await _reject(websocket, 4403, exc_detail(exc))
         return
@@ -267,27 +333,19 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         # Inside the try: a client that vanishes (or a cancellation that
         # lands) during the accept must still release the reservation.
         await websocket.accept()
-        master_fd, slave_fd = pty.openpty()
-        _set_size(master_fd, cols, rows)
-        env = terminal_svc._color_env()
-        env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor"})
-        proc = subprocess.Popen(
-            argv,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=cwd,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
-        os.close(slave_fd)
-        slave_fd = -1
-        os.set_blocking(master_fd, False)
-        terminal_svc._audit({
-            "ts": terminal_svc._now(), "event": "pty_start", "session": session.session_id,
-            "target": target, "container": container, "who": user,
-        })
+        spawn = asyncio.ensure_future(asyncio.to_thread(
+            _spawn_pty, argv, cwd, cols, rows,
+            {
+                "ts": terminal_svc._now(), "event": "pty_start",
+                "session": session.session_id, "target": target,
+                "container": container, "who": user,
+            },
+        ))
+        try:
+            master_fd, proc = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            spawn.add_done_callback(_discard_spawn)
+            raise
         await websocket.send_json({
             "type": "ready", "session": session.session_id,
             "target": target, "container": container,
@@ -483,7 +541,10 @@ async def terminal_websocket(websocket: WebSocket) -> None:
             # propagate — the reservation and the child must not outlive it.
             _finish(_sync_reap(proc))
             raise
-        _finish(rc)
+        # pty_end appends under the audit file lock; keep that wait off the
+        # event loop.  A cancellation landing here cannot lose the bookkeeping:
+        # the worker thread still runs ``_finish`` to completion.
+        await asyncio.to_thread(_finish, rc)
         try:
             await websocket.close(code=1000 if close_reason == "process_exit" else 1001)
         except _CONTROL_FLOW:
