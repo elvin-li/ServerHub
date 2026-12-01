@@ -1304,6 +1304,32 @@ def _system_prompt(snapshot: dict, locale: str) -> str:
     )
 
 
+def _fitted_system_prompt(snapshot: dict, locale: str, cap: int) -> str:
+    """:func:`_system_prompt` trimmed to *cap* characters.
+
+    ``ollama_svc.chat`` refuses any message over its per-message cap, and
+    :func:`_run_llm` turns that refusal into the template brief.  Eight long
+    problem rows pushed the prompt past the cap, so a host with many failing
+    services never got a model answer.  The tail problems go first (counts
+    still say how many there are); a hard cut is the last resort.
+    """
+    text = _system_prompt(snapshot, locale)
+    if len(text) <= cap or not _isa(snapshot, dict):
+        return text[:cap]
+    try:
+        trimmed = dict(dict.items(snapshot))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return text[:cap]
+    problems = _list_rows(_dget(trimmed, "problems"))
+    while problems and len(text) > cap:
+        problems = problems[:-1]
+        trimmed["problems"] = problems
+        text = _system_prompt(trimmed, locale)
+    return text[:cap]
+
+
 def _brief_user_prompt() -> str:
     return (
         "Write a system-status brief from the snapshot. Overall first, then "
@@ -1326,7 +1352,10 @@ def _run_llm(user_text: str, locale: str, snapshot: dict, history: list[dict] | 
         model = _pick_model()
         if not model:
             return {}
-        messages = [{"role": "system", "content": _system_prompt(snapshot, locale)}]
+        messages = [{
+            "role": "system",
+            "content": _fitted_system_prompt(snapshot, locale, ollama_svc.MAX_PROMPT_CHARS),
+        }]
         raw_hist = _list_rows(history)
         for raw in raw_hist[-MAX_HISTORY:]:
             if not _isa(raw, dict):
