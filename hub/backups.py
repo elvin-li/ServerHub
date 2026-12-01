@@ -253,9 +253,10 @@ def _prune(pattern: str, retain: int = RETAIN) -> None:
     module did not write -- other tooling's pre-images, a large manual dump -- and
     a wide glob would delete them.
 
-    Sorting by name rather than mtime is sound because the stamp is a fixed-width
-    ``%Y%m%d_%H%M%S``, so lexicographic and chronological order coincide; the same
-    reasoning the services.yaml rotation in hub/config.py relies on.
+    Ranking by the stamp rather than mtime is sound because the stamp is a
+    fixed-width ``%Y%m%d_%H%M%S``, so lexicographic and chronological order
+    coincide; the same reasoning the services.yaml rotation in hub/config.py
+    relies on.  Only exact ``<head><stamp>[-N]<tail>`` names are ranked.
 
     Called only after a run has been judged successful, so a failing job can never
     rotate away the last good copy.  Removals are logged: a backup disappearing is
@@ -265,10 +266,30 @@ def _prune(pattern: str, retain: int = RETAIN) -> None:
         retain = max(1, int(retain))
     except (TypeError, ValueError, OverflowError):
         retain = RETAIN
+    # The glob alone is too wide: pg target ids may contain ``_``, so
+    # ``teslamate_*.sql.bak`` also matched ``teslamate_old_<stamp>.sql.bak``,
+    # and those name-sorted above every real stamp -- a successful dump
+    # deleted itself and kept the other target's files.  Only names that
+    # are exactly ``<head><stamp>[-N]<tail>`` are this job's artefacts;
+    # anything else (a hand-named copy, another target) is left alone and
+    # not counted.  The ``-N`` collision suffix from _private_dest ranks
+    # after its base and numerically (``-10`` after ``-2``).
+    head, star, tail = Path(pattern).name.partition("*")
+    if not star:
+        return
+    own = re.compile(
+        re.escape(head) + r"(\d{8}_\d{6})(?:-([1-9]\d{0,5}))?" + re.escape(tail)
+    )
+    ranked = []
     try:
-        found = sorted(BACKUP_ROOT.glob(pattern), reverse=True)
+        for path in BACKUP_ROOT.glob(pattern):
+            m = own.fullmatch(path.name)
+            if m is not None:
+                ranked.append(((m.group(1), int(m.group(2) or 1)), path))
     except OSError:
         return
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    found = [path for _key, path in ranked]
     for old in found[retain:]:
         try:
             old.unlink()
@@ -941,7 +962,10 @@ def restore_hint(name: str) -> str:
     for prefix, template in _RESTORE_HINTS:
         if name.startswith(prefix):
             return template
-    for target in pg_targets():
+    # Longest id first: ``teslamate_old_<stamp>`` also starts with
+    # ``teslamate_``, and the hint carries ``--clean`` -- restoring one
+    # target's dump into another target's database is not a hint.
+    for target in sorted(pg_targets(), key=lambda t: len(t["id"]), reverse=True):
         if name.startswith(f"{target['id']}_"):
             port = "" if target["port"] == 5432 else f" -p {target['port']}"
             return (
