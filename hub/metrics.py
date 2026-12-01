@@ -14,6 +14,9 @@ from hub.util import safe_json_loads, sh, tail_file_lines
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_INF = float("inf")
+#: ``str(n)`` cannot reach the digit cap for |n| below this.
+_SMALL_INT = 10**15
 
 
 def _isinst(value, types) -> bool:
@@ -341,6 +344,9 @@ def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
     if value is None:
         return ""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")
@@ -409,6 +415,19 @@ def _jsonable(value, depth: int = 0):
         return None
     if value is None or type(value) is bool:
         return value
+    # Exact JSON types (everything json.loads produces) skip the subclass
+    # guards below; the answers are the ones those branches give.
+    kind = type(value)
+    if kind is float:
+        if value != value or value == _INF or value == -_INF:
+            return None
+        return value
+    if kind is int and -_SMALL_INT < value < _SMALL_INT:
+        return value  # far below CPython's int->str digit cap
+    if kind is str:
+        return value if value.isascii() else _utf8_text(value)
+    if kind is list:
+        return [_jsonable(v, depth + 1) for v in value]
     if _isinst(value, int):
         if type(value) is not int:
             try:
@@ -456,7 +475,7 @@ def _jsonable(value, depth: int = 0):
                 return None
         out = {}
         for k, v in value.items():
-            if not _isinst(k, (str, bytes, bytearray)):
+            if type(k) is not str and not _isinst(k, (str, bytes, bytearray)):
                 try:
                     k = str(k)
                 except _CONTROL_FLOW:
@@ -603,6 +622,26 @@ def latest_sample() -> dict | None:
     return None
 
 
+#: A row whose first key is an integer ``t`` (what the sampler writes).
+_T_PREFIX_RE = re.compile(r'\{\s*"t"\s*:\s*(\d{9,10})\s*[,}]')
+
+
+def _row_older_than(line: str, cutoff: int) -> bool:
+    """True when *line* is certainly a row the window drops, without parsing it.
+
+    Only a line that starts with an integer ``t`` below *cutoff*, holds no
+    other ``"t"`` token (a duplicate key would override it in ``json.loads``)
+    and no backslash escape (``"\\u0074"`` is the same key) qualifies.  Such
+    a row fails the ``t >= cutoff`` test whether or not the rest of the line
+    parses, so skipping it changes nothing.  The file keeps 2880 rows, a
+    one-hour window needs 40.
+    """
+    m = _T_PREFIX_RE.match(line)
+    if m is None or int(m.group(1)) >= cutoff:
+        return False
+    return line.count('"t"') == 1 and "\\" not in line
+
+
 def history(minutes: int = 60) -> list:
     # include buffered points not yet on disk
     now = sample_ts(time.time()) or 0
@@ -628,6 +667,8 @@ def history(minutes: int = 60) -> list:
                 METRICS_FILE, MAX_POINTS, max_bytes=4 * 1024 * 1024
             ):
                 if not line.strip():
+                    continue
+                if _row_older_than(line, cutoff):
                     continue
                 try:
                     o = safe_json_loads(line)

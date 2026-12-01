@@ -14,6 +14,9 @@ from hub.util import safe_json_loads, sh
 SENSITIVE = re.compile(r"(PASSWORD|SECRET|TOKEN|API_KEY|KEY|PASS|CREDENTIAL)", re.I)
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_INF = float("inf")
+#: ``str(n)`` cannot reach the digit cap for |n| below this.
+_SMALL_INT = 10**15
 
 
 def _isa(value, kinds) -> bool:
@@ -59,6 +62,9 @@ def _decode_bytes(value) -> str:
 
 def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")
@@ -167,6 +173,14 @@ def _jsonable(value, depth: int = 0):
     # unbound coercion (the jobs/scheduler_svc convention).
     if value is None or type(value) is bool:
         return value
+    # Exact JSON scalars answer what the guarded arms below answer for them.
+    kind = type(value)
+    if kind is str:
+        return _utf8_text(value)
+    if kind is float:
+        return value if value == value and value != _INF and value != -_INF else None
+    if kind is int and -_SMALL_INT < value < _SMALL_INT:
+        return value  # far below CPython's int->str digit cap
     if _isa(value, int):
         if type(value) is not int:
             try:
@@ -227,14 +241,14 @@ def _jsonable(value, depth: int = 0):
         for k, v in value.items():
             # _isa on the key gates too: a ``__class__``-property-bomb KEY
             # in a poisoned row detonated the bytes gate the same way.
-            if _isa(k, (bytes, bytearray)):
+            if type(k) is not str and _isa(k, (bytes, bytearray)):
                 try:
                     k = _decode_bytes(k)
                 except _CONTROL_FLOW:
                     raise
                 except BaseException:
                     continue
-            elif not _isa(k, str):
+            elif type(k) is not str and not _isa(k, str):
                 try:
                     k = str(k)
                 except _CONTROL_FLOW:

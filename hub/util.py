@@ -679,6 +679,22 @@ def json_nesting_exceeds(raw, max_depth: int = JSON_MAX_DEPTH) -> bool:
         )
     else:
         return False
+    # Depth never exceeds the number of opening brackets, quoted or not, so a
+    # document with no more than *limit* of them cannot nest too deep.  Two C
+    # scans replace the per-character loop for every ordinary row.  Unbound
+    # base ``count`` (a subclass override or a lying ``__class__`` falls
+    # through to the full scan below, which behaves as before).
+    try:
+        if quote == _STR_QUOTE:
+            total = str.count(data, "{") + str.count(data, "[")
+        else:
+            total = bytes.count(data, b"{") + bytes.count(data, b"[")
+        if total <= limit:
+            return False
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     depth = 0
     in_str = False
     escape = False

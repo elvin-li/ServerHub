@@ -50,6 +50,9 @@ def _isinst(value, types) -> bool:
 
 def _as_text(value) -> str:
     """``ps`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 sensors/Tools JSON."""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     if value is None:
         return ""
     for base in (bytes, bytearray):
