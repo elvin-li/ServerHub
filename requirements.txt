@@ -10,21 +10,21 @@
 # Requires Python 3.10 or newer.
 
 # ── Web panel (hub/, app.py) ──────────────────────────────────────────────────
-fastapi~=0.139.2
-uvicorn~=0.51.0
-pydantic~=2.13.4
-pyyaml~=6.0.3
-python-multipart~=0.0.32
+fastapi~=0.165.0
+uvicorn~=0.55.0
+pydantic~=2.14.4
+pyyaml~=6.0.4
+python-multipart~=0.0.34
 # Interactive terminal transport. Exact pin keeps WebSocket protocol behavior stable.
-websockets==15.0.1
+websockets==17.4
 
 # ── Tests (FastAPI / Starlette TestClient) ───────────────────────────────────
 # Not imported by the panel.  Starlette 1.x's test client loads this extra.
-httpx2~=2.10.0
+httpx2~=2.17.0
 
 # ── Menu-bar app (menubar.py) ────────────────────────────────────────────────
 # macOS only.  Previously missing entirely, so a fresh venv could not start the
 # menu bar: `import rumps` raised ModuleNotFoundError.
 rumps~=0.4.0
-pyobjc-core~=12.2.1
-pyobjc-framework-Cocoa~=12.2.1
+pyobjc-core~=13.0
+pyobjc-framework-Cocoa~=13.0
