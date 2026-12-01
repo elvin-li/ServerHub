@@ -104,8 +104,10 @@ class MacOSLauncherContractTests(unittest.TestCase):
     def test_python_launch_is_isolated_and_keeps_bundle_immutable(self):
         self.assertNotIn('"PYTHONPATH": root.path', self.source)
         self.assertIn('"PYTHONDONTWRITEBYTECODE": "1"', self.source)
-        self.assertIn('sys.path.insert(0, \\(String(reflecting: root.path)))', self.source)
-        self.assertIn('["-I", "-B", "-c", script]', self.source)
+        # The runtime path travels in the environment, never inside the source.
+        self.assertNotIn("String(reflecting:", self.source)
+        self.assertIn('sys.path.insert(0, os.environ["SERVERHUB_RUNTIME_DIR"])', self.source)
+        self.assertIn('["-I", "-B", "-c", PythonScripts.bootstrap]', self.source)
         self.assertIn('<string>-I</string><string>-B</string><string>-c</string>', self.source)
         self.assertIn('environment: runtimeEnvironment', self.source)
         self.assertIn('"SERVERHUB_HOST": "127.0.0.1"', self.source)
@@ -355,6 +357,39 @@ class MacOSLauncherContractTests(unittest.TestCase):
                     "CONFIRM\t" + strings["confirm_restart"].format(name="Sample"),
                     snapshot,
                 )
+
+    def test_poll_interval_backs_off_while_the_panel_is_down(self):
+        if self.compile_result.returncode != 0:
+            self.skipTest("Apple SDK / usable swiftc is not available on this host")
+        result = subprocess.run(
+            [str(self.binary), "--dump-poll-schedule"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        delays = {}
+        for line in result.stdout.splitlines():
+            tag, failures, seconds = line.split("\t")
+            self.assertEqual(tag, "POLL")
+            delays[int(failures)] = int(seconds)
+        # Healthy panel and the first two misses keep the 60 s cadence, then it
+        # doubles to a 300 s ceiling instead of hammering a dead port.
+        self.assertEqual(
+            [delays[n] for n in range(9)],
+            [60, 60, 60, 120, 240, 300, 300, 300, 300],
+        )
+
+    def test_poll_timer_is_rearmed_after_each_refresh(self):
+        self.assertIn("repeats: false", self.source)
+        self.assertNotIn("repeats: true", self.source)
+        completion = self.source[
+            self.source.index("let rerunForced = self.forceRefreshPending"):
+        ]
+        self.assertLess(
+            completion.index("self.refreshInFlight = false"),
+            completion.index("self.startPollingTimer()"),
+        )
+        self.assertIn("self.consecutiveFailures = 0", self.source)
+        self.assertIn("self.consecutiveFailures += 1", self.source)
 
     def test_alerts_are_non_modal_so_status_item_never_deadlocks(self):
         """Modal NSAlert.runModal() inside DispatchQueue.main deadlocked the

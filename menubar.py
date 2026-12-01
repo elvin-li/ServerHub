@@ -30,6 +30,16 @@ _TOKEN_CAP = 4096
 #: the same rumps timer.  A full status peek is tens of KB.
 _BODY_CAP = 256 * 1024
 REFRESH_SECONDS = 30
+#: While the panel is unreachable the timer keeps firing every REFRESH_SECONDS
+#: (rumps restarts and fires a timer at once when its interval is changed, so
+#: the interval is left alone) but most ticks return without touching the
+#: network.  The first two misses are retried at the normal pace, then the gap
+#: doubles up to this ceiling.
+MAX_BACKOFF_SECONDS = 300
+#: /api/maintenance lists scheduled tasks and changes rarely.  It is re-read on
+#: every Nth status tick, at once after a user action, and on every tick while
+#: a task is running (the menu shows a spinner for it).
+MAINTENANCE_EVERY = 4
 DOT = {"ok": "🟢", "warn": "🟡", "down": "🔴"}
 _SCHEME_PORTS = {"http": 80, "https": 443}
 
@@ -383,6 +393,18 @@ def _menu_signature(status, tasks):
     )
 
 
+def _ticks_to_skip(failures):
+    """Timer ticks to leave unanswered after *failures* misses in a row.
+
+    0, 0, 1, 3, 7, 9, 9 ... for 0, 1, 2, 3, 4, 5, 6 ... misses, which is a poll
+    every 30 s, 30 s, 60 s, 120 s, 240 s, then 300 s.
+    """
+    if failures <= 2:
+        return 0
+    gap = min(REFRESH_SECONDS * 2 ** (failures - 2), MAX_BACKOFF_SECONDS)
+    return int(gap // REFRESH_SECONDS) - 1
+
+
 def _forget_callbacks(menu):
     """Release rumps' global callback references before removing a menu.
 
@@ -404,6 +426,10 @@ class ServerHubBar(rumps.App):
         self._menu_state = None
         self._summary_item = None
         self._locale = "zh-CN"
+        self._failures = 0
+        self._skip_ticks = 0
+        self._tasks = []
+        self._tasks_age = None  # status ticks since /api/maintenance was read
         self.timer = rumps.Timer(self.tick, REFRESH_SECONDS)
         self.timer.start()
         self.tick(None)
@@ -440,6 +466,7 @@ class ServerHubBar(rumps.App):
                     return
             try:
                 _json(f"{API}/api/maintenance/{t['id']}/run", method="POST", timeout=10)
+                self._tasks_age = None  # re-read the task list on the next tick
                 rumps.notification("ServerHub", t["name"], _t(loc, "maint_started"))
                 webbrowser.open(API)
             except Exception as e:
@@ -514,12 +541,26 @@ class ServerHubBar(rumps.App):
             ))
         return item
 
-    def tick(self, _):
+    def _set_title(self, title):
+        # Assigning rumps' ``title`` pokes the NSStatusItem even when the
+        # text is unchanged.
+        if getattr(self, "title", None) != title:
+            self.title = title
+
+    def tick(self, sender):
+        # The rumps timer passes itself; a user action calls ``tick(None)`` and
+        # must refresh at once, whatever the back-off says.
+        manual = sender is None
+        if not manual and self._skip_ticks > 0:
+            self._skip_ticks -= 1
+            return
         try:
             d = api_status()
         except Exception:
+            self._failures += 1
+            self._skip_ticks = _ticks_to_skip(self._failures)
             loc = self._locale
-            self.title = "🖥⚠️"
+            self._set_title("🖥⚠️")
             if self._menu_state != "offline":
                 self.replace_menu([
                     rumps.MenuItem(_t(loc, "backend_down")),
@@ -529,30 +570,48 @@ class ServerHubBar(rumps.App):
                 ], "offline")
             return
 
+        self._failures = 0
+        self._skip_ticks = 0
         try:
-            self._rebuild_menu(d)
+            self._rebuild_menu(d, manual)
         except Exception:
             # Status already arrived. Leftover group/action values used to
             # RecursionError ``_t`` / rebuild and kill the 30s timer; keep the
             # last menu instead of flipping offline.
             return
 
-    def _rebuild_menu(self, d):
-        self._locale = _normalize_locale(d.get("locale") if isinstance(d, dict) else None)
-        loc = self._locale
-        c = _as_dict(_as_dict(d).get("counts"))
-        down, warn, ok_n = c.get("down") or 0, c.get("warn") or 0, c.get("ok") or 0
-        self.title = (
-            "🖥" if not (down or warn)
-            else f"🖥{'🔴' + str(down) if down else '🟡'}"
+    def _maintenance_tasks(self, refresh):
+        """Maintenance task list, re-read from the panel only when due."""
+        due = (
+            refresh
+            or self._tasks_age is None
+            or self._tasks_age >= MAINTENANCE_EVERY - 1
+            or any(isinstance(t, dict) and t.get("running") for t in self._tasks)
         )
-
+        if not due:
+            self._tasks_age += 1
+            return self._tasks
         try:
             tasks = _json(f"{API}/api/maintenance", timeout=4)
         except Exception:
             tasks = []
         if not isinstance(tasks, list):
             tasks = []
+        self._tasks = tasks
+        self._tasks_age = 0
+        return tasks
+
+    def _rebuild_menu(self, d, refresh_tasks=False):
+        self._locale = _normalize_locale(d.get("locale") if isinstance(d, dict) else None)
+        loc = self._locale
+        c = _as_dict(_as_dict(d).get("counts"))
+        down, warn, ok_n = c.get("down") or 0, c.get("warn") or 0, c.get("ok") or 0
+        self._set_title(
+            "🖥" if not (down or warn)
+            else f"🖥{'🔴' + str(down) if down else '🟡'}"
+        )
+
+        tasks = self._maintenance_tasks(refresh_tasks)
 
         summary_title = _t(loc, "summary", ok=ok_n, warn=warn, down=down)
         system = _as_dict(_as_dict(d).get("system"))

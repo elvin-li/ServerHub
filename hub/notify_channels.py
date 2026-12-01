@@ -1523,6 +1523,63 @@ def _channel_wants(ch: dict, level, event) -> bool:
     return rank >= _min_rank(ch)
 
 
+#: Shortest secret value worth redacting; shorter ones (a port, "1") would
+#: shred ordinary text and cannot identify a credential anyway.
+_REDACT_MIN = 6
+
+
+def _secret_fragments(secrets) -> list[str]:
+    """Texts that must not appear in a failure message for this channel.
+
+    Each secret value, and for URL secrets also the path+query and the path
+    alone: ``http.client.InvalidURL`` and friends quote the request path, not
+    the whole URL, and a Discord/Slack/webhook URL is a secret end to end.
+    """
+    out: set[str] = set()
+    if not _isa(secrets, dict):
+        return []
+    try:
+        values = list(dict.values(secrets))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return []
+    for value in values:
+        if not _isa(value, str):
+            continue
+        text = value.strip()
+        if len(text) < _REDACT_MIN:
+            continue
+        out.add(text)
+        if "://" in text:
+            try:
+                parts = urlsplit(text)
+            except ValueError:
+                continue
+            if len(parts.path) >= _REDACT_MIN:
+                out.add(parts.path)
+                if parts.query:
+                    out.add(f"{parts.path}?{parts.query}")
+    # Longest first, so a path is not redacted inside its own full URL first.
+    return sorted(out, key=len, reverse=True)
+
+
+def _redact(value, secrets):
+    """*value* with this channel's secrets cut out; non-text passes through."""
+    if type(value) is str:
+        text = value
+    elif _isa(value, BaseException):
+        text = _utf8_text(value)
+    else:
+        return value
+    if not text:
+        return text
+    for frag in _secret_fragments(secrets):
+        if frag in text:
+            text = text.replace(frag, "[redacted]")
+    return text
+
+
 def _send_via(sender, ch: dict, secrets: dict, title: str, message: str,
               *, level, event) -> dict:
     """One channel's send, shaped for a worker thread: never raises."""
@@ -1549,8 +1606,10 @@ def _send_via(sender, ch: dict, secrets: dict, title: str, message: str,
         "id": _id_text(_mapping_get(ch, "id")),
         "type": _mapping_get(ch, "type"),
         "ok": _truthy(_mapping_get(res, "ok")),
-        "message": _pick(_mapping_get(res, "message"),
-                         _pick(_mapping_get(res, "body"), "")),
+        # Redacted: transport errors quote the request path (Telegram's is
+        # /bot<token>/...), and this text is logged and returned to the API.
+        "message": _redact(_pick(_mapping_get(res, "message"),
+                                 _pick(_mapping_get(res, "body"), "")), secrets),
     })
 
 
@@ -1636,7 +1695,7 @@ def dispatch(title: str, message: str, *, level=None, event=None, channel_id: st
                         "id": _id_text(ch.get("id")),
                         "type": ch.get("type"),
                         "ok": False,
-                        "message": _utf8_text(e),
+                        "message": _redact(e, _secrets),
                     }))
             else:
                 results.append(_json_safe({

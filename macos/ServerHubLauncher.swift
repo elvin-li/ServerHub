@@ -61,6 +61,46 @@ private enum Labels {
     static let launcher = "local.serverhub-launcher"
 }
 
+/// Python source handed to `python -I -B -c`.
+///
+/// These are constants on purpose: no path is ever interpolated into the source.
+/// Swift's debug description of a string, not a Python literal.  It
+/// writes a control character as `\u{7F}`, which Python rejects with
+/// "truncated \uXXXX escape", and an older build that interpolated the path
+/// unquoted failed with a SyntaxError.  The runtime directory travels in
+/// `SERVERHUB_RUNTIME_DIR` (set in `runtimeEnvironment` and in the launchd
+/// plist), so any path works: spaces, quotes, backslashes, non-ASCII.
+private enum PythonScripts {
+    static let runtimeDirectory = "SERVERHUB_RUNTIME_DIR"
+
+    static let bootstrap = """
+    import os, sys
+    sys.path.insert(0, os.environ["SERVERHUB_RUNTIME_DIR"])
+    from hub import auth
+    from hub.config import cfg
+    cfg()
+    auth.local_client_token()
+    if auth.setup_required():
+        auth.setup_token()
+    """
+
+    static let launch = "import os, runpy, sys; root = os.environ['SERVERHUB_RUNTIME_DIR']; sys.path.insert(0, root); runpy.run_path(os.path.join(root, 'app.py'), run_name='__main__')"
+}
+
+/// Seconds until the next background status poll.
+///
+/// A healthy panel is polled every 60 s.  After three failures in a row the panel
+/// is plainly not coming back within a minute, so the gap doubles (120 s, 240 s)
+/// up to 300 s instead of retrying a refused connection once a minute for as long
+/// as the panel stays down.  Opening the menu, a start/stop/restart and a wake
+/// from sleep still refresh at once, and one success returns to 60 s.
+private func pollDelay(consecutiveFailures failures: Int) -> TimeInterval {
+    let base: TimeInterval = 60
+    let free = 2
+    guard failures > free else { return base }
+    return min(base * pow(2, Double(failures - free)), 300)
+}
+
 private struct CommandResult {
     let status: Int32
     let output: String
@@ -402,7 +442,7 @@ private final class ServiceManager: @unchecked Sendable {
             "PYTHONNOUSERSITE": "1",
             "SERVERHUB_PORT": port,
             "SERVERHUB_HOST": "127.0.0.1",
-            "SERVERHUB_RUNTIME_DIR": root.path,
+            PythonScripts.runtimeDirectory: root.path,
             "SERVERHUB_STATE_DIR": stateRoot.path,
         ]
     }
@@ -439,17 +479,7 @@ private final class ServiceManager: @unchecked Sendable {
     }
 
     private func bootstrapState() -> CommandResult {
-        let script = """
-        import sys
-        sys.path.insert(0, \(String(reflecting: root.path)))
-        from hub import auth
-        from hub.config import cfg
-        cfg()
-        auth.local_client_token()
-        if auth.setup_required():
-            auth.setup_token()
-        """
-        return run(pythonURL.path, ["-I", "-B", "-c", script], environment: runtimeEnvironment)
+        return run(pythonURL.path, ["-I", "-B", "-c", PythonScripts.bootstrap], environment: runtimeEnvironment)
     }
 
     func setupToken() -> String? {
@@ -501,7 +531,7 @@ private final class ServiceManager: @unchecked Sendable {
         let environmentXML = runtimeEnvironment.sorted(by: { $0.key < $1.key }).map {
             "<key>\(xmlEscaped($0.key))</key><string>\(xmlEscaped($0.value))</string>"
         }.joined()
-        let launchScript = "import runpy, sys; sys.path.insert(0, \(String(reflecting: root.path))); runpy.run_path(\(String(reflecting: app.path)), run_name='__main__')"
+        let launchScript = PythonScripts.launch
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -822,6 +852,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var activeAlerts: [String: NonModalAlertSession] = [:]
     private var menuSignature = ""
     private var refreshInFlight = false
+    private var consecutiveFailures = 0
     private var forceRefreshPending = false
     private var serviceActionsInFlight = Set<String>()
 
@@ -900,16 +931,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         refreshStatus()
     }
 
+    /// One-shot timer, re-armed after every completed refresh, so any refresh
+    /// (menu open, action, wake) pushes the next background poll back by a full
+    /// interval and the interval can grow while the panel is down.
     private func startPollingTimer() {
         timer?.invalidate()
         guard !sleepPaused else {
             timer = nil
             return
         }
-        let nextTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let delay = pollDelay(consecutiveFailures: consecutiveFailures)
+        let nextTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.refreshStatus() }
         }
-        nextTimer.tolerance = 10
+        nextTimer.tolerance = delay / 6
         timer = nextTimer
     }
 
@@ -922,7 +957,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func handleSystemWake() {
         guard sleepPaused else { return }
         sleepPaused = false
-        startPollingTimer()
+        consecutiveFailures = 0
         refreshStatus()
     }
 
@@ -1281,6 +1316,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 self.lastRefreshDate = Date()
                 switch result {
                 case let .success(status):
+                    self.consecutiveFailures = 0
                     L10n.apply(status.locale)
                     let counts = status.counts
                     let warning = (counts?.warn ?? 0) > 0 || (counts?.down ?? 0) > 0 || (counts?.unknown ?? 0) > 0
@@ -1296,6 +1332,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                         self.applyMenuUpdate(status: status, summary: summaryText)
                     }
                 case .failure:
+                    self.consecutiveFailures += 1
                     let unavailable = localized("⚠️ ServerHub 后台无响应", "⚠️ ServerHub Backend Unavailable", "⚠️ ServerHub バックエンドが応答しません")
                     self.menuSignature = ""
                     self.statusRow.title = unavailable
@@ -1310,6 +1347,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 let rerunForced = self.forceRefreshPending
                 self.forceRefreshPending = false
                 self.refreshInFlight = false
+                self.startPollingTimer()
                 if rerunForced {
                     self.refreshStatus(forceMenu: true)
                 }
@@ -1504,6 +1542,12 @@ private struct ServerHubLauncher {
         let arguments = CommandLine.arguments.dropFirst()
         if arguments.contains("--dump-localization") {
             dumpLocalizationSnapshot()
+            return
+        }
+        if arguments.contains("--dump-poll-schedule") {
+            for failures in 0...8 {
+                print("POLL\t\(failures)\t\(Int(pollDelay(consecutiveFailures: failures)))")
+            }
             return
         }
         if arguments.contains("--dump-menu") {

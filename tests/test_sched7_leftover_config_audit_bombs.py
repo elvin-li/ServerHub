@@ -108,6 +108,20 @@ class _IntStrBomb(int):
     __repr__ = __str__
 
 
+def _join_run_threads(timeout: float = 30.0) -> None:
+    """Wait for fire-and-forget run-now threads this module started.
+
+    POST /run-now starts a real ``echo hi`` run on a ``sched-run-*`` thread.
+    Under load it outlived its test, so "victim" was still in the engine's
+    running set when ExecuteNeverRaisesContract ran and its _execute answered
+    ``skipped / previous run still in progress``.
+    """
+    import threading
+    for t in list(threading.enumerate()):
+        if t.name.startswith("sched-run-") and t is not threading.current_thread():
+            t.join(timeout)
+
+
 def _sane(jid="victim", **over) -> dict:
     row = {"id": jid, "name": "n", "type": "command",
            "cron": "* * * * *", "enabled": True,
@@ -118,6 +132,9 @@ def _sane(jid="victim", **over) -> dict:
 
 class ConfigRootBombs(unittest.TestCase):
     """list_jobs's snapshot read survives a poisoned — or raising — cfg()."""
+
+    def setUp(self):
+        self.addCleanup(_join_run_threads)
 
     def test_dict_get_bomb_config_root_still_lists_the_jobs(self):
         root = _DictGetBomb(schedules=[_sane()])
@@ -186,6 +203,9 @@ class _MutationSandbox(unittest.TestCase):
             encoding="utf-8",
         )
         config.reload_cfg()
+        # Registered last, so it runs first: the run-now thread finishes
+        # while the sandbox paths are still patched.
+        self.addCleanup(_join_run_threads)
 
     def _with_bombed_victim(self, **over):
         cfg_value = {"schedules": [_sane(**over)]}
@@ -219,6 +239,7 @@ class ExecuteNeverRaisesContract(unittest.TestCase):
     """__bool__/__format__ bombs in job values no longer break the engine."""
 
     def setUp(self):
+        _join_run_threads()
         import tempfile
         tmp = Path(tempfile.mkdtemp(prefix="serverhub-sched7-exec-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
