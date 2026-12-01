@@ -745,8 +745,52 @@ def _hint(system, ssd, can_sleep, state) -> str:
     return ""
 
 
-def sleep_disk(disk_id: str, mode: str = "sleep") -> dict:
-    """Sleep or eject a disk. mode: sleep | eject"""
+def _expected_identity(expect) -> dict:
+    """The ``name`` / ``size_gb`` the page's row showed, as plain values.
+
+    Only exact str / finite real numbers count; anything else is dropped,
+    so a junk ``expect`` checks nothing rather than refusing everything.
+    """
+    out: dict = {}
+    if type(expect) is not dict:
+        return out
+    name = expect.get("name")
+    if type(name) is str and name.strip():
+        out["name"] = name.strip()
+    size = expect.get("size_gb")
+    if type(size) in (int, float) and size == size and abs(size) != float("inf"):
+        out["size_gb"] = float(size)
+    return out
+
+
+def _identity_changed(row, wanted: dict) -> bool:
+    if not wanted:
+        return False
+    if not _isa(row, dict):
+        return True
+    try:
+        if "name" in wanted and _req_text(row.get("name")).strip() != wanted["name"]:
+            return True
+        if "size_gb" in wanted:
+            size = row.get("size_gb")
+            if type(size) not in (int, float) or float(size) != wanted["size_gb"]:
+                return True
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return True
+    return False
+
+
+def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
+    """Sleep or eject a disk. mode: sleep | eject
+
+    *expect* is the identity (``name``, ``size_gb``) of the row the page
+    showed.  BSD disk numbers are reassigned after a replug, so ``disk4`` on
+    a page rendered a minute ago can be a different disk now; with *expect*
+    the disk is re-described fresh (not from the 15 s listing memo) and a
+    mismatch is refused before anything is unmounted.
+    """
     # _req_text before the regex: the route hands the id over as str, but the
     # service is also called in-process, and ``DISK_RE.match`` TypeError'd
     # (a 500) on a leftover non-str id where every junk string earns the
@@ -826,6 +870,23 @@ def sleep_disk(disk_id: str, mode: str = "sleep") -> dict:
         protected = True
     if protected:
         raise api_error("disk_power.protected")
+    wanted = _expected_identity(expect)
+    if wanted:
+        fresh = _describe_disk(disk_id)
+        if _identity_changed(fresh, wanted):
+            invalidate_power_disks()
+            raise api_error("disk_power.identity_changed", disk=disk_id)
+        # The fresh row also re-decides protection: the cached one may
+        # describe the disk that used to carry this name.
+        try:
+            protected = bool(fresh.get("system")) or not fresh.get("can_sleep")
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            protected = True
+        if protected:
+            raise api_error("disk_power.protected")
+        d = fresh
     # A row without a device node falls back to the validated id —
     # ``disk_id`` already matched DISK_RE — and ``_req_text`` scrubs a
     # leftover surrogate before the value reaches subprocess argv.
@@ -991,16 +1052,16 @@ def wake_disk(disk_id: str) -> dict:
     }
 
 
-def disk_power_action(disk_id: str, action: str) -> dict:
+def disk_power_action(disk_id: str, action: str, expect=None) -> dict:
     # _req_text, not ``(action or "").lower()``: a leftover non-str action
     # AttributeError'd (a 500) where ``disk_power.unknown_action`` is the
     # contract, and an over-cap already-int coerces to "" instead of raising
     # the digit-cap ValueError.
     action = _req_text(action).strip().lower()
     if action in ("sleep", "standby", "spindown"):
-        return sleep_disk(disk_id, mode="sleep")
+        return sleep_disk(disk_id, mode="sleep", expect=expect)
     if action in ("eject",):
-        return sleep_disk(disk_id, mode="eject")
+        return sleep_disk(disk_id, mode="eject", expect=expect)
     if action in ("wake", "spinup", "mount"):
         return wake_disk(disk_id)
     raise api_error("disk_power.unknown_action", action=action)

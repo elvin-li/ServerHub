@@ -2938,6 +2938,7 @@ export default {
     },
     disk: {
       confirm_name_mismatch: '確認名はボリューム名「{name}」またはデバイス id「{id}」と一致する必要があります',
+      identity_changed: '{device} はページに表示されていたディスクではなくなりました。更新してやり直してください',
       confirm_required: '破壊的な操作には確認が必要です',
       name_required: '1〜64 文字の新しい名前が必要です',
       system_protected: 'システムディスクとシステムボリュームは管理できません',
@@ -3193,6 +3194,7 @@ export default {
       invalid_id: 'ディスク id が無効です',
       not_found: 'ディスクが見つかりません: {disk}',
       diskutil_missing: 'このホストに diskutil がありません',
+      identity_changed: '{disk} はページに表示されていたディスクではなくなりました。更新してやり直してください',
     },
     apps: {
       bad_id: 'id は kind:source 形式で指定してください（例: docker:plex / native:native-redis / launchd:label / vm:uuid）',

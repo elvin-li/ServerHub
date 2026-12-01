@@ -166,3 +166,31 @@ describe('MainArray leave-guards', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 })
+
+describe('MainArray sends the row identity with disk actions', () => {
+  // Disk numbers are reused after a replug; the server refuses an action
+  // whose diskN now means another disk, but only if the page says which
+  // disk it meant.
+  it('sends name and size with a sleep, none with a wake', async () => {
+    api.setDiskPower.mockResolvedValue({ ok: true })
+    const { wrapper } = await mountPage()
+    await button(wrapper, 'main.sleep').trigger('click')
+    await flushPromises()
+    expect(api.setDiskPower).toHaveBeenCalledWith('disk1', 'sleep', { name: 'Backup SSD', size_gb: 500 })
+  })
+
+  it('sends size and volume name with an erase', async () => {
+    const data = payload()
+    data.managed.volumes[0].size_bytes = 500107862016
+    api.getStorage.mockResolvedValue(data)
+    api.manageStorageDevice.mockResolvedValue({ ok: true })
+    const { wrapper } = await mountPage()
+    await button(wrapper, 'main_extra.format').trigger('click')
+    await wrapper.get('input[placeholder="main_extra.format_type_ph"]').setValue('Backup')
+    await button(wrapper, 'main_extra.format_ok').trigger('click')
+    await flushPromises()
+    const [id, body] = api.manageStorageDevice.mock.calls[0]
+    expect(id).toBe('disk4s1')
+    expect(body.expect).toEqual({ size_bytes: 500107862016, volume_name: 'Backup' })
+  })
+})

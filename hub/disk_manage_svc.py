@@ -1092,6 +1092,48 @@ def _actions_for(info: dict, device_id: str, is_whole: bool, system: bool) -> li
     return actions
 
 
+def _expected_identity(expect) -> dict:
+    """``size_bytes`` / ``volume_name`` from the page's row, as plain values.
+
+    Only an exact positive int / non-empty str counts; a junk ``expect``
+    checks nothing rather than refusing everything.
+    """
+    out: dict = {}
+    if type(expect) is not dict:
+        return out
+    size = expect.get("size_bytes")
+    if type(size) is int and size > 0:
+        out["size_bytes"] = size
+    name = expect.get("volume_name")
+    if type(name) is str and name.strip():
+        out["volume_name"] = name.strip()
+    return out
+
+
+def _identity_changed(did: str, wanted: dict) -> bool:
+    """True when a fresh listing row for *did* contradicts the page's row.
+
+    Compared against :func:`list_managed_volumes` -- the same derivation that
+    produced the page's ``size_bytes`` / ``volume_name`` -- so a disk that
+    did not change can never mismatch on a field computed two ways.
+    """
+    try:
+        rows = list_managed_volumes()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return True
+    for row in rows if _isa(rows, list) else []:
+        if not _isa(row, dict) or _text(row.get("id")) != did:
+            continue
+        if "size_bytes" in wanted and row.get("size_bytes") != wanted["size_bytes"]:
+            return True
+        if "volume_name" in wanted and _text(row.get("volume_name")).strip() != wanted["volume_name"]:
+            return True
+        return False
+    return True
+
+
 def disk_action(
     device: str,
     action: str,
@@ -1100,9 +1142,23 @@ def disk_action(
     fs: str | None = None,
     confirm: bool = False,
     confirm_name: str | None = None,
+    expect=None,
 ) -> dict[str, Any]:
-    """Execute mount/unmount/rename/format via diskutil."""
+    """Execute mount/unmount/rename/format via diskutil.
+
+    *expect* is the identity (``size_bytes``, ``volume_name``) of the row the
+    page showed.  BSD names are reassigned after a replug, so ``disk4s1`` on
+    a page rendered a minute ago can be another disk's volume now -- and the
+    erase confirmation accepts the device id itself.  With *expect* the info
+    is re-read fresh and a mismatch is refused before diskutil runs.
+    """
     did = _normalize_id(device)
+    wanted = _expected_identity(expect)
+    if wanted:
+        # Fresh, not the 30 s info cache: the cache may describe the disk
+        # that carried this name before.
+        invalidate_disk_info()
+        invalidate_disks()
     # _info_read: a dict-subclass leftover in the info cache whose
     # ``__bool__``/``__len__``/``.get`` raises used to 500 every manage
     # mutation right out of the truthiness probe below — and a provider
@@ -1111,6 +1167,8 @@ def disk_action(
     if not info and action not in ("mount", "mountDisk"):
         # may still exist
         pass
+    if wanted and _identity_changed(did, wanted):
+        raise api_error("disk.identity_changed", device=did)
 
     if info:
         try:

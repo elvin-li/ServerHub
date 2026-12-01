@@ -347,8 +347,10 @@ export const stopFileBrowser = () =>
   json('/api/files/filebrowser/stop', { method: 'POST' })
 
 // Storage management
-export const setDiskPower = (diskId, action) =>
-  json(`/api/storage/disks/${asUri(diskId)}/power`, jsonBody('POST', { action }))
+// `expect` is the row's identity ({name, size_gb}): disk numbers are reused
+// after a replug, and the server refuses (409) when diskN is another disk now.
+export const setDiskPower = (diskId, action, expect) =>
+  json(`/api/storage/disks/${asUri(diskId)}/power`, jsonBody('POST', expect ? { action, expect } : { action }))
 export const manageStorageDevice = (deviceId, body) =>
   json(`/api/storage/manage/${asUri(deviceId)}`, jsonBody('POST', body))
 
