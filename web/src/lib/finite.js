@@ -60,6 +60,22 @@ export function finiteText(value, fallback = '—') {
   return value
 }
 
+// Schemes that run script or read local data when an <a> or window.open
+// follows them.  The CSP already refuses javascript: navigations; this is the
+// second wall for link fields that come from container labels, catalog
+// templates and VM metadata.
+const UNSAFE_HREF_SCHEME = /^(?:javascript|data|vbscript|file|blob):/i
+
+/** Server-supplied link text for :href / window.open, '' when unsafe. */
+export function hrefText(value) {
+  const text = finiteText(value, '')
+  if (typeof text !== 'string' || !text) return ''
+  // The URL parser drops tab/CR/LF anywhere and leading C0/space, so
+  // ``java\tscript:`` and `` javascript:`` are still javascript:.
+  const probe = text.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+/, '')
+  return UNSAFE_HREF_SCHEME.test(probe) ? '' : text
+}
+
 export function fmtGb(value, fallback = '—') {
   const n = finiteN(value, null)
   return n == null ? fallback : `${n} GB`

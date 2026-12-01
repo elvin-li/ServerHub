@@ -223,3 +223,21 @@ describe('Bookmarks failure states', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 })
+
+describe('Bookmarks link schemes', () => {
+  it('does not render a script-capable bookmark url as a link target', async () => {
+    api.getBookmarks.mockResolvedValue({
+      bookmarks: [
+        { id: 'x', name: 'Evil', url: 'javascript:alert(document.cookie)', ok: true, health: 'ok' },
+        { id: 'd', name: 'Data', url: 'data:text/html,<script>alert(1)</script>', ok: true, health: 'ok' },
+        { id: 'n', name: 'NAS', url: 'http://nas.local', ok: true, health: 'ok' },
+      ],
+      up: 3, stopped: 0, down: 0, checked_at: '12:00:00',
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const hrefs = wrapper.findAll('a').map((a) => a.attributes('href') || '')
+    expect(hrefs).toContain('http://nas.local')
+    expect(hrefs.some((h) => /^(javascript|data):/i.test(h))).toBe(false)
+  })
+})
