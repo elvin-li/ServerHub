@@ -1075,7 +1075,17 @@ def delete_all_snapshots(mount: str) -> dict:
         pass
     if not tokens:
         return {"ok": True, "deleted": 0, "message": "no deletable snapshots"}
-    commands = [[TMUTIL, "deletelocalsnapshots", token] for token in tokens]
+    # The per-disk form, never one command per date: ``tmutil
+    # deletelocalsnapshots <date>`` deletes that date's snapshots "on all
+    # mounted disks" (tmutil(8)), and Time Machine snapshots every volume at
+    # the same moment -- so clearing one external disk by date also wiped the
+    # boot disk's recovery points.  ``<mount_point>`` deletes the local Time
+    # Machine snapshots of that disk only.  *mount* is the caller-validated
+    # mount (the route checks it against snapshot_mounts()).
+    mount_text = _as_text(mount)
+    if not mount_text.startswith("/"):
+        return {"ok": False, "error": "bad_mount"}
+    commands = [[TMUTIL, "deletelocalsnapshots", mount_text]]
     # Launder *before* the ok read: ``result.get("ok")`` on the raw
     # run_admin_sequence payload used to fire a dict-subclass ``.get`` bomb
     # (and the ``if`` a ``__bool__``-bomb ok) and 500 POST /api/snapshots/delete
