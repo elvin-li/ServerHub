@@ -13,7 +13,9 @@
 fastapi~=0.165.0
 uvicorn~=0.55.0
 pydantic~=2.14.4
-pyyaml~=6.0.4
+# Floor stays at 6.0.3 (6.0.4 still installs): Home Assistant pins
+# PyYAML==6.0.3 and can share one venv with the panel.
+pyyaml~=6.0.3
 python-multipart~=0.0.34
 # Interactive terminal transport. Exact pin keeps WebSocket protocol behavior stable.
 websockets==17.4
