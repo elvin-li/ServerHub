@@ -48,6 +48,7 @@ from fastapi.testclient import TestClient
 from hub import tools_svc
 from hub.app_factory import create_app
 from hub.auth import require_auth
+from tests import _hermetic_b  # noqa: E402
 
 #: Built arithmetically: int("9" * 5000) itself trips the digit cap.
 _HUGE_INT = 10 ** 5000
@@ -313,6 +314,7 @@ class LsofAndSyslogStaysImmuneTests(unittest.TestCase):
     def test_surrogate_syslog_level_echo_is_replaced_at_the_decode(self):
         tools_svc._syslog_cache.clear()
         self.addCleanup(tools_svc._syslog_cache.clear)
+        _hermetic_b.no_host_syslog_file(self)
         with mock.patch.object(tools_svc, "sh", lambda *a, **k: (1, "", "no log")):
             response = _client().get(
                 "/api/tools/syslog?level=%ED%A0%80bad&force=true",

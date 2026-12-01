@@ -52,6 +52,13 @@ if str(BASE) not in sys.path:
 
 from hub import snapshots_svc, usage_svc  # noqa: E402
 from hub.routers import nas_common, nas_storage  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
+
+
+def setUpModule():
+    # A Mac always has real entries under /Volumes; keep them out of scan_roots.
+    _hermetic_b.isolate_usage_volumes()
+
 
 _APP = None
 
@@ -302,10 +309,13 @@ class ScanRootsEncodeBombRowTests(unittest.TestCase):
         ):
             roots = usage_svc.scan_roots()
         _starlette(roots)
+        # scan_roots reports resolved paths; /tmp is a symlink to /private/tmp
+        # on macOS.
+        tmp = str(Path("/tmp").resolve())
         by_path = {r["path"]: r for r in roots}
-        self.assertIn("/tmp", by_path)
-        self.assertEqual(by_path["/tmp"]["id"], "svc")
-        self.assertEqual(by_path["/tmp"]["name"], "Services")
+        self.assertIn(tmp, by_path)
+        self.assertEqual(by_path[tmp]["id"], "svc")
+        self.assertEqual(by_path[tmp]["name"], "Services")
 
     def test_encode_bomb_share_name_row_survives_with_its_text(self):
         from hub import shares_svc

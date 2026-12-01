@@ -38,6 +38,7 @@ from unittest import mock
 from fastapi import HTTPException
 
 from hub import ollama_svc
+from tests import _hermetic_b  # noqa: E402
 
 #: Hex digits past CPython's 4300-digit int<->str conversion limit once parsed.
 _HEX_HUGE = "0x" + "f" * 5000
@@ -166,6 +167,7 @@ class SurrogatePlistStemTests(_FakeConfig):
 
     def _surrogate_agents(self) -> Path:
         agents = self._agents_dir()
+        _hermetic_b.require_undecodable_names(self, agents)
         # No Label key: discovery falls back to the file stem, which carries
         # the surrogateescape leftover of an undecodable on-disk name.
         (agents / "local.ollama\udcff.plist").write_bytes(plistlib.dumps({
@@ -195,6 +197,7 @@ class SurrogatePlistStemTests(_FakeConfig):
 
     def test_a_real_label_key_still_wins_over_the_stem(self):
         agents = self._agents_dir()
+        _hermetic_b.require_undecodable_names(self, agents)
         (agents / "renamed\udcff.plist").write_bytes(plistlib.dumps({
             "Label": "com.kiro.ollama",
             "ProgramArguments": ["/opt/homebrew/bin/ollama", "serve"],

@@ -46,6 +46,35 @@ def _isa(value, kinds) -> bool:
         return False
 
 
+def _aton_component_out_of_range(host: str) -> bool:
+    """True when a dotted/number host has a part past the 32-bit dword.
+
+    ``inet_aton`` is the libc spelling of ``127.1`` / ``0177.0.0.1`` / ``0x7f``;
+    every part is decimal, ``0``-prefixed octal or ``0x`` hex and none may
+    exceed 0xFFFFFFFF.  glibc refuses an over-range part, macOS wraps or
+    clamps it, so the bound is checked here and the answer no longer depends
+    on the C library.  A part that does not parse is left to ``inet_aton``.
+    """
+    for part in host.split("."):
+        if not part or not part.isascii():
+            continue
+        try:
+            if part[:2].lower() == "0x":
+                value = int(part[2:] or "0", 16)
+            elif len(part) > 1 and part[0] == "0":
+                value = int(part, 8)
+            else:
+                value = int(part, 10)
+        except (TypeError, ValueError, OverflowError):
+            # Over CPython's 4300-digit cap is out of range for sure.
+            if part.isdigit():
+                return True
+            continue
+        if value > 0xFFFFFFFF:
+            return True
+    return False
+
+
 def _ip_from_host(host: str):
     """Parse *host* as an IP, including integer/hex IPv4 and IPv4-mapped IPv6.
 
@@ -76,6 +105,12 @@ def _ip_from_host(host: str):
             # inet_aton raises OSError for junk, ValueError for an embedded
             # NUL, and UnicodeEncodeError (a ValueError) for a lone surrogate.
             # Notify save used to 500 those after torn IPv6 was already caught.
+            if _aton_component_out_of_range(host):
+                # macOS libc clamps an over-range number (``9`` x 5000, or
+                # 99999999999) to 255.255.255.255 instead of refusing it as
+                # glibc does, which made a digit-only leftover read as the
+                # (private) broadcast address and a LAN name.
+                return None
             try:
                 ip = ipaddress.IPv4Address(socket.inet_aton(host))
             except (OSError, TypeError, ValueError):

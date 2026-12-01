@@ -791,6 +791,11 @@ _SYSLOG_TTL = 45.0
 _syslog_refresh_lock = threading.Lock()
 
 
+#: Plain-text log read when ``log show`` fails.  A constant so tests can point
+#: it away from the host's real file (a Mac usually has one).
+_SYSLOG_FALLBACK = "/var/log/system.log"
+
+
 def syslog_tail(
     minutes: int = 60,
     limit: int = 80,
@@ -856,7 +861,7 @@ def _syslog_tail_uncached(minutes: int, limit: int, level: str) -> dict:
         raw_lines = [ln for ln in raw_lines if not ln.startswith("Timestamp")]
         lines = raw_lines[-limit:]
     elif rc != 0:
-        syslog_path = Path("/var/log/system.log")
+        syslog_path = Path(_SYSLOG_FALLBACK)
         try:
             fallback = syslog_path.exists()
         except OSError:
@@ -1153,6 +1158,7 @@ def start_updates_warmer(initial_delay: float = 25.0) -> None:
         if stop.wait(initial_delay):
             return
         while True:
+            _warm_ctx.on = True
             try:
                 check_updates(force=True)
             except _CONTROL_FLOW:
@@ -1202,7 +1208,11 @@ def check_updates(force: bool = False) -> dict:
 #: The updates warmer calls it every ~7 min with force=True; without a
 #: cooldown that is a 45s blocked thread plus a timeout line each pass.
 _BREW_FAIL_COOLDOWN = 1800.0
+#: Consecutive timeouts double the cooldown, up to this ceiling: 42 timeouts in
+#: the panel log said a brew that is stuck stays stuck for hours.
+_BREW_FAIL_COOLDOWN_MAX = 4 * 3600.0
 _brew_retry_at = 0.0
+_brew_fail_streak = 0
 
 
 def _brew_env() -> dict:
@@ -1217,7 +1227,7 @@ def _brew_outdated() -> dict:
     # hub.paths.BREW, not a local which()-or-default: the local form omits the
     # /usr/local prefix, so on Intel with brew off PATH the updates card reported
     # "no brew" while the rest of the panel used brew happily.
-    global _brew_retry_at
+    global _brew_retry_at, _brew_fail_streak
     brew = BREW
     try:
         present = Path(brew).exists()
@@ -1252,9 +1262,14 @@ def _brew_outdated() -> dict:
     except BaseException as exc:  # noqa: BLE001 - reported in the card
         return {"ok": False, "outdated": [], "count": 0, "raw": _as_text(exc)[:200]}
     if rc == -1 and err == "timeout":
-        _brew_retry_at = now + _BREW_FAIL_COOLDOWN
+        _brew_retry_at = now + min(
+            _BREW_FAIL_COOLDOWN * (2 ** min(_brew_fail_streak, 8)),
+            _BREW_FAIL_COOLDOWN_MAX,
+        )
+        _brew_fail_streak += 1
     elif rc == 0:
         _brew_retry_at = 0.0
+        _brew_fail_streak = 0
     lines = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
     return {
         "ok": rc == 0,
@@ -1264,15 +1279,52 @@ def _brew_outdated() -> dict:
     }
 
 
+#: ``softwareupdate -l`` takes 30-120 s on this host, so the old 45 s timeout
+#: expired on 48 runs in the panel log and every warmer pass started it again.
+_MACOS_TIMEOUT = 150
+#: A clean answer is reused this long; a timeout backs the probe off, doubling
+#: per consecutive timeout up to the ceiling.
+_MACOS_TTL = 3600.0
+_MACOS_FAIL_BACKOFF = 1800.0
+_MACOS_FAIL_BACKOFF_MAX = 4 * 3600.0
+#: How long a request waits for a running probe before it answers "checking".
+_MACOS_GRACE = 8.0
+_macos_lock = threading.Lock()
+_macos_cache: dict = {"t": 0.0, "v": None}
+_macos_inflight: threading.Event | None = None
+_macos_retry_at = 0.0
+_macos_fail_streak = 0
+#: Set by the warmer thread: a background pass honours the TTL and the backoff;
+#: an explicit ``force`` from a person bypasses them.
+_warm_ctx = threading.local()
+
+
+def _macos_placeholder(raw: str) -> dict:
+    return {
+        "ok": False, "lines": [], "raw": raw, "has_updates": False,
+        "checking": raw == "checking",
+    }
+
+
 def _macos_updates() -> dict:
     """`softwareupdate -l`, filtered.  Never raises."""
+    global _macos_retry_at, _macos_fail_streak
     try:
-        # slow by nature; a tight timeout and a partial answer beat blocking
-        rc, out, err = _sh(["/usr/sbin/softwareupdate", "-l"], timeout=45)
+        # slow by nature; the caller runs this off the request path
+        rc, out, err = _sh(["/usr/sbin/softwareupdate", "-l"], timeout=_MACOS_TIMEOUT)
     except _CONTROL_FLOW:
         raise
     except BaseException as exc:  # noqa: BLE001 - reported in the card
         return {"ok": False, "lines": [], "raw": _as_text(exc)[:1500], "has_updates": False}
+    if rc == -1 and err == "timeout":
+        _macos_retry_at = time.time() + min(
+            _MACOS_FAIL_BACKOFF * (2 ** min(_macos_fail_streak, 8)),
+            _MACOS_FAIL_BACKOFF_MAX,
+        )
+        _macos_fail_streak += 1
+    elif rc == 0:
+        _macos_retry_at = 0.0
+        _macos_fail_streak = 0
     raw = (out or err or "").strip()
     interesting = [
         ln for ln in raw.splitlines()
@@ -1287,6 +1339,70 @@ def _macos_updates() -> dict:
             for ln in interesting
         ),
     }
+
+
+def _macos_worker(done: threading.Event) -> None:
+    global _macos_inflight
+    try:
+        result = _macos_updates()
+        now = time.time()
+        with _macos_lock:
+            previous = _macos_cache["v"]
+            if _mapping_get(result, "ok", False):
+                _macos_cache.update(t=now, v=result)
+            elif previous is None:
+                # Nothing better to show; hold the failure for the backoff only.
+                hold = min(max(_macos_retry_at - now, 300.0), _MACOS_TTL)
+                _macos_cache.update(t=now - _MACOS_TTL + hold, v=result)
+            shown = _macos_cache["v"]
+        # Replace a "checking" placeholder already published in the snapshot.
+        try:
+            snap = _mapping_get(_updates_cache, "v")
+            if _isinst(snap, dict) and _mapping_get(
+                _mapping_get(snap, "macos", {}), "checking", False
+            ):
+                fixed = dict(snap)
+                fixed["macos"] = shown
+                _updates_cache["v"] = fixed
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
+    finally:
+        with _macos_lock:
+            if _macos_inflight is done:
+                _macos_inflight = None
+        done.set()
+
+
+def _macos_snapshot(explicit: bool = False) -> dict:
+    """The macOS card, without holding a request for a slow ``softwareupdate``.
+
+    One background run at a time (single-flight).  A clean answer is reused for
+    :data:`_MACOS_TTL`; after a timeout the probe is not relaunched until the
+    backoff passes, and the previous answer (or a ``timeout`` note) is served.
+    A request waits at most :data:`_MACOS_GRACE` for a run, then answers
+    ``checking``; the finished run replaces that placeholder in the snapshot.
+    """
+    global _macos_inflight
+    now = time.time()
+    with _macos_lock:
+        value = _macos_cache["v"]
+        fresh = value is not None and 0 <= now - _macos_cache["t"] < _MACOS_TTL
+        done = _macos_inflight
+        if done is None:
+            if fresh and not explicit:
+                return value
+            if now < _macos_retry_at and not explicit:
+                return value if value is not None else _macos_placeholder("timeout")
+            done = _macos_inflight = threading.Event()
+            threading.Thread(
+                target=_macos_worker, args=(done,), daemon=True, name="macos-updates",
+            ).start()
+    done.wait(_MACOS_GRACE)
+    with _macos_lock:
+        value = _macos_cache["v"]
+    return value if value is not None else _macos_placeholder("checking")
 
 
 #: Pinned GitHub API host.  The panel checks its own releases here; a
@@ -1620,7 +1736,10 @@ def _check_updates_uncached(*, force: bool = False) -> dict:
     # becomes the slower of the two.  GitHub is a short GET; run it on this
     # thread while those two occupy the pool.
     brew_future = _pool.submit(_brew_outdated)
-    macos_future = _pool.submit(_macos_updates)
+    # The warmer thread forces a refresh every pass; only a person's force
+    # bypasses the macOS TTL and backoff.
+    explicit = bool(force) and not getattr(_warm_ctx, "on", False)
+    macos_future = _pool.submit(_macos_snapshot, explicit)
     github_result = github_update_status(fetch=True, force=force)
 
     def _result(fut, fallback):

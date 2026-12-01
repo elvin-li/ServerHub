@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 import unittest
 from unittest import mock
 from urllib.parse import quote
@@ -245,9 +246,9 @@ class IdentityAsgiStaysImmunePins(unittest.TestCase):
     def test_vanished_scutil_keeps_the_coded_503(self):
         # sh's FileNotFoundError sentinel + the disk confirm (scutil is not
         # a file on this host) → coded 503, never a raw 500.
-        with mock.patch.object(
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
             identity_svc, "sh", return_value=(-1, "", "not found")
-        ):
+        ), mock.patch.object(identity_svc, "SCUTIL", f"{tmp}/no-such-scutil"):
             status, body = request(
                 "PUT", "/api/identity", body={"computer_name": "NewName"},
             )

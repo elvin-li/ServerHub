@@ -42,6 +42,7 @@ from pathlib import Path
 from unittest import mock
 
 from hub import backups
+from tests.fs_support import skip_unless_undecodable_names
 
 #: Built arithmetically: int("9" * 5000) itself trips the digit cap.
 _HUGE_DIGITS = "9" * 5000
@@ -65,6 +66,7 @@ class _SurrogateRootCase(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="serverhub-backups-sur-"))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         self.root = root
+        skip_unless_undecodable_names(self, root)
         self.backup_root = root / "b\udcffackups"
         self.backup_root.mkdir()
 

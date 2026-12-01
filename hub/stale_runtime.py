@@ -413,6 +413,8 @@ def remediate(now: int | float | None = None) -> list:
                 )
             else:
                 detail = _as_text(err).strip() or f"rc={rc}"
+                if rc == -1 and detail == "timeout":
+                    detail = "launchctl kickstart timed out after 20s"
                 message = (
                     f"Could not restart {label} (pid {item['pid']} on missing "
                     f"interpreter {item['exe']}): {detail[:120]}"

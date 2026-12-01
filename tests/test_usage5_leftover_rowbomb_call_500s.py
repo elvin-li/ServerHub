@@ -52,6 +52,13 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from hub import files_svc, usage_svc  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
+
+
+def setUpModule():
+    # A Mac always has real entries under /Volumes; keep them out of scan_roots.
+    _hermetic_b.isolate_usage_volumes()
+
 
 _APP = None
 
@@ -394,6 +401,7 @@ class HostileTreeStaysImmunePins(_TempRoots):
     def test_invalid_utf8_filename_renders_scrubbed_over_strict_utf8(self):
         """os.scandir hands back a surrogateescape name; the body must stay
         strictly UTF-8-renderable with the name scrubbed, never a 500."""
+        _hermetic_b.require_undecodable_names(self, self.root_a)
         raw = os.path.join(os.fsencode(self.root_a), b"bad\xffname.bin")
         fd = os.open(raw, os.O_CREAT | os.O_WRONLY)
         try:

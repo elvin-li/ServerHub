@@ -35,6 +35,7 @@ _CTL_KERN = 1
 _KERN_PROC = 14
 _KERN_PROC_ALL = 0
 _KINFO_PROC_SIZE = 648
+_OFF_STARTTIME = 0  # p_un.p_starttime (struct timeval: int64 sec, int32 usec)
 _OFF_FLAG = 32  # kp_proc.p_flag (int)
 _OFF_STAT = 36  # kp_proc.p_stat (char)
 _OFF_PID = 40  # kp_proc.p_pid (int)
@@ -170,16 +171,8 @@ def live_pids() -> list[int] | None:
     return pids if me in pids else None
 
 
-def process_command(pid: int) -> str | None:
-    """*pid*'s arguments joined by spaces, as ``ps`` prints its command column.
-
-    One ``sysctl({CTL_KERN, KERN_PROCARGS2, pid})``, the argument area ``ps``
-    reads too: the argument count, the saved exec path and its NUL padding,
-    then the arguments, then the environment.  The kernel answers only for
-    processes this user owns (EINVAL for the rest, root's launchd included).
-    None when it does not answer or the area holds no argument, which is where
-    ``ps`` falls back to printing ``(p_comm)``.
-    """
+def _procargs(pid: int) -> list[bytes] | None:
+    """*pid*'s raw arguments from ``KERN_PROCARGS2``; None when unreadable."""
     if type(pid) is not int or pid <= 0:
         return None
     libc = _load()
@@ -213,6 +206,67 @@ def process_command(pid: int) -> str | None:
             break  # unterminated: ps stops at the last complete argument too
         args.append(raw[pos:end])
         pos = end + 1
-    if not args:
+    return args or None
+
+
+def process_argv(pid: int) -> list[str] | None:
+    """*pid*'s arguments as a list (what ``psutil.Process.cmdline`` returns)."""
+    args = _procargs(pid)
+    if args is None:
+        return None
+    return [a.decode("utf-8", "replace") for a in args]
+
+
+def process_command(pid: int) -> str | None:
+    """*pid*'s arguments joined by spaces, as ``ps`` prints its command column.
+
+    One ``sysctl({CTL_KERN, KERN_PROCARGS2, pid})``, the argument area ``ps``
+    reads too: the argument count, the saved exec path and its NUL padding,
+    then the arguments, then the environment.  The kernel answers only for
+    processes this user owns (EINVAL for the rest, root's launchd included).
+    None when it does not answer or the area holds no argument, which is where
+    ``ps`` falls back to printing ``(p_comm)``.
+    """
+    args = _procargs(pid)
+    if args is None:
         return None
     return b" ".join(args).decode("utf-8", "replace")
+
+
+def process_rows() -> list[tuple[int, str, float]] | None:
+    """``(pid, p_comm, start_time)`` for every live process, in memory.
+
+    The same one-sysctl table as :func:`process_named`, with the kernel's
+    start time (``p_starttime``, epoch seconds, what ``psutil`` calls
+    ``create_time``).  ``p_comm`` is cut to 16 bytes.  Kernel processes, ones
+    that are exiting and zombies are skipped.  None when the read fails or the
+    table does not contain this process.
+    """
+    libc = _load()
+    if libc is None:
+        return None
+    try:
+        data = _table(libc)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return None
+    if data is None:
+        return None
+    me = os.getpid()
+    seen_me = False
+    rows: list[tuple[int, str, float]] = []
+    unpack_int = struct.Struct("<i").unpack_from
+    unpack_time = struct.Struct("<qi").unpack_from
+    for off in range(0, len(data), _KINFO_PROC_SIZE):
+        pid = unpack_int(data, off + _OFF_PID)[0]
+        if pid == me:
+            seen_me = True
+        if unpack_int(data, off + _OFF_FLAG)[0] & (_P_SYSTEM | _P_WEXIT):
+            continue
+        if data[off + _OFF_STAT] == _SZOMB:
+            continue
+        comm = data[off + _OFF_COMM:off + _OFF_COMM + _COMM_SIZE].split(b"\0", 1)[0]
+        sec, usec = unpack_time(data, off + _OFF_STARTTIME)
+        rows.append((pid, comm.decode("utf-8", "replace"), sec + usec / 1e6))
+    return rows if seen_me else None

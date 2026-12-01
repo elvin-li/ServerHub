@@ -39,6 +39,7 @@ from unittest import mock
 from fastapi import HTTPException
 
 from hub import backups
+from tests.fs_support import skip_unless_undecodable_names
 
 #: Built arithmetically: int("9" * 5000) itself trips the digit cap.
 _HUGE_INT = 10 ** 5000
@@ -142,6 +143,8 @@ class ImmichSurrogateArtefactTests(unittest.TestCase):
             self.addCleanup(patched.stop)
 
     def test_success_path_is_utf8_encodable(self):
+        skip_unless_undecodable_names(self, self.backup_root)
+
         def fake_run(argv, **_kwargs):
             # The host script writes its artefact while running; an
             # undecodable on-disk name surfaces as lone surrogates.

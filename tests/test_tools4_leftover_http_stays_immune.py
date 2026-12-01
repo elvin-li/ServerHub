@@ -59,6 +59,7 @@ from hub import tools_svc
 from hub.app_factory import create_app
 from hub.auth import require_auth
 from hub.routers import system_extra
+from tests import _hermetic_b  # noqa: E402
 
 #: Built arithmetically: int("9" * 5000) itself trips the digit cap.
 _HUGE_INT = 16 ** 5000
@@ -191,6 +192,7 @@ class SyslogHttpTests(unittest.TestCase):
         self.assertEqual(payload["lines"], ["l\ufffd\ufffd\ufffdine one", "line t\ufffdwo"])
 
     def test_none_sh_leftovers_are_a_readable_failure(self):
+        _hermetic_b.no_host_syslog_file(self)
         with mock.patch.object(tools_svc, "sh", lambda *a, **k: (None, None, None)):
             response = _client().get("/api/tools/syslog?minutes=6&limit=10&force=true")
         self.assertEqual(response.status_code, 200, response.text[:300])

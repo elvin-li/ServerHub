@@ -455,7 +455,10 @@ class NativeLogsBaseBombHttpTests(unittest.TestCase):
 
     def test_an_iter_base_bomb_sh_shape_keeps_the_logs_route(self):
         bomb = _IterBaseBombTuple(("x", "y", "z"))
-        with mock.patch("hub.apps_manage_svc.sh", return_value=bomb):
+        # No log file on the host: a Mac with Homebrew's redis keeps a real
+        # /opt/homebrew/var/log/redis.log that the route would tail.
+        with mock.patch("hub.apps_manage_svc.sh", return_value=bomb), \
+                mock.patch("hub.apps_manage_svc._exists", return_value=False):
             resp = _client().get(
                 "/api/apps/managed/logs", params={"id": "native:native-redis"})
         self.assertEqual(resp.status_code, 200, resp.text[:300])

@@ -314,15 +314,14 @@ class ValidateVanishedCliDiskConfirmHttpTests(_ComposeHttpSandbox):
     """
 
     def _validate(self, cli_present: bool, probe):
+        # cli_present is informational: compose_svc classifies the sentinel
+        # from the text alone since 63780486 (no cli_on_disk() stat).
         body = json.dumps(
             {"content": VALID_COMPOSE, "cwd": str(self.stack_dir)}
         )
         with (
             mock.patch.object(
                 compose_svc, "run_capped", return_value=(-1, "not found"),
-            ),
-            mock.patch.object(
-                compose_svc, "cli_on_disk", return_value=cli_present,
             ),
             mock.patch.object(compose_svc, "engine_up", probe),
         ):
