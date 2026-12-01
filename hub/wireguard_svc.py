@@ -35,6 +35,7 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import threading
@@ -1307,15 +1308,24 @@ def _journal_int(text: str) -> int:
         return 0
 
 
+#: Marker on a registry answer that stands in for a file that exists but could
+#: not be read.  _save_registry sets that file aside before replacing it: the
+#: registry holds the only stored copy of each peer's private key, and an empty
+#: stand-in saved over it used to drop every other peer's key after one add.
+_UNREADABLE = "_unreadable"
+
+
 def _load_registry() -> dict:
     try:
         data = safe_json_loads(
             read_text_capped(REGISTRY_PATH, _REGISTRY_CAP), parse_int=_journal_int
         )
+    except FileNotFoundError:
+        return {"peers": {}}
     except (OSError, ValueError, RecursionError):
-        return {"peers": {}}
+        return {"peers": {}, _UNREADABLE: True}
     if not _isa(data, dict) or not _isa(data.get("peers"), dict):
-        return {"peers": {}}
+        return {"peers": {}, _UNREADABLE: True}
     peers = {k: v for k, v in data["peers"].items() if _isa(v, dict)}
     out = dict(data)
     out["peers"] = peers
@@ -1348,6 +1358,13 @@ def _save_registry(data: dict) -> None:
                 return 0
         return value
 
+    if _isa(data, dict) and data.get(_UNREADABLE):
+        data = {k: v for k, v in data.items() if k != _UNREADABLE}
+        if not _set_aside_unreadable_registry():
+            # Could not keep a copy: leave the file alone rather than replace
+            # the only stored keys with a near-empty map.  The config write
+            # already happened, so the peer works; only re-issue is lost.
+            return
     drop_leftover_nonfile(REGISTRY_PATH)
     try:
         replace_secret_text(
@@ -1359,6 +1376,42 @@ def _save_registry(data: dict) -> None:
         # peer create/import. RecursionError: leftover nested peers after
         # _clean is not OSError.
         pass
+
+
+def _set_aside_unreadable_registry() -> bool:
+    """Copy an unreadable registry to ``<name>.unreadable-<ts>`` (0600).
+
+    True when there is nothing to keep (the path is gone or not a regular
+    file, which drop_leftover_nonfile handles) or the copy was written.
+    """
+    try:
+        st = os.lstat(REGISTRY_PATH)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return True
+    target = REGISTRY_PATH.with_name(f"{REGISTRY_PATH.name}.unreadable-{_now()}")
+    fd = -1
+    try:
+        src = os.open(REGISTRY_PATH, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            while True:
+                chunk = os.read(src, 1 << 16)
+                if not chunk:
+                    break
+                os.write(fd, chunk)
+            os.fsync(fd)
+        finally:
+            os.close(src)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return True
 
 
 def _registry_peers() -> dict:
