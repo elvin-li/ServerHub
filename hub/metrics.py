@@ -14,6 +14,9 @@ from hub.util import safe_json_loads, sh, tail_file_lines
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_INF = float("inf")
+#: ``str(n)`` cannot reach the digit cap for |n| below this.
+_SMALL_INT = 10**15
 
 
 def _isinst(value, types) -> bool:
@@ -341,6 +344,9 @@ def _utf8_text(value) -> str:
     """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
     if value is None:
         return ""
+    if type(value) is str and value.isascii():
+        # Nothing to drop: the encode/decode round trip below is the identity.
+        return value
     for base in (bytes, bytearray):
         try:
             return base.decode(value, "utf-8", "replace")
@@ -409,6 +415,19 @@ def _jsonable(value, depth: int = 0):
         return None
     if value is None or type(value) is bool:
         return value
+    # Exact JSON types (everything json.loads produces) skip the subclass
+    # guards below; the answers are the ones those branches give.
+    kind = type(value)
+    if kind is float:
+        if value != value or value == _INF or value == -_INF:
+            return None
+        return value
+    if kind is int and -_SMALL_INT < value < _SMALL_INT:
+        return value  # far below CPython's int->str digit cap
+    if kind is str:
+        return value if value.isascii() else _utf8_text(value)
+    if kind is list:
+        return [_jsonable(v, depth + 1) for v in value]
     if _isinst(value, int):
         if type(value) is not int:
             try:
@@ -456,7 +475,7 @@ def _jsonable(value, depth: int = 0):
                 return None
         out = {}
         for k, v in value.items():
-            if not _isinst(k, (str, bytes, bytearray)):
+            if type(k) is not str and not _isinst(k, (str, bytes, bytearray)):
                 try:
                     k = str(k)
                 except _CONTROL_FLOW:
