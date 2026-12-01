@@ -20,7 +20,9 @@ from unittest import mock
 from tests.test_vms6_leftover_console_ws_pins import _WsCase
 
 
-class ConsoleTeardownWaitsForWriterTests(_WsCase):
+# unittest.TestCase is listed again so the AST-based discoverability check
+# (tests/test_every_test_is_discoverable.py) sees a TestCase in this module.
+class ConsoleTeardownWaitsForWriterTests(_WsCase, unittest.TestCase):
     def _start_banner_then_close_vnc(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
