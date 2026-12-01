@@ -795,6 +795,48 @@ def _log_once(kind: str, cmd, message: str) -> None:
     log.warning(message, cmd)
 
 
+#: Absolute executables already reported missing.  A host without Docker used
+#: to spawn ``/usr/local/bin/docker`` on every poll (info, ps, volume ls ...):
+#: each spawn failed with ENOENT and each distinct argv logged its own line
+#: every few minutes.  An absolute path is checked with one ``stat`` before the
+#: spawn; the absence is reported once, and again only after the file has
+#: appeared and gone.  Nothing is cached across calls, so installing the tool
+#: takes effect on the next call.
+_missing_exe_lock = threading.Lock()
+_missing_exe_reported: set[str] = set()
+
+
+def _exe_missing(cmd, shell: bool = False) -> bool:
+    """True when *cmd* names an absolute executable that does not exist.
+
+    Relative names (``brew``) resolve through PATH inside the spawn and are
+    left to it.  The first miss per path logs one warning; later misses are
+    silent until the path exists again.
+    """
+    if shell or not _isinst(cmd, (list, tuple)) or not cmd:
+        return False
+    exe = cmd[0]
+    if not _isinst(exe, str) or not os.path.isabs(exe):
+        return False
+    try:
+        present = os.path.exists(exe)
+    except (OSError, ValueError):
+        return False
+    if present:
+        if _missing_exe_reported:
+            with _missing_exe_lock:
+                _missing_exe_reported.discard(exe)
+        return False
+    with _missing_exe_lock:
+        first = exe not in _missing_exe_reported
+        if first:
+            _missing_exe_reported.add(exe)
+    if first:
+        log.warning("command not found: %s (further calls are skipped silently "
+                    "until it exists)", cmd)
+    return True
+
+
 def _exc_text(exc, cap: int = 200) -> str:
     """Exception text that cannot RecursionError leftover ``str(e)`` or UTF-8 500."""
     if exc is None:
@@ -1197,6 +1239,8 @@ def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
     argv = as_argv(cmd)
     if argv is None:
         return -1, "invalid argv"
+    if subprocess.run is _ORIG_SUBPROCESS_RUN and _exe_missing(argv):
+        return -1, "not found"
     try:
         spawn_counts.record(argv)
     except _CONTROL_FLOW:
@@ -1263,6 +1307,8 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
     if argv is None:
         return -1, b"", b"invalid argv"
     if runner is None and subprocess.run is _ORIG_SUBPROCESS_RUN:
+        if _exe_missing(argv):
+            return -1, b"", b"not found"
         try:
             rc, out_b, _, truncated = _run_pipe_bounded(
                 argv, timeout=timeout, env=utf8_env(),
@@ -1500,6 +1546,8 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
             if verb == "list":
                 return 0, "UUID                                 Status   Name", ""
             return 1, "", "UTM is not running"
+    if subprocess.run is _ORIG_SUBPROCESS_RUN and _exe_missing(cmd, shell):
+        return -1, "", "not found"
     try:
         spawn_counts.record(cmd, shell=shell)
     except _CONTROL_FLOW:
