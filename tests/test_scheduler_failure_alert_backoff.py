@@ -7,6 +7,7 @@ so a long outage is still re-announced with the growing count.
 """
 from __future__ import annotations
 
+import unittest
 from unittest import mock
 
 from tests.test_scheduler_svc import _Sandbox
@@ -14,7 +15,7 @@ from tests.test_scheduler_svc import _Sandbox
 from hub import scheduler_svc
 
 
-class FailureAlertBackoffTests(_Sandbox):
+class FailureAlertBackoffTests(_Sandbox, unittest.TestCase):
     def test_alerts_back_off_while_the_streak_grows(self):
         job = {"id": "flaky", "name": "flaky", "type": "command",
                "params": {"command": "exit 3"}, "timeout": 30}

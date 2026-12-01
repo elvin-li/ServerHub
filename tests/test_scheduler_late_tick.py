@@ -10,6 +10,8 @@ not back-filled.
 """
 from __future__ import annotations
 
+import unittest
+
 from tests.test_scheduler_svc import _Sandbox, _ts
 
 from hub import scheduler_svc
@@ -19,7 +21,7 @@ NIGHTLY = {"id": "nightly", "name": "nightly", "type": "command",
 MINUTELY = {**NIGHTLY, "id": "minutely", "cron": "* * * * *"}
 
 
-class LateTickTests(_Sandbox):
+class LateTickTests(_Sandbox, unittest.TestCase):
     def test_a_minute_skipped_by_a_late_wake_still_fires(self):
         self.use_jobs([NIGHTLY])
         launched = self.capture_launches()
@@ -51,5 +53,5 @@ class LateTickTests(_Sandbox):
 
 
 if __name__ == "__main__":
-    import unittest
+
     unittest.main()
