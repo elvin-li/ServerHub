@@ -1313,6 +1313,11 @@ def remove_member(*, set_uuid: str, member_uuid: str, confirm: bool) -> dict:
         raise RaidError("raid.confirm_required")
     if target["level"] == "mirror" and target["member_count"] <= 2:
         raise RaidError("raid.last_redundant_member")
+    # Count healthy copies, not members: a three-way mirror with two failed
+    # members passed the count above and let the only online copy go.
+    healthy = {m["uuid"].lower() for m in target["members"] if m["uuid"] and m["healthy"]}
+    if value.lower() in healthy and len(healthy) <= 1:
+        raise RaidError("raid.last_redundant_member")
     result = _run_admin(
         [DISKUTIL, "appleRAID", "remove", value, target["uuid"]],
         timeout=600,
