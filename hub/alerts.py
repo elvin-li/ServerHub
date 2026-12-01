@@ -1596,6 +1596,19 @@ def _service_transition_alerts(
     # dummy brew Cloudflared that is no longer even listed.
     # An *ok* job vanishing for one sweep is the KeepAlive flicker this
     # debounce exists for — do not call that recovery.
+    #
+    # One absent sweep is not removal either: hub.status answers [] for a
+    # whole collector that raised or timed out, so on a loaded host every
+    # LaunchAgent can drop out of one pass.  Resolving then sent a false
+    # "no longer monitored" for still-down services, and forgetting the rows
+    # made the next sweep re-baseline them silently (``old is None``), so a
+    # service that went down meanwhile was never announced.  The first
+    # absence keeps the row's last state (``_service_gone``); only a second
+    # absence in a row resolves or forgets it.
+    gone_prev = prev.get("_service_gone")
+    if not _isa(gone_prev, dict):
+        gone_prev = {}
+    gone: dict = {}
     for sid, old in list(prev.items()):
         if not _isa(sid, str) or sid.startswith("_"):
             continue
@@ -1606,9 +1619,21 @@ def _service_transition_alerts(
             continue
         if sid in services:
             continue
-        if old not in ("down", "warn"):
+        try:
+            first_absence = sid not in gone_prev
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            first_absence = True
+        if first_absence:
+            new_state[sid] = old
+            gone[sid] = 1
             continue
-        pending.pop(sid, None)
+        # Never announced (still in the one-sweep problem hold): nothing to
+        # resolve, just forget it.
+        announced = pending.pop(sid, None) is None
+        if old not in ("down", "warn") or not announced:
+            continue
         _fire(
             {
                 "t": now,
@@ -1624,6 +1649,8 @@ def _service_transition_alerts(
             notify_title="ServerHub recovered",
             notify_ok=bool(notify_settings().get("notify_resolve", True)),
         )
+    if gone:
+        new_state["_service_gone"] = gone
     return emitted
 
 

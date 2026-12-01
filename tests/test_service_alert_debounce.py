@@ -92,6 +92,10 @@ class ServiceAlertDebounceTests(unittest.TestCase):
             {"homebrew.mxcl.cloudflared": "down", "immich_server": "ok"},
             _svc("immich_server", "ok", "Up"),
         )
+        # One absent sweep can be a collector blip: the row is held, not resolved.
+        self.assertEqual(emitted, [])
+        self.assertEqual(state["homebrew.mxcl.cloudflared"], "down")
+        emitted, state = _run(state, _svc("immich_server", "ok", "Up"))
         self.assertEqual([a["event"] for a in emitted], ["resolved"])
         self.assertEqual(emitted[0]["id"], "homebrew.mxcl.cloudflared")
         self.assertNotIn("homebrew.mxcl.cloudflared", state)
@@ -109,6 +113,11 @@ class ServiceAlertDebounceTests(unittest.TestCase):
             {"local.onedrive-share": "ok"},
             {},
         )
+        self.assertEqual(emitted, [])
+        # Held for one sweep so a row that comes back down is still compared
+        # against "ok"; forgotten on the second absence.
+        self.assertEqual(state["local.onedrive-share"], "ok")
+        emitted, state = _run(state, {})
         self.assertEqual(emitted, [])
         self.assertNotIn("local.onedrive-share", state)
 
