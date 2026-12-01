@@ -21,7 +21,8 @@ def _default_root() -> Path:
 _DEFAULT_ROOT = _default_root()
 _TEXT_CAP = 64 * 1024
 _SECRET_LINE_RE = re.compile(
-    r"token|miot_key|bind_key|hmac_seed|partner_id|password|secret",
+    r"token|miot_key|bind_key|hmac_seed|partner_id|password|passwd|secret"
+    r"|api[_-]?key|authorization|bearer|cookie|credential|private[_-]?key",
     re.IGNORECASE,
 )
 _ACTION_SCRIPTS = {
