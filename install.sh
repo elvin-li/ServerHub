@@ -221,19 +221,8 @@ fi
 # ── launch agents ────────────────────────────────────────────────────────────
 mkdir -p "$AGENTS"
 
-# Paths go into plist XML: "&", "<" and ">" in a checkout or home directory
-# name would otherwise produce a plist launchd refuses to load.
-xml_escape() {
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
-}
-
 write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-env-val]
   local label="$1" script="$2" log="$3"
-  local x_venv x_base x_script x_logs
-  x_venv="$(xml_escape "$VENV")"
-  x_base="$(xml_escape "$BASE")"
-  x_script="$(xml_escape "$BASE/$script")"
-  x_logs="$(xml_escape "$LOGS")"
   cat > "$AGENTS/$label.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -242,10 +231,10 @@ write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-
 	<key>Label</key><string>$label</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$x_venv/bin/python</string>
-		<string>$x_script</string>
+		<string>$VENV/bin/python</string>
+		<string>$BASE/$script</string>
 	</array>
-	<key>WorkingDirectory</key><string>$x_base</string>
+	<key>WorkingDirectory</key><string>$BASE</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -257,8 +246,8 @@ write_plist() {   # write_plist <label> <script> <logfile> [extra-env-key extra-
 	<!-- launchd throttles Background jobs on CPU and disk I/O.  The panel
 	     serves a UI someone is waiting on, so it is classified with the apps. -->
 	<key>ProcessType</key><string>Interactive</string>
-	<key>StandardOutPath</key><string>$x_logs/$log.out.log</string>
-	<key>StandardErrorPath</key><string>$x_logs/$log.err.log</string>
+	<key>StandardOutPath</key><string>$LOGS/$log.out.log</string>
+	<key>StandardErrorPath</key><string>$LOGS/$log.err.log</string>
 </dict>
 </plist>
 PLIST
