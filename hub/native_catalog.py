@@ -2275,6 +2275,13 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
         if remove_data:
             try:
                 shutil.rmtree(dest)
+                # The plist points at the binary just deleted; leaving it kept
+                # a dead job on the Services page (the HA branch drops it too).
+                from hub.paths import AGENTS_DIR
+                try:
+                    (Path(AGENTS_DIR) / "local.filebrowser.plist").unlink(missing_ok=True)
+                except OSError:
+                    pass
                 return {
                     "ok": True,
                     "message": f"deleted {dest}",
