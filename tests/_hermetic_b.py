@@ -12,19 +12,26 @@ from unittest import mock
 
 
 def isolate_usage_volumes() -> None:
-    """Make ``usage_svc.scan_roots`` see no mounted volumes.
+    """Make ``usage_svc.scan_roots`` see no mounted volumes and no host shares.
 
     A Mac always has real entries under ``/Volumes`` (the boot volume link,
     external disks), which would leak into the roots a test expects to be
     exactly the temp roots it built.  Call from ``setUpModule``; the patch is
     undone at module teardown.
     """
-    from hub import usage_svc
+    from hub import shares_svc, usage_svc
 
     missing = Path(tempfile.gettempdir()) / "serverhub-tests-no-volumes-dir"
     patcher = mock.patch.object(usage_svc, "_VOLUMES_DIR", missing)
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+    # The real ``sharing -l`` would list the host's exported shares (the
+    # user's Public folder on a Mac); tests that want shares patch their own.
+    shares = mock.patch.object(
+        shares_svc, "list_smb_shares", lambda *a, **k: [],
+    )
+    shares.start()
+    unittest.addModuleCleanup(shares.stop)
 
 
 def fs_accepts_undecodable_names(directory) -> bool:
