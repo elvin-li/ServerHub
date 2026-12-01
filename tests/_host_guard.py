@@ -14,6 +14,12 @@ added.  A refused spawn raises :class:`PermissionError` (an ``OSError``), which
 every runner in ``hub/`` already reports as a failed command, so the code under
 test sees the same answer as a host where the command failed.
 
+The same hook refuses ``os.kill`` / ``os.killpg`` with a real signal aimed at
+a process that is not this test process or one of its descendants:
+``cloudflared_svc.stop`` walks the real ``ps`` table and SIGTERMs every
+``cloudflared ... tunnel`` process it finds, which on the operator's Mac is the
+live tunnel.
+
 Read probes (``launchctl list/print``, ``brew services list``, ``pmset -g``)
 stay allowed.  Fake executables a test writes under the temp directory are
 allowed by path.  ``SERVERHUB_TESTS_ALLOW_HOST_MUTATION=1`` turns the guard off.
@@ -98,7 +104,114 @@ def mutates_host(argv) -> bool:
     return False
 
 
+def _parent_of(pid: int) -> int | None:
+    """Parent pid of *pid*, or None when this platform cannot say."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:  # Linux
+            # "pid (comm) state ppid ...": comm may hold spaces/parens.
+            return int(fh.read().rsplit(b")", 1)[1].split()[1])
+    except FileNotFoundError:
+        if os.path.isdir("/proc/self"):
+            raise ProcessLookupError(pid)
+    except (OSError, ValueError, IndexError):
+        pass
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("proc") or "libproc.dylib")
+        buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo
+        # PROC_PIDTBSDINFO = 3; pbi_ppid is the fifth uint32.
+        got = libc.proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), buf, 136)
+    except Exception:
+        return None
+    if got < 20:
+        raise ProcessLookupError(pid)
+    return int.from_bytes(buf.raw[16:20], sys.byteorder)
+
+
+def _ours(pid: int) -> bool:
+    """True when *pid* is this test process, a descendant of it, or gone.
+
+    A signal to anything else (the live cloudflared tunnel that
+    ``cloudflared_svc.stop`` finds in the real ``ps`` table, say) acts on the
+    host.  When the platform cannot name a parent the signal is allowed: the
+    guard must not break process tests it cannot judge.
+    """
+    me = os.getpid()
+    if pid == me:
+        return True
+    try:
+        os.kill(pid, 0)  # signal 0 passes this hook untouched
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        # The kernel lets a user signal its own processes; EPERM means the
+        # target belongs to someone else, so it is certainly not our child.
+        return False
+    except OSError:
+        pass
+    try:
+        if os.getpgid(pid) == os.getpgrp():
+            return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    current = pid
+    for _ in range(64):
+        try:
+            parent = _parent_of(current)
+        except ProcessLookupError:
+            return True  # gone mid-walk: nothing left to protect
+        if parent is None:
+            return True
+        if parent == me:
+            return True
+        if parent <= 1:
+            return False
+        current = parent
+    return False
+
+
+def _signal_refused(event: str, args) -> tuple[str, ...] | None:
+    """The refused call for an ``os.kill`` / ``os.killpg`` event, else None."""
+    try:
+        target, sig = int(args[0]), int(args[1])
+    except Exception:
+        return None
+    if sig == 0:  # existence probe
+        return None
+    if event == "os.kill":
+        if target == -1:
+            return ("os.kill", str(target), str(sig))
+        if target < -1:
+            event, target = "os.killpg", -target
+        elif target == 0:
+            return None  # own process group
+    if event == "os.killpg":
+        if target == os.getpgrp():
+            return None
+        return None if _ours(target) else ("os.killpg", str(target), str(sig))
+    return None if _ours(target) else ("os.kill", str(target), str(sig))
+
+
 def _hook(event: str, args) -> None:
+    if event in ("os.kill", "os.killpg"):
+        try:
+            shown = _signal_refused(event, args)
+        except Exception:  # never let the guard itself break a signal
+            return
+        if shown:
+            refused.append(shown)
+            raise PermissionError(
+                f"tests: refused host-mutating signal {list(shown)!r}; "
+                "the target is not a process this test started: stub "
+                "os.kill / the process listing in the test"
+            )
+        return
     if event == "subprocess.Popen":
         argv = args[1]
     elif event == "os.system":
