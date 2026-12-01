@@ -2996,6 +2996,9 @@ def interface_action(action: str) -> dict:
     # the SPA can ask for it.  A failure from wg-quick itself is reported as
     # itself -- no password can fix a bad config, and saying "password required"
     # sent operators looking in the wrong place entirely.
+    # Set once a `wg-quick down` of this run succeeded: a later failure then
+    # leaves the tunnel stopped, and the answer has to say so.
+    stopped = False
     for command in commands:
         # _sh_answer: a junk-shaped answer from a patched sh blew the bare
         # unpack — a raw 500 on POST /api/wireguard/interface.
@@ -3009,6 +3012,8 @@ def interface_action(action: str) -> dict:
         # stderr it is handed, and a leftover str-subclass bomb must cost
         # only this probe, never the route.
         if _ping_rc(rc) == 0:
+            if len(command) > 2 and command[2] == "down":
+                stopped = True
             continue
         if sudo_refused(_as_text(err)):
             # _admin_sequence_answer: a junk helper answer used to ride
@@ -3043,9 +3048,31 @@ def interface_action(action: str) -> dict:
         return {
             "ok": False,
             "error": "failed",
-            "message": _wg_quick_reason(combined),
+            "message": _half_applied_reason(
+                verb, command, stopped, rc, _as_text(err), combined,
+            ),
         }
     return {"ok": True, "action": verb}
+
+
+def _half_applied_reason(verb, command, stopped, rc, err, combined) -> str:
+    """The failure line, plus the state a part-way run left behind.
+
+    ``restart`` is ``down`` then ``up``: an ``up`` that failed after a working
+    ``down`` used to answer only the ``up`` reason, read as "nothing changed"
+    while the tunnel was in fact stopped.  ``sh`` reports a timeout as the bare
+    word "timeout", and a ``wg-quick up`` killed at the deadline can leave the
+    interface half configured, so both are spelled out.
+    """
+    step = command[2] if len(command) > 2 and command[1] == WG_QUICK else ""
+    if _ping_rc(rc) == -1 and err.strip() == "timeout":
+        reason = (f"wg-quick {step or verb} timed out after {_WG_QUICK_TIMEOUT}s;"
+                  " the interface may be left half configured")
+    else:
+        reason = _wg_quick_reason(combined)
+    if verb == "restart" and step == "up" and stopped:
+        return "the interface was stopped but did not come back up: " + reason
+    return reason
 
 
 def _wg_quick_reason(output: str) -> str:
