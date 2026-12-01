@@ -52,6 +52,13 @@ if str(BASE) not in sys.path:
 from hub import macos_admin, nfs_svc, raid_svc, smart_test_svc, snapshots_svc, usage_svc  # noqa: E402
 from hub import share_acl_svc, shares_svc  # noqa: E402
 from hub.routers import nas_common  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
+
+
+def setUpModule():
+    # A Mac always has real entries under /Volumes; keep them out of scan_roots.
+    _hermetic_b.isolate_usage_volumes()
+
 
 _APP = None
 

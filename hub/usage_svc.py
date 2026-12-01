@@ -264,6 +264,11 @@ def _is_never_walk(path: Path) -> bool:
                for part in path.parts)
 
 
+# Where mounted volumes live.  A module constant so tests can point the scan
+# away from the host's real /Volumes (a Mac always has entries there).
+_VOLUMES_DIR = Path("/Volumes")
+
+
 def scan_roots() -> list[dict]:
     """Directories the usage scanner may walk.
 
@@ -349,7 +354,7 @@ def scan_roots() -> list[dict]:
         except BaseException:
             continue
 
-    volumes = Path("/Volumes")
+    volumes = _VOLUMES_DIR
     try:
         listed = volumes.is_dir()
     except OSError:

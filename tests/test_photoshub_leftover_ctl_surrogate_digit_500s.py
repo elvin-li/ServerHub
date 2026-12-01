@@ -47,6 +47,7 @@ from fastapi import HTTPException
 
 from hub import immich_svc, photoshub_svc
 from hub.errors import CODES
+from tests import _hermetic_b  # noqa: E402
 
 #: Past CPython's 4300-digit int<->str conversion cap, built without tripping
 #: the cap ourselves (a power of ten, and a hex parse — the YAML/leftover
@@ -134,6 +135,7 @@ class SurrogateLogPathTests(_PhotosHubTree):
     def test_undecodable_log_filename_does_not_500_the_route(self):
         logs = self.hub / "logs"
         logs.mkdir()
+        _hermetic_b.require_undecodable_names(self, logs)
         # An on-disk name with a raw 0xFF byte: os listing surrogateescapes it
         # to "bridge-\udcff.log", which glob still matches.
         raw = b"bridge-\xff.log"

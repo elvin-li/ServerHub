@@ -41,6 +41,13 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 from hub import files_svc, usage_svc  # noqa: E402
+from tests import _hermetic_b  # noqa: E402
+
+
+def setUpModule():
+    # A Mac always has real entries under /Volumes; keep them out of scan_roots.
+    _hermetic_b.isolate_usage_volumes()
+
 
 #: plistlib's ``<integer>`` handler runs ``int(x, 16)`` for the ``0x`` form,
 #: which CPython's 4300-digit str->int parse cap does not bound, so the

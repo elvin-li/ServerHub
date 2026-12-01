@@ -35,6 +35,7 @@ from pathlib import Path
 from unittest import mock
 
 from hub import wireguard_svc
+from tests import _hermetic_b  # noqa: E402
 
 
 def _starlette(payload) -> None:
@@ -184,6 +185,7 @@ class SocketNameSurrogateTests(unittest.TestCase):
         self.addCleanup(self._settings.stop)
 
     def test_surrogate_socket_stem_is_dropped_not_500(self):
+        _hermetic_b.require_undecodable_names(self, self.tmp)
         (self.tmp / "utun\udcff.sock").write_text("")
         (self.tmp / "utun8.sock").write_text("")
         self.assertEqual(wireguard_svc._sockets(), ["utun8"])
@@ -194,6 +196,7 @@ class SocketNameSurrogateTests(unittest.TestCase):
     def test_lone_surrogate_socket_is_not_our_device(self):
         # The single-unclaimed-socket fallback used to hand the surrogate name
         # back as the device, which POST /api/wireguard/sync then echoed.
+        _hermetic_b.require_undecodable_names(self, self.tmp)
         (self.tmp / "utun\udcff.sock").write_text("")
         self.assertEqual(wireguard_svc.real_interface("wg0"), "")
         state = wireguard_svc.runtime_state("wg0")

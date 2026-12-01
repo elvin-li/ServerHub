@@ -64,6 +64,7 @@ from unittest import mock
 from hub import ollama_svc
 from hub.app_factory import create_app
 from hub.auth import require_auth
+from tests import _hermetic_b  # noqa: E402
 
 #: Past CPython's default 4300-digit str<->int conversion limit.
 _HUGE_DIGITS = b"9" * 5000
@@ -300,6 +301,7 @@ class StatusHostileZooHttpTests(_OllamaHttp):
 
     def test_disk_zoo_and_surrogate_daemon_render_clean_utf8(self):
         agents = self._agents_dir()
+        _hermetic_b.require_undecodable_names(self, agents)
         # Hex <integer> past the digit cap: repr(pl) raises ValueError.
         (agents / "local.ollama.serve.plist").write_bytes((
             '<?xml version="1.0" encoding="UTF-8"?>\n'
