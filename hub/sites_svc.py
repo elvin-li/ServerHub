@@ -572,14 +572,27 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("ingress"), list):
         return []
     sites = []
+    # cloudflared matches ingress rules top to bottom and the first rule with
+    # neither a hostname filter (absent or ``*``) nor a path filter takes every
+    # request.  A hostname listed below it never receives traffic (cloudflared
+    # refuses to load such a config), so it must not show as a served site.
+    after_catch_all = False
     for rule in data["ingress"]:
         if not isinstance(rule, dict):
             continue
         hostname = rule.get("hostname")
         service = rule.get("service")
+        if hostname in (None, "", "*") and not rule.get("path"):
+            after_catch_all = True
+            continue
         if not isinstance(hostname, str) or not hostname or not isinstance(service, str):
-            continue  # the catch-all http_status rule has no hostname
+            continue  # a path-only rule names no site
         up_port = _upstream_port(service)
+        if up_port is None:
+            # A portless http(s) origin is dialled on the scheme's default port.
+            scheme_m = re.match(r"^(https?)://(?:\[[^\]]+\]|[^/:]+)(?:/|$)", service.strip(), re.I)
+            if scheme_m:
+                up_port = 443 if scheme_m.group(1).lower() == "https" else 80
         up_host_m = re.match(r"^[a-z]+://(\[[^\]]+\]|[^/:]+)", service, re.I)
         up_host = up_host_m.group(1).strip("[]") if up_host_m else "127.0.0.1"
         tls_up = service.lower().startswith("https://")
@@ -598,6 +611,10 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
             site["_probe"] = None
             site["status"] = "warn" if not service.startswith("http_status") else "ok"
             site["detail"] = f"service {service}"
+        if after_catch_all:
+            site["_probe"] = None
+            site["status"] = "warn"
+            site["detail"] = "listed after the catch-all rule; cloudflared never routes it"
         sites.append(site)
     return sites
 
