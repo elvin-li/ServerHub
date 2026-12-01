@@ -1321,6 +1321,8 @@ export default {
     brew_upgrade: 'Upgrade Homebrew packages',
     confirm_brew_upgrade: 'Run brew upgrade on this Mac? This can take several minutes.',
     macos_install_hint: 'Install macOS updates from System Settings → General → Software Update.',
+    macos_checking: 'Checking for macOS updates…',
+    macos_timeout: 'The macOS update check timed out. Try Refresh again in a few minutes.',
     flush_dns: 'Flush DNS cache',
     dns_name: 'Domain name to look up',
     listen_ports: 'Listening ports',

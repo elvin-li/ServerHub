@@ -1315,6 +1315,8 @@ export default {
     brew_upgrade: 'Homebrew パッケージを更新',
     confirm_brew_upgrade: 'この Mac で brew upgrade を実行しますか？数分かかることがあります。',
     macos_install_hint: 'macOS の更新は システム設定 → 一般 → ソフトウェアアップデート から入れてください。',
+    macos_checking: 'macOS のアップデートを確認中…',
+    macos_timeout: 'macOS のアップデート確認がタイムアウトしました。しばらくしてから「更新」をもう一度押してください。',
     flush_dns: 'DNS キャッシュをクリア',
     dns_name: '照会するドメイン名',
     listen_ports: '待ち受けポート',

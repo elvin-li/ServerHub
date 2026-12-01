@@ -1317,6 +1317,8 @@ export default {
     brew_upgrade: '升级 Homebrew 软件包',
     confirm_brew_upgrade: '在本机运行 brew upgrade？可能需要几分钟。',
     macos_install_hint: '请在 系统设置 → 通用 → 软件更新 安装 macOS 更新。',
+    macos_checking: '正在检查 macOS 更新…',
+    macos_timeout: '检查 macOS 更新超时，请稍后再点“刷新”重试。',
     flush_dns: '刷新 DNS 缓存',
     dns_name: '要查询的域名',
     listen_ports: '监听端口',
