@@ -93,6 +93,14 @@ class _MountedRouteTests(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(
             wireguard_api, "require_admin_browser", lambda request: "admin"
         ))
+        # Hermetic conf dir: without this, next-ip and peer allocation read the
+        # host's real wg0.conf (a live peer holds .2 there), so results depend on
+        # the Mac they run on.  An empty dir means "no conf, no peers".
+        empty_conf = tempfile.TemporaryDirectory(prefix="wg4-empty-conf-")
+        self.addCleanup(empty_conf.cleanup)
+        self.stack.enter_context(mock.patch.object(
+            wireguard_svc, "conf_dir", lambda: Path(empty_conf.name)
+        ))
 
 
 #: Every poison class a hand-edited / restored services.yaml has produced:
