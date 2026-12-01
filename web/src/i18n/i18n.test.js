@@ -103,10 +103,13 @@ describe('locale dictionaries', () => {
           }
           const key = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value)
           const path = prefix ? `${prefix}.${key}` : key
+          // Keep the offset and count lines only for a reported duplicate:
+          // line() rescans the source, and calling it for every key made this
+          // test quadratic (3 x ~3000 keys), slow enough to time out under load.
           if (seen.has(key)) {
-            problems.push(`${path} declared at lines ${seen.get(key)} and ${line(prop.start)}`)
+            problems.push(`${path} declared at lines ${line(seen.get(key))} and ${line(prop.start)}`)
           } else {
-            seen.set(key, line(prop.start))
+            seen.set(key, prop.start)
           }
           walk(prop.value, path)
         }
