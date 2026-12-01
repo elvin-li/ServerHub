@@ -69,6 +69,9 @@ class UtmCliMissingTests(unittest.TestCase):
             mock.patch.object(vms_svc, "_utm_available", return_value=True),
             mock.patch.object(vms_svc, "sh", return_value=sh_result),
             mock.patch.object(vms_svc, "_invalidate"),
+            # The classifier re-checks the disk: a Mac with UTM installed
+            # still has the real utmctl at the default path.
+            mock.patch.object(vms_svc, "UTMCTL", "/nonexistent/serverhub-test/utmctl"),
         ):
             return vms_svc._utm_action("Ubuntu", action, **kwargs)
 
@@ -275,6 +278,15 @@ class BrewCliMissingTests(unittest.TestCase):
 
 
 class WireGuardCliMissingTests(unittest.TestCase):
+    def setUp(self):
+        # The classifier re-checks the disk: a Mac with wireguard-tools has
+        # the real ``wg`` at the default path.
+        patcher = mock.patch.object(
+            wireguard_svc, "WG", "/nonexistent/serverhub-test/wg",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_genkey_missing_wg_maps_to_not_installed(self):
         with mock.patch.object(wireguard_svc, "sh", return_value=MISSING):
             with self.assertRaises(wireguard_svc.WireGuardError) as ctx:

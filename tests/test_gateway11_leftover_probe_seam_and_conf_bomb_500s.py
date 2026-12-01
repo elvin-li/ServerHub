@@ -465,12 +465,22 @@ class VanishedForgeryAndClassifyGuardTests(_RealConf):
     def test_eio_disk_probe_keeps_its_historical_not_present_answer(self):
         # OSError is the disk speaking and stays "not present" (the
         # pre-existing arm, unweakened): the sentinel still classifies.
+        # Only the nginx binary probe sees the EIO: Python 3.14's
+        # ``Path.is_file`` goes through ``os.path.isfile`` too, so a blanket
+        # patch also made the *conf* probe fail (a 404 before the classify).
+        real_isfile = os.path.isfile
+
+        def eio_for_the_binary(path):
+            if path == nginx_svc.NGINX_BIN:
+                raise OSError(5, "EIO")
+            return real_isfile(path)
+
         with (
             mock.patch.object(
                 nginx_svc, "sh", side_effect=[(-1, "", "not found")]
             ),
             mock.patch.object(
-                nginx_svc.os.path, "isfile", side_effect=OSError(5, "EIO")
+                nginx_svc.os.path, "isfile", side_effect=eio_for_the_binary
             ),
         ):
             resp = self.client.post("/api/nginx/test")

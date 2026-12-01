@@ -91,10 +91,23 @@ class _CloudflaredSandbox(unittest.TestCase):
             "CERT": self.cert,
             "CONFIG_YML": self.cf_home / "config.yml",
             "PLIST": self.plist,
+            # No cloudflared on the sandbox: a Mac with Homebrew's binary at
+            # CF_BIN (or on PATH for ``which``) would answer "installed".
+            "CF_BIN": str(root / "no-such-cloudflared"),
         }.items():
             patcher = mock.patch.object(cloudflared_svc, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        real_sh = cloudflared_svc.sh
+
+        def sh_without_which(argv, *args, **kwargs):
+            if argv and argv[0] == "/usr/bin/which":
+                return 1, "", ""
+            return real_sh(argv, *args, **kwargs)
+
+        patcher = mock.patch.object(cloudflared_svc, "sh", sh_without_which)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         cloudflared_svc.invalidate_tunnels()
         self.addCleanup(cloudflared_svc.invalidate_tunnels)
         self.client = _client()
