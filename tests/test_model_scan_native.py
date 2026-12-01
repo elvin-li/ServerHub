@@ -105,18 +105,33 @@ class ModelScanTests(_NativeOn):
         self.assertEqual(got["name"], "mlx-lm")
 
     def test_only_large_processes_have_their_arguments_read(self):
+        # Footprints are fixtures, not live numbers: the test runner itself can
+        # pass the 256 MiB floor when a heavy fixture is alive in the same
+        # process, which made the old live comparison race under load.
+        floor = sensors_svc._MODEL_MIN_FOOTPRINT
+        footprints = {101: floor - 1, 102: floor, 103: 4 * floor, 104: 0}
+
+        class _FakeLibc:
+            @staticmethod
+            def proc_pid_rusage(pid, _flavor, info_ref):
+                if pid.value not in footprints:
+                    return -1  # EPERM / gone, like another user's process
+                info_ref._obj.ri_phys_footprint = footprints[pid.value]
+                return 0
+
         read = []
-        real = proc_names.process_command
 
         def spy(pid):
             read.append(pid)
-            return real(pid)
+            return f"/opt/model-{pid}"
 
+        self.enterContext(mock.patch.object(sensors_svc, "_libc", _FakeLibc))
+        self.enterContext(mock.patch.object(proc_names, "live_pids",
+                                            return_value=[os.getpid(), 101, 102, 103, 104]))
         self.enterContext(mock.patch.object(proc_names, "process_command", spy))
         rows = sensors_svc._native_model_rows()
-        self.assertNotIn(os.getpid(), read)  # the test runner is far below 256 MiB
-        if rows is not None:  # None: a large process was unreadable, ps answers
-            self.assertEqual(sorted(read), sorted(pid for pid, _cmd in rows))
+        self.assertEqual(sorted(read), [102, 103])
+        self.assertEqual(sorted(rows), [(102, "/opt/model-102"), (103, "/opt/model-103")])
 
     def test_an_unreadable_large_process_falls_back_to_ps(self):
         self.enterContext(mock.patch.object(sensors_svc, "_MODEL_MIN_FOOTPRINT", 1))
