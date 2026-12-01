@@ -8,8 +8,7 @@ import sys
 import threading
 import time
 
-import psutil
-
+from hub import proc_names
 from hub.util import run_capped
 
 log = logging.getLogger("serverhub.apple_container")
@@ -106,37 +105,32 @@ def inventory(kind: str, *, force: bool = False) -> list | None:
 def _buildkit_runtime_age() -> float | None:
     """Return uptime in seconds of a running buildkit VM, or None if stopped.
 
-    Inspects in-memory process metadata via psutil without spawning any CLI or
-    touching disk.
+    Reads the process table in memory (one sysctl, no CLI spawn, no disk).
+    None as well when the table cannot be read, so nothing is stopped then.
     """
     now = time.time()
-    for proc in psutil.process_iter(["name", "create_time"]):
-        try:
-            name = proc.info.get("name") or ""
-            if not name.startswith("container-runtime"):
-                continue
-            cmd = proc.cmdline()
-            for idx, arg in enumerate(cmd[:-1]):
-                if arg == "--uuid" and cmd[idx + 1] == "buildkit":
-                    ctime = float(proc.info.get("create_time") or now)
-                    return max(0.0, now - ctime)
-        except (psutil.Error, OSError, ValueError, TypeError):
+    rows = proc_names.process_rows()
+    for pid, comm, started in rows or ():
+        # p_comm is cut to 16 bytes: "container-runtim".
+        if not comm.startswith("container-runtim"):
             continue
+        cmd = proc_names.process_argv(pid)
+        if not cmd:
+            continue
+        for idx, arg in enumerate(cmd[:-1]):
+            if arg == "--uuid" and cmd[idx + 1] == "buildkit":
+                return max(0.0, now - started)
     return None
 
 
 def _build_client_active() -> bool:
     """True if any `container ... build` CLI process is currently running."""
-    for proc in psutil.process_iter(["name"]):
-        try:
-            name = proc.info.get("name") or ""
-            if name != "container":
-                continue
-            cmd = proc.cmdline()
-            if "build" in cmd[1:]:
-                return True
-        except (psutil.Error, OSError):
+    for pid, comm, _started in proc_names.process_rows() or ():
+        if comm != "container":
             continue
+        cmd = proc_names.process_argv(pid)
+        if cmd and "build" in cmd[1:]:
+            return True
     return False
 
 
