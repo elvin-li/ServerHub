@@ -35,6 +35,7 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import threading
@@ -709,7 +710,12 @@ def save_settings(patch: dict) -> dict:
             if not _IFACE_RE.match(str(value)):
                 raise WireGuardError("wg.bad_interface", interface=str(value)[:20])
         elif key == "subnet":
-            if _usable_network(value) is None:
+            network = _usable_network(value)
+            # IPv4 with room for a server and at least one peer: peers are
+            # written as /32 host routes and the pf anchor NATs ``inet`` only,
+            # and a /31 or /32 puts the server (network + 1) at the broadcast
+            # address or outside the subnet.
+            if network is None or network.version != 4 or network.prefixlen > 30:
                 raise WireGuardError("wg.bad_subnet", subnet=str(value)[:40])
         elif key in ("listen_port", "mtu", "keepalive"):
             try:
@@ -1302,15 +1308,27 @@ def _journal_int(text: str) -> int:
         return 0
 
 
+class _UnreadableRegistry(dict):
+    """The empty registry answered for a file that exists but could not be read.
+
+    Same contents as a fresh ``{"peers": {}}``; only its type tells
+    _save_registry to set that file aside before replacing it.  The registry
+    holds the only stored copy of each peer's private key, and an empty
+    stand-in saved over it used to drop every other peer's key after one add.
+    """
+
+
 def _load_registry() -> dict:
     try:
         data = safe_json_loads(
             read_text_capped(REGISTRY_PATH, _REGISTRY_CAP), parse_int=_journal_int
         )
+    except FileNotFoundError:
+        return {"peers": {}}
     except (OSError, ValueError, RecursionError):
-        return {"peers": {}}
+        return _UnreadableRegistry(peers={})
     if not _isa(data, dict) or not _isa(data.get("peers"), dict):
-        return {"peers": {}}
+        return _UnreadableRegistry(peers={})
     peers = {k: v for k, v in data["peers"].items() if _isa(v, dict)}
     out = dict(data)
     out["peers"] = peers
@@ -1343,6 +1361,12 @@ def _save_registry(data: dict) -> None:
                 return 0
         return value
 
+    if type(data) is _UnreadableRegistry:
+        if not _set_aside_unreadable_registry():
+            # Could not keep a copy: leave the file alone rather than replace
+            # the only stored keys with a near-empty map.  The config write
+            # already happened, so the peer works; only re-issue is lost.
+            return
     drop_leftover_nonfile(REGISTRY_PATH)
     try:
         replace_secret_text(
@@ -1354,6 +1378,42 @@ def _save_registry(data: dict) -> None:
         # peer create/import. RecursionError: leftover nested peers after
         # _clean is not OSError.
         pass
+
+
+def _set_aside_unreadable_registry() -> bool:
+    """Copy an unreadable registry to ``<name>.unreadable-<ts>`` (0600).
+
+    True when there is nothing to keep (the path is gone or not a regular
+    file, which drop_leftover_nonfile handles) or the copy was written.
+    """
+    try:
+        st = os.lstat(REGISTRY_PATH)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return True
+    target = REGISTRY_PATH.with_name(f"{REGISTRY_PATH.name}.unreadable-{_now()}")
+    fd = -1
+    try:
+        src = os.open(REGISTRY_PATH, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            while True:
+                chunk = os.read(src, 1 << 16)
+                if not chunk:
+                    break
+                os.write(fd, chunk)
+            os.fsync(fd)
+        finally:
+            os.close(src)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return True
 
 
 def _registry_peers() -> dict:
@@ -1963,6 +2023,13 @@ def status(force: bool = False) -> dict:
             "known": _truthy(_mapping_get(record, "known")),
         })
 
+    # Peers the running interface still carries but the config no longer has:
+    # a delete (or a restored config) whose `wg syncconf` failed.  The table
+    # above walks configured peers only, so a revoked key that still works
+    # was invisible on the page.
+    configured = {p["pubkey"] for p in peers}
+    live_only = sorted(k for k in live if k and k not in configured)
+
     iface = _conf_interface(read_conf())
     # _mapping_get on the block pulls: a hash-shadow "Address"/"MTU"/"DNS"
     # key survives the exact-dict launder and used to 500 the poll here.
@@ -2007,6 +2074,8 @@ def status(force: bool = False) -> dict:
         "stale_count": stale,
         "keepalive_missing": keepalive_missing,
         "unknown_count": sum(1 for p in peers if not p["known"]),
+        "live_only": live_only,
+        "live_only_count": len(live_only),
         "reissuable_count": sum(1 for p in peers if p["reissuable"]),
     }
 
@@ -2081,6 +2150,20 @@ def _validate_ip(value: str) -> str:
     network = ipaddress.ip_network(settings()["subnet"], strict=False)
     if address not in network:
         raise WireGuardError("wg.ip_outside_subnet", ip=str(address), subnet=str(network))
+    # The subnet's network and broadcast addresses are not host addresses: the
+    # server interface holds the whole prefix, so the kernel never routes a
+    # unicast packet to them over the tunnel.
+    if network.num_addresses > 2 and address in (
+        network.network_address, network.broadcast_address
+    ):
+        raise WireGuardError("wg.bad_ip", ip=str(address))
+    # Before the first write the config has no Address yet, so the server's
+    # own default (network + 1, what server_identity will write) is not in
+    # used_addresses(); a peer given it would collide with the server.
+    if address == network.network_address + 1 and not _as_text(
+        _mapping_get(_conf_interface(read_conf()), "Address")
+    ).strip():
+        raise WireGuardError("wg.ip_in_use", ip=f"{address}/32")
     return f"{address}/32"
 
 
@@ -2466,9 +2549,12 @@ def del_peer(pubkey: str) -> dict:
         _save_registry(registry)
 
     # _apply_after_write: a raising patched apply step used to 500 this
-    # route after the peer was already removed from disk.
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "remaining": len(remaining)}
+    # route after the peer was already removed from disk.  Its answer is
+    # returned: a delete whose live sync failed leaves the revoked key
+    # working on the running interface until the next restart.
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "remaining": len(remaining),
+            "applied": applied}
 
 
 def import_peer(*, pubkey: str, ip: str, name: str = "", psk: str = "") -> dict:
@@ -2512,8 +2598,9 @@ def import_peer(*, pubkey: str, ip: str, name: str = "", psk: str = "") -> dict:
             **({"preshared_key": preshared} if preshared else {}),
         }
         _save_registry(registry)
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "ip": address, "name": label}
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "ip": address, "name": label,
+            "applied": applied}
 
 
 def toggle_psk(*, pubkey: str, op: str) -> dict:
@@ -2555,8 +2642,9 @@ def toggle_psk(*, pubkey: str, op: str) -> dict:
                 entry.pop("preshared_key", None)
             _save_registry(registry)
 
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "psk": preshared, "op": action}
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "psk": preshared, "op": action,
+            "applied": applied}
 
 
 def peer_conf(pubkey: str, fmt: str = "wg") -> dict:

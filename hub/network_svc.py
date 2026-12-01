@@ -1845,7 +1845,7 @@ def _wired_devices() -> list[dict]:
         device = _as_text(_mapping_get(port, "device"))
         if not device:
             continue
-        if re.search(r"wi-?fi|airport|无线|bridge|thunderbolt", label, re.I):  # cjk-input: networksetup port names are localized
+        if re.search(r"wi-?fi|airport|无线|bridge", label, re.I):  # cjk-input: networksetup port names are localized
             continue
         if re.search(r"ethernet|\blan\b|10/100|usb.*network", label, re.I):
             devices.append({"device": device, "port": label})

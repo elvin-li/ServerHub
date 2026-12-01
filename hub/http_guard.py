@@ -32,6 +32,14 @@ _BLOCKED_IPS = frozenset({
     ipaddress.ip_address("168.63.129.16"),    # Azure WireServer / IMDS
 })
 _LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+# Fake-IP DNS (Clash / Surge / Stash "fake-ip" mode) answers every name,
+# public or not, from the RFC 2544 benchmarking range.  Python counts these
+# as ``is_private``, so a resolver answer in them says nothing about where
+# the proxy will really connect.
+_FAKE_IP_NETS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("2001:2::/48"),
+)
 _HEX_HOST = re.compile(r"^0x[0-9a-f]+$")
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -408,21 +416,30 @@ def local_connect_peer(host: str) -> str | None:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError, ValueError):
         infos = []
-    if not infos:
+    # Fake-IP answers mean the name was not really resolved: treat them like
+    # a resolver miss so a public name cannot pass as a LAN peer.
+    answers = [_ip_from_host(item[4][0]) for item in infos]
+    real = [a for a in answers if not _is_fake_ip_answer(a)]
+    if not real:
         if host.endswith(_PRIVATE_SUFFIXES) or (
             "." not in host and ":" not in host and any(c.isalpha() for c in host)
         ):
             return host
         return None
     peers: list[str] = []
-    for item in infos:
-        cand = _ip_from_host(item[4][0])
+    for cand in real:
         if cand is None or not _ip_is_local(cand):
             return None
         text = format(cand)
         if text not in peers:
             peers.append(text)
     return peers[0] if peers else None
+
+
+def _is_fake_ip_answer(ip) -> bool:
+    return ip is not None and any(
+        ip.version == net.version and ip in net for net in _FAKE_IP_NETS
+    )
 
 
 def notify_connect_peer(host: str) -> str | None:
