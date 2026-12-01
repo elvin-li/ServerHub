@@ -986,6 +986,31 @@ def list_sets() -> list[dict]:
     return sets
 
 
+def _member_disks(disks) -> set:
+    """Whole disks that already belong to an AppleRAID set.
+
+    From the set listing (every member, whatever its status) and, as a
+    backstop when that listing cannot be read, any ``Apple_RAID`` partition.
+    """
+    found: set = set()
+    try:
+        for entry in list_sets():
+            for member in entry.get("members") or []:
+                whole = _whole_disk(member.get("device"))
+                if whole:
+                    found.add(whole)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    for device, disk in disks:
+        for part in _row_list(disk.get("Partitions")):
+            part = _plain_map(part)
+            if part is not None and "apple_raid" in _ident(part.get("Content")).lower():
+                found.add(device)
+    return found
+
+
 def candidate_devices() -> list[dict]:
     """Whole disks that could join a new set, and why the rest cannot.
 
@@ -1017,6 +1042,12 @@ def candidate_devices() -> list[dict]:
     # diskutil, and past 8 the batch measured slower rather than faster.
     infos = fan_out(lambda item: _disk_info(item[0]), disks, max_workers=_INFO_WORKERS)
 
+    # A member of an existing set carries an Apple_RAID partition with no
+    # mount point (the set's volume lives on the synthesized set disk), so it
+    # looked like an empty disk and was offered for create/add/repair -- each
+    # of which erases it out of a live set.
+    members = _member_disks(disks)
+
     out = []
     for (device, disk), info in zip(disks, infos):
         # _plain_map: a dict-liar ``diskutil info`` answer from a patched
@@ -1029,7 +1060,7 @@ def candidate_devices() -> list[dict]:
             {"mount": v["mount"], "name": v["name"], "device": v["device"]}
             for v in record["volumes"]
         ]
-        blocked = "system" if record["system"] else ""
+        blocked = "system" if record["system"] else ("raid_member" if device in members else "")
         out.append({
             "device": device,
             "name": _ident(info.get("MediaName")) or _ident(info.get("IORegistryEntryName")) or device,
