@@ -1507,6 +1507,25 @@ def _write_launchagent(label: str, program_args: list[str], *,
         pl["StandardErrorPath"] = stderr
     if env:
         pl["EnvironmentVariables"] = env
+    # Merge over the plist already there for this label: a reinstall (the
+    # Home Assistant adopt path, a second FileBrowser install) used to rebuild
+    # it from scratch and drop keys the operator added by hand
+    # (ThrottleInterval, Nice, extra EnvironmentVariables).  Managed keys
+    # still win; a plist for another label, or one that does not parse, is
+    # replaced as before.
+    try:
+        from hub.util import read_bytes_capped
+        prior = plistlib.loads(read_bytes_capped(pl_path, 256 * 1024))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        prior = None
+    if _isinst(prior, dict) and prior.get("Label") == label:
+        merged = {k: v for k, v in prior.items() if k not in pl}
+        old_env = prior.get("EnvironmentVariables")
+        if "EnvironmentVariables" in pl and _isinst(old_env, dict):
+            pl["EnvironmentVariables"] = {**old_env, **pl["EnvironmentVariables"]}
+        pl.update(merged)
     from hub import secure_io
     try:
         pl_path.parent.mkdir(parents=True, exist_ok=True)
