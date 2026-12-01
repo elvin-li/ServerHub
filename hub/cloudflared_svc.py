@@ -1610,10 +1610,13 @@ def stop() -> dict:
             except BaseException:
                 pass
     time.sleep(0.5)
+    # One liveness read for the whole answer: three separate probes could
+    # disagree under load and answer ok=true beside running=true.
+    running = _is_running()
     return {
-        "ok": not _is_running(),
-        "message": "Stopped" if not _is_running() else "Stop signal sent; the process may still be exiting",
-        "running": _is_running(),
+        "ok": not running,
+        "message": "Stopped" if not running else "Stop signal sent; the process may still be exiting",
+        "running": running,
     }
 
 
@@ -1725,7 +1728,17 @@ def logs(lines: int = 120) -> dict:
 
 def uninstall_service() -> dict:
     """Stop agent and remove ServerHub-managed plist/token (keep cert & brew)."""
-    stop()
+    stopped = stop()
+    if not (_safe_isinstance(stopped, dict) and dict.get(stopped, "ok") is True):
+        # The tunnel is still up.  Removing its plist and token now used to
+        # answer ok "Stopped and removed" while the tunnel kept serving, with
+        # no plist left for the panel to stop or restart it through.  Nothing
+        # is removed; the caller can retry once the process has exited.
+        return {
+            "ok": False,
+            "message": "The tunnel is still running; nothing was removed. Stop it and retry.",
+            "running": True,
+        }
     login_stopped = _terminate_login_process()
     removed = []
     for p in (PLIST, TOKEN_FILE, LOGIN_URL_FILE):

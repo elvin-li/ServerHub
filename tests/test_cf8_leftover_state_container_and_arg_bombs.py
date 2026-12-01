@@ -52,6 +52,12 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from hub import cloudflared_svc  # noqa: E402
+
+
+#: uninstall_service now refuses to remove anything while stop() reports the
+#: tunnel still running; these tests are about the state journal, so the stop
+#: (which would otherwise probe this host's real tunnel) is stubbed.
+_STOPPED = {"ok": True, "message": "Stopped", "running": False}
 from hub.app_factory import create_app  # noqa: E402
 from hub.auth import require_auth  # noqa: E402
 
@@ -184,7 +190,8 @@ class UninstallStatePopBomb(_CloudflaredSandbox):
                 "tunnel_name": "home", "mode": "token", "keep": 7,
             }),
         ):
-            resp = _client().post("/api/cloudflared/uninstall-service")
+            with mock.patch.object(cloudflared_svc, "stop", return_value=_STOPPED):
+                resp = _client().post("/api/cloudflared/uninstall-service")
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         body = resp.json()
         _encodable(body)
