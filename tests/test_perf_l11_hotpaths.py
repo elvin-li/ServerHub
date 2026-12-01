@@ -419,5 +419,40 @@ class AggregateWindowTests(unittest.TestCase):
         self.assertEqual(json.dumps(got), json.dumps(want))
 
 
+class GzipLevelTests(unittest.TestCase):
+    def test_gzip_middleware_uses_level_6_and_bodies_decode_identically(self):
+        import gzip
+        import zlib
+        from fastapi.testclient import TestClient
+        from hub import app_factory
+
+        app = app_factory.create_app()
+        layer = [m for m in app.user_middleware if m.cls.__name__ == "GZipMiddleware"]
+        self.assertEqual(len(layer), 1)
+        self.assertEqual(layer[0].kwargs.get("compresslevel"), 6)
+        self.assertEqual(layer[0].kwargs.get("minimum_size"), 1024)
+        payload = {"points": [{"t": 1767000000 + i * 90, "load1": (i % 9) / 4, "net_rx_bps": i * 1013}
+                              for i in range(3000)]}
+
+        from fastapi import FastAPI
+        from starlette.middleware.gzip import GZipMiddleware
+
+        small = FastAPI()
+        small.add_middleware(GZipMiddleware, **layer[0].kwargs)
+
+        @small.get("/big")
+        def big():
+            return payload
+
+        with TestClient(small) as client:
+            r = client.get("/big", headers={"Accept-Encoding": "gzip"})
+            raw = client.get("/big", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(r.headers.get("content-encoding"), "gzip")
+        self.assertEqual(r.content, raw.content)  # httpx already inflated r
+        self.assertEqual(raw.content, json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode())
+        wire = gzip.compress(raw.content, 6)
+        self.assertEqual(zlib.decompress(wire, 31), raw.content)
+
+
 if __name__ == "__main__":
     unittest.main()
