@@ -40,6 +40,29 @@ def _pgrep(name: str) -> bool:
     ).returncode == 0
 
 
+def _wait_until_zombie(pid: int, timeout: float = 30.0) -> None:
+    """Block until child ``pid`` has exited, without reaping it.
+
+    ``os.waitid`` does not exist on macOS before Python 3.13, so the 3.12 CI
+    parity run died with AttributeError here.  A kqueue NOTE_EXIT watch is the
+    macOS spelling and also answers for a child that is already a zombie.
+    """
+    import select
+
+    kq = select.kqueue()
+    try:
+        change = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                               select.KQ_NOTE_EXIT)
+        try:
+            events = kq.control([change], 1, timeout)
+        except ProcessLookupError:  # already reaped by someone else: nothing to wait for
+            return
+        if not events:
+            raise AssertionError(f"pid {pid} did not exit within {timeout}s")
+    finally:
+        kq.close()
+
+
 class _NativeOn(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ))
@@ -81,7 +104,7 @@ class SameAnswerAsPgrepTests(_NativeOn):
         # "At once" is not instant: on a loaded host the first exec of a freshly
         # built binary can outlast the wait above.  Block until the child has
         # exited, without reaping it, so it is a zombie when it is checked.
-        os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
+        _wait_until_zombie(zombie.pid)
         self.assertIs(proc_names.process_named("ZshProbeLive"), True)
         self.assertIs(_pgrep("ZshProbeLive"), True)
         self.assertIs(proc_names.process_named("ZshProbeDead"), False)

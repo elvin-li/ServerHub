@@ -166,6 +166,9 @@ class NativeRedisBrewSkip(unittest.TestCase):
         with mock.patch("hub.util.port_open", return_value=False):
             self.assertFalse(native_catalog.redis_port_already_served())
 
+    # The install and start paths skip Homebrew Redis unconditionally (even with
+    # :6379 free, KeepAlive crash-loops on broken loadmodule paths), so neither
+    # consults redis_port_already_served().  Patching it there tested nothing.
     def test_install_skips_brew_services_start_when_the_port_is_open(self):
         from hub import native_catalog
         from unittest import mock
@@ -179,7 +182,6 @@ class NativeRedisBrewSkip(unittest.TestCase):
         app = next(a for a in native_catalog.NATIVE_APPS if a["id"] == "native-redis")
         with (
             mock.patch.object(native_catalog, "_is_installed", return_value=True),
-            mock.patch.object(native_catalog, "redis_port_already_served", return_value=True),
             mock.patch.object(native_catalog, "_run", side_effect=fake_run),
             mock.patch.object(native_catalog, "_run_brew", side_effect=fake_run),
         ):
@@ -193,7 +195,6 @@ class NativeRedisBrewSkip(unittest.TestCase):
         from unittest import mock
 
         with (
-            mock.patch.object(native_catalog, "redis_port_already_served", return_value=True),
             mock.patch.object(native_catalog, "_run") as run,
             mock.patch.object(apps_manage_svc, "invalidate_inventory"),
         ):

@@ -50,6 +50,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -97,11 +98,29 @@ class ChokePointPayloadTests(unittest.TestCase):
     unrenderable body anywhere in the tile set fails the run.
     """
 
+    #: Every payload class the driver knows.  The driver processes are
+    #: independent (each is a throwaway interpreter), so setUpClass starts
+    #: them all through a small pool instead of one after another per test.
+    _PAYLOADS = (
+        "surrogate", "binary", "hugeint", "json_scalar", "plist_torn",
+        "plist_string_root", "plist_hexint", "fail_surrogate", "vanished",
+        "torn_ipv6", "iterbomb",
+    )
+    _results: dict = {}
+
+    @classmethod
+    def setUpClass(cls):
+        def run(payload):
+            return payload, subprocess.run(
+                [sys.executable, str(DRIVER), payload],
+                capture_output=True, text=True, timeout=300, cwd=str(BASE),
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cls._results = dict(pool.map(run, cls._PAYLOADS))
+
     def _drive(self, payload: str) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(DRIVER), payload],
-            capture_output=True, text=True, timeout=300, cwd=str(BASE),
-        )
+        proc = self._results[payload]
         self.assertEqual(
             proc.returncode, 0,
             f"payload {payload!r} leaked:\n{proc.stdout}\n{proc.stderr[-2000:]}",
