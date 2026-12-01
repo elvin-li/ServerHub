@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 from hub.paths import SMARTCTL
-from hub.util import LazyPool, sh
+from hub.util import LazyPool, sh, smartctl_readable
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -528,7 +528,7 @@ def collect_system():
         smart = None
     if f_smart is not None:
         rc, out, _ = _sh3(_result(f_smart, (1, "", "")))
-        if _rc_int(rc) in (0, 4):
+        if smartctl_readable(_rc_int(rc)):
             smart = {}
             for line in _as_text(out).splitlines():
                 if "Data Units Written" in line and "[" in line:

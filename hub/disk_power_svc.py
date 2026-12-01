@@ -25,7 +25,7 @@ from hub.disk_snapshot import (
     root_whole_disks,
 )
 from hub.paths import SMARTCTL
-from hub.util import fan_out, run_bytes, sh, ttl_memo
+from hub.util import fan_out, run_bytes, sh, smartctl_readable, ttl_memo
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -624,7 +624,7 @@ def _describe_disk(disk_id: str) -> dict | None:
             out_s = _text(out_s)
             # _rc_int: an rc-subclass bomb on the membership probe used to
             # cost the whole disk row for one optional SSD hint.
-            if _rc_int(rc_s) in (0, 4) and out_s:
+            if smartctl_readable(_rc_int(rc_s)) and out_s:
                 for sline in out_s.splitlines():
                     if "Rotation Rate" in sline and "Solid State" in sline:
                         ssd = True
