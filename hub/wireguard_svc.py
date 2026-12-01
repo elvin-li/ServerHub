@@ -1968,6 +1968,13 @@ def status(force: bool = False) -> dict:
             "known": _truthy(_mapping_get(record, "known")),
         })
 
+    # Peers the running interface still carries but the config no longer has:
+    # a delete (or a restored config) whose `wg syncconf` failed.  The table
+    # above walks configured peers only, so a revoked key that still works
+    # was invisible on the page.
+    configured = {p["pubkey"] for p in peers}
+    live_only = sorted(k for k in live if k and k not in configured)
+
     iface = _conf_interface(read_conf())
     # _mapping_get on the block pulls: a hash-shadow "Address"/"MTU"/"DNS"
     # key survives the exact-dict launder and used to 500 the poll here.
@@ -2012,6 +2019,8 @@ def status(force: bool = False) -> dict:
         "stale_count": stale,
         "keepalive_missing": keepalive_missing,
         "unknown_count": sum(1 for p in peers if not p["known"]),
+        "live_only": live_only,
+        "live_only_count": len(live_only),
         "reissuable_count": sum(1 for p in peers if p["reissuable"]),
     }
 
@@ -2485,9 +2494,12 @@ def del_peer(pubkey: str) -> dict:
         _save_registry(registry)
 
     # _apply_after_write: a raising patched apply step used to 500 this
-    # route after the peer was already removed from disk.
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "remaining": len(remaining)}
+    # route after the peer was already removed from disk.  Its answer is
+    # returned: a delete whose live sync failed leaves the revoked key
+    # working on the running interface until the next restart.
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "remaining": len(remaining),
+            "applied": applied}
 
 
 def import_peer(*, pubkey: str, ip: str, name: str = "", psk: str = "") -> dict:
@@ -2531,8 +2543,9 @@ def import_peer(*, pubkey: str, ip: str, name: str = "", psk: str = "") -> dict:
             **({"preshared_key": preshared} if preshared else {}),
         }
         _save_registry(registry)
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "ip": address, "name": label}
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "ip": address, "name": label,
+            "applied": applied}
 
 
 def toggle_psk(*, pubkey: str, op: str) -> dict:
@@ -2574,8 +2587,9 @@ def toggle_psk(*, pubkey: str, op: str) -> dict:
                 entry.pop("preshared_key", None)
             _save_registry(registry)
 
-    _apply_after_write()
-    return {"ok": True, "pubkey": public, "psk": preshared, "op": action}
+    applied = _apply_after_write()
+    return {"ok": True, "pubkey": public, "psk": preshared, "op": action,
+            "applied": applied}
 
 
 def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
