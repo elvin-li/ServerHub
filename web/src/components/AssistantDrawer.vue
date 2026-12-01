@@ -131,7 +131,9 @@ watch(() => props.open, async (isOpen) => {
     emit('consumed-seed')
     await send('auto')
   }
-})
+// immediate: the drawer is mounted lazily by App.vue, already open, on the first
+// Cmd+J, so the open transition has happened before this watcher exists.
+}, { immediate: true })
 
 function formatBrief(snap) {
   const brief = asRecord(snap)

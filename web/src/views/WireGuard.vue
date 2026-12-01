@@ -598,7 +598,7 @@
 
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
-import qrcode from 'qrcode-generator'
+import { qrSvg as renderQrSvg } from '../lib/qrSvg'
 import {
   addWireguardPeer, batchAddWireguardPeers, controlWireguardInterface,
   deleteWireguardPeer, getWireguard, getWireguardConf, getWireguardNextIp,
@@ -752,27 +752,32 @@ function relativeAge(seconds) {
   return t('wg.age_days', { n: Math.floor(s / 86400) })
 }
 
+let qrRequest = 0
+
 /** Render *text* as an inline QR SVG, or flag it as too long to encode.
  *
  *  Only the WireGuard config and the Shadowrocket URL are short enough to scan
  *  reliably; a full Clash config is kilobytes and would produce a QR no camera
  *  can resolve, so those formats deliberately get no code. */
-function renderQr(text, fmt) {
+async function renderQr(text, fmt) {
+  // The QR library loads on first use, so a slower render can land after a newer
+  // request (another format picked, dialog reopened); only the latest may write.
+  const request = ++qrRequest
   qrSvg.value = ''
   qrTooLong.value = false
   if (fmt !== 'wg' && fmt !== 'sr') return
   try {
-    const qr = qrcode(0, 'M')
-    qr.addData(text)
-    qr.make()
     // `scalable: true` emits an SVG with a viewBox and no width/height, so the
     // browser gives it no intrinsic size: inside a flex/auto-height dialog it
     // either collapsed to nothing or overflowed and got clipped, which is why the
     // code rendered only partially. The wrapper below constrains it instead, so
     // the whole symbol is always visible and stays square.
-    qrSvg.value = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+    const svg = await renderQrSvg(text)
+    if (request !== qrRequest || !pageAlive) return
+    qrSvg.value = svg
   } catch {
     // qrcode-generator throws once the payload exceeds the largest version.
+    if (request !== qrRequest || !pageAlive) return
     qrTooLong.value = true
   }
 }

@@ -1142,9 +1142,9 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import qrcode from 'qrcode-generator'
+import { qrSvg } from '../lib/qrSvg'
 import { asArray, asRecord, finiteN, finiteText, fmtTs, jsonText, withUnit } from '../lib/finite'
 import {
   changeAuthPassword, controlPanelService, forceAlertCheck, generateDiagnostics, getDockerInfo,
@@ -1161,9 +1161,12 @@ import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
 import { injectTheme } from '../theme'
 import LoadFailure from '../components/LoadFailure.vue'
-import NotifyChannels from '../components/NotifyChannels.vue'
-import ServiceSignatures from '../components/ServiceSignatures.vue'
-import GroupRules from '../components/GroupRules.vue'
+
+// Each of these is the whole body of one tab section, so they load when that tab
+// is first shown instead of inflating the Settings chunk for every tab.
+const NotifyChannels = defineAsyncComponent(() => import('../components/NotifyChannels.vue'))
+const ServiceSignatures = defineAsyncComponent(() => import('../components/ServiceSignatures.vue'))
+const GroupRules = defineAsyncComponent(() => import('../components/GroupRules.vue'))
 
 const toast = inject('toast')
 const route = useRoute()
@@ -1934,12 +1937,9 @@ async function loadTwofa() {
 /** Same rendering path as the WireGuard peer QR: qrcode-generator builds the
  *  SVG from encoded modules only (never interpolating the payload as markup),
  *  and the wrapper constrains it so the whole symbol stays visible. */
-function totpQrSvg(text) {
+async function totpQrSvg(text) {
   try {
-    const qr = qrcode(0, 'M')
-    qr.addData(text)
-    qr.make()
-    return qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+    return await qrSvg(text)
   } catch {
     return ''
   }
@@ -1950,7 +1950,9 @@ async function startTwofaEnroll() {
   try {
     const r = await enrollTotp()
     if (!pageAlive) return
-    twofaEnroll.value = { ...r, qrSvg: totpQrSvg(r.otpauth_uri) }
+    const qr = await totpQrSvg(r.otpauth_uri)
+    if (!pageAlive) return
+    twofaEnroll.value = { ...r, qrSvg: qr }
     twofaCode.value = ''
   } catch (e) {
     if (!pageAlive) return
