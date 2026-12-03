@@ -169,16 +169,18 @@ async function run(task) {
   // absent from the documented example task, so the destructive entries shipped
   // unguarded.
   if (!confirm(t('maintenance.confirm_run', { name: finiteText(recGet(rec, 'name')) }))) return
-  const generation = listGeneration
+  // Only leaving the page makes this reply stale. It used to compare the list
+  // read counter, so the 15s list refresh landing mid-request dropped the
+  // reply: a started task opened no log and a refused one showed no error.
   rec.running = true
   try {
-    const r = asRecord(await runMaintenance(recGet(rec, 'id')))
-    if (generation !== listGeneration || !pageAlive) return
+    await runMaintenance(recGet(rec, 'id'))
+    if (!pageAlive) return
     toast('🚀 ' + t('maintenance.started', { name: finiteText(recGet(rec, 'name')) }))
     openLog(rec)
     await refresh()
   } catch (e) {
-    if (generation !== listGeneration || !pageAlive) return
+    if (!pageAlive) return
     rec.running = false
     toast('❌ ' + finiteText(e.message || e))
   }

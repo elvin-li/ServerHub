@@ -140,7 +140,10 @@ const filteredRows = computed(() => {
 function fmt(ts) {
   if (ts == null || ts === '') return ''
   try {
-    const d = new Date(ts)
+    // hub/audit.py writes strftime %z ("+0800"); the ECMAScript format needs
+    // "+08:00", and a strict parser answers Invalid Date for the former.
+    const text = typeof ts === 'string' ? ts.replace(/([+-]\d{2})(\d{2})$/, '$1:$2') : ts
+    const d = new Date(text)
     // Invalid leftover values (Infinity, NaN, junk strings) used to be returned
     // verbatim, so the time column printed the word "Infinity".
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleString()
@@ -163,7 +166,9 @@ function detail(e) {
   try {
     return Object.entries(asRecord(e))
       .filter(([k]) => !KNOWN.has(k))
-      .map(([k, v]) => `${finiteText(k)}=${finiteText(v)}`)
+      // fieldText, not String(): the UPS drill records `steps` as a list of
+      // records, which interpolated as "[object Object],[object Object]".
+      .map(([k, v]) => `${finiteText(k)}=${fieldText(v)}`)
       .join(' · ')
   } catch {
     return ''

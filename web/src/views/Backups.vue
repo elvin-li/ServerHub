@@ -224,7 +224,7 @@
 
     <!-- task create/edit modal (rsync or stack backup) -->
     <div ref="jobPanel" v-if="jobEditor" class="modal-bg" @click.self="jobEditor = null" role="presentation">
-      <div class="modal" style="max-width:560px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="backups-job-title">
+      <div class="modal" style="max-width:560px" role="dialog" aria-modal="true" aria-labelledby="backups-job-title">
         <div class="row" style="margin-bottom:10px">
           <span id="backups-job-title" class="name">
             {{ recGet(jobEditor, 'job') ? t('sched.edit_job') : t('backups.new_task') }}
@@ -238,7 +238,7 @@
 
     <!-- rsync dry-run preview modal -->
     <div ref="previewPanel" v-if="previewFor" class="modal-bg" @click.self="previewFor = null" role="presentation">
-      <div class="modal" style="max-width:640px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="backups-preview-title">
+      <div class="modal" style="max-width:640px" role="dialog" aria-modal="true" aria-labelledby="backups-preview-title">
         <div class="row" style="margin-bottom:10px">
           <span id="backups-preview-title" class="name">{{ t('backups.preview_title', { name: finiteText(recGet(previewFor, 'name')) }) }}</span>
           <button class="tiny" @click="previewFor = null">{{ t('common.close') }}</button>
@@ -345,6 +345,8 @@ useDismissable(() => Boolean(previewFor.value), () => { previewFor.value = null 
 let pageAlive = true
 let backupsGeneration = 0
 let jobsGeneration = 0
+// A slower dry-run for task A must not fill task B's preview dialog.
+let previewGeneration = 0
 
 const rsyncJobs = computed(() => asArray(jobs.value).map((j) => asRecord(j)).filter((j) => recGet(j, 'type') === 'rsync'))
 const stackJobs = computed(() => asArray(jobs.value).map((j) => asRecord(j)).filter((j) => recGet(j, 'type') === 'stack_backup'))
@@ -517,19 +519,20 @@ async function removeJob(job) {
 
 async function openPreview(job) {
   const row = asRecord(job)
+  const generation = ++previewGeneration
   previewFor.value = row
   preview.value = null
   previewError.value = ''
   previewBusy.value = true
   try {
     const next = asRecord(await rsyncPreview(asRecord(row.params)))
-    if (!pageAlive) return
+    if (!pageAlive || generation !== previewGeneration) return
     preview.value = asRecord(next)
   } catch (e) {
-    if (!pageAlive) return
+    if (!pageAlive || generation !== previewGeneration) return
     previewError.value = finiteText(e.message || String(e), '')
   } finally {
-    if (pageAlive) previewBusy.value = false
+    if (pageAlive && generation === previewGeneration) previewBusy.value = false
   }
 }
 
