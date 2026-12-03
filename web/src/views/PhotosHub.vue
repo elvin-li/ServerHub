@@ -642,7 +642,11 @@ async function removeSelected() {
     if (generation !== loadGeneration || !pageAlive) return
     await loadPending()
     if (generation !== loadGeneration || !pageAlive) return
-    toast('✅ ' + t('photoshub.remove_selected'))
+    // Immich can refuse some ids (already gone, no permission): say how many
+    // instead of a green tick over photos that are still pending.
+    const failed = asArray(r.failed).length
+    if (failed) toast('⚠ ' + t('photoshub.remove_partial', { removed: finiteN(r.removed, 0), failed }))
+    else toast('✅ ' + t('photoshub.remove_selected'))
   } catch (e) {
     // A failed removal is not a failed page load: routing it to loadError put a
     // whole-page failure banner with a "reload everything" retry above a page

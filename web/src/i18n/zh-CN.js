@@ -781,6 +781,7 @@ export default {
     refresh_pending: '刷新待删除列表',
     map_to_photos: '映射到照片 App',
     remove_selected: '移出待删除（不删原片）',
+    remove_partial: '已从待删除移出 {removed} 张；{failed} 张未能移出（仍在相册中）',
     gated_warn: '删除通道仍冻结：等原片本地率 ≥99% 后点「解锁删除通道」',
     filename: '文件名',
     taken: '拍摄时间',

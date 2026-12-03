@@ -785,6 +785,7 @@ export default {
     refresh_pending: 'Refresh pending list',
     map_to_photos: 'Map to Photos app',
     remove_selected: 'Remove from pending (keep files)',
+    remove_partial: 'Removed {removed} from pending; {failed} could not be removed (still in the album)',
     gated_warn: 'Delete channel frozen until originals ≥99%, then unlock',
     filename: 'Filename',
     taken: 'Taken',

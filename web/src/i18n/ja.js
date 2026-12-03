@@ -780,6 +780,7 @@ export default {
     refresh_pending: '保留リストを更新',
     map_to_photos: 'Photos アプリに対応付け',
     remove_selected: '保留から外す（ファイルは残す）',
+    remove_partial: '保留から {removed} 件を外しました。{failed} 件は外せませんでした（アルバムに残っています）',
     gated_warn: 'オリジナル率が 99% 以上になるまで削除チャネルは凍結。その後ロック解除',
     filename: 'ファイル名',
     taken: '撮影日時',
