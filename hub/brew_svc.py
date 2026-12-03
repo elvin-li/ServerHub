@@ -400,6 +400,23 @@ def _brew_present() -> bool:
         return False
 
 
+def _row_state(status: str) -> str:
+    """Row state for a ``brew services`` status (Homebrew's ``to_hash``).
+
+    ``scheduled`` is a loaded StartInterval job resting between runs with a
+    clean last exit: healthy, so it gets ``ok`` and the restart/stop pair
+    rather than a ``down`` row whose only button starts what is already
+    loaded.  ``error`` (loaded, non-zero last exit) is a warning in both the
+    JSON and the plain-text path.  ``stopped``/``none``/``unknown``/``other``
+    stay ``down``.
+    """
+    if status in ("started", "running", "scheduled"):
+        return "ok"
+    if status == "error":
+        return "warn"
+    return "down"
+
+
 def list_services() -> list:
     if not _brew_present():
         return []
@@ -451,10 +468,7 @@ def list_services() -> list:
                         continue
                     status = _as_text(_mapping_get(s, "status")).lower()
 
-                    # started|stopped|error|none
-                    state = "ok" if status in ("started", "running") else (
-                        "warn" if status in ("error",) else "down"
-                    )
+                    state = _row_state(status)
                     items.append({
                         "id": name,
                         "name": name,
@@ -513,7 +527,7 @@ def list_services() -> list:
         if not name or name in _HIDE_BREW:
             continue
         status = _as_text(parts[1]).lower()
-        state = "ok" if status == "started" else "down"
+        state = _row_state(status)
         items.append({
             "id": name,
             "name": name,
