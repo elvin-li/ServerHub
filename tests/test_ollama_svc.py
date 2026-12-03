@@ -894,6 +894,8 @@ class _FakeHttp:
             return b""
         return self._lines.pop(0)
 
+    read1 = readline  # the chat stream reads bounded chunks (L35)
+
     def close(self):
         self.closed = True
 

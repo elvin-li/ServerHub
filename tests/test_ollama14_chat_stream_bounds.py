@@ -34,6 +34,8 @@ class _EndlessResp:
             raise AssertionError("stream was never cut")
         return self.chunk[:limit] if limit and limit > 0 else self.chunk
 
+    read1 = readline  # the stream reads bounded chunks since L35
+
     def close(self):
         self.closed = True
 
@@ -89,6 +91,8 @@ class ChatStreamBounds(unittest.TestCase):
 
             def readline(self, limit=-1):
                 return next(self.it)
+
+            read1 = readline
 
             def close(self):
                 _Resp.closed = True
