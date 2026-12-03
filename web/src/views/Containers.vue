@@ -374,7 +374,7 @@
 
     <!-- Create / run container -->
     <div ref="runPanel" v-if="showRun" class="modal-bg" @click.self="showRun=false" role="presentation">
-      <div class="modal" style="max-width:520px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="ctr-run-title">
+      <div class="modal" style="max-width:520px" role="dialog" aria-modal="true" aria-labelledby="ctr-run-title">
         <div class="row" style="margin-bottom:12px">
           <span id="ctr-run-title" class="name">{{ t('docker.create_run') }}</span>
           <button class="tiny" @click="showRun=false">{{ t('common.close') }}</button>
@@ -621,17 +621,24 @@ function toggleAll(items, ev) {
   }
 }
 
+// Bumped only on unmount. Every action and sub-tab read checks it on the way
+// back; the list poll used to bump it too, so an action still running when the
+// 20s tick fired dropped its own result (no toast, no inspect dialog, no job
+// watch, a sub-tab skeleton that never cleared).
 let listGeneration = 0
+// Orders list reads among themselves, so a slow tick cannot overwrite a newer one.
+let listReadSeq = 0
 
 async function refresh(manual = false) {
-  const generation = ++listGeneration
+  const generation = listGeneration
+  const seq = ++listReadSeq
   try {
     const next = asRecord(await getContainers(true))
-    if (generation !== listGeneration) return
+    if (generation !== listGeneration || seq !== listReadSeq) return
     data.value = next
     listError.value = ''
   } catch (e) {
-    if (generation !== listGeneration) return false
+    if (generation !== listGeneration || seq !== listReadSeq) return false
     // Without this, a failed list read left `data` null and the page rendered
     // "engine is not running" — blaming Docker for what was an API failure.
     listError.value = finiteText(e.message || String(e), '')
@@ -673,7 +680,6 @@ async function act(c, action) {
     if (!stillOnList(generation)) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    // The 20s poll's refresh() bumps listGeneration while an action is in flight.
     if (pageAlive) busy.value = false
   }
 }
@@ -963,8 +969,6 @@ async function doPrune(kind) {
     if (!stillOnList(generation)) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    // refresh() bumps listGeneration, so a generation match would leave
-    // prune stuck in the busy state.
     if (pageAlive) busy.value = false
   }
 }
@@ -1127,8 +1131,6 @@ async function toggleAutostart(c) {
     if (!stillOnList(generation)) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    // refresh() bumps listGeneration, so a generation match would leave
-    // autostart stuck in the busy state.
     if (pageAlive) busy.value = false
   }
 }

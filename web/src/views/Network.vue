@@ -858,14 +858,21 @@ function moveService(idx, dir) {
   orderList.value = arr
 }
 
+// Bumped only on unmount; actions check it on the way back. refresh() used to
+// bump it too, and Refresh stays clickable during an action, so a Refresh
+// mid-action dropped that action's toast, status line and follow-up re-read.
 let loadGeneration = 0
+// Orders overview reads among themselves, so a slower earlier one cannot win.
+let listReadSeq = 0
 
 async function refresh(force = false) {
-  const generation = ++loadGeneration
+  const generation = loadGeneration
+  const seq = ++listReadSeq
+  const current = () => generation === loadGeneration && seq === listReadSeq
   loading.value = true
   try {
     const next = asRecord(await getSystemNetwork(force))
-    if (generation !== loadGeneration) return
+    if (!current()) return
     data.value = mapNetwork(next)
     loadError.value = ''
     syncOrderFromData()
@@ -878,11 +885,11 @@ async function refresh(force = false) {
       autoIpsText.value = asArray(aa.config.ips).map((n) => finiteText(n, '')).filter(Boolean).join(', ')
     }
   } catch (e) {
-    if (generation !== loadGeneration) return
+    if (!current()) return
     loadError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
   } finally {
-    if (generation === loadGeneration) {
+    if (current()) {
       loading.value = false
       loaded.value = true
     }
@@ -980,7 +987,6 @@ async function applyProfile(profile) {
     toast('❌ ' + finiteText(e.message))
     msg.value = finiteText(e.message, '')
   } finally {
-    // refresh() bumps loadGeneration; Refresh is bound to `loading`, not `busy`.
     if (pageAlive) busy.value = false
   }
 }

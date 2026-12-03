@@ -136,7 +136,9 @@ async function connect() {
       rfbClient.value = null
       if (recGet(event.detail, 'clean') !== false) {
         status.value = 'disconnected'
-      } else {
+      } else if (status.value !== 'failed' || !errorMessage.value) {
+        // noVNC follows every 'securityfailure' with an unclean 'disconnect';
+        // keep the server's reason instead of the generic "connection lost".
         status.value = 'failed'
         errorMessage.value = t('vms.console_connection_lost')
       }

@@ -711,13 +711,17 @@ const refreshTimers = new Set()
 // loadSeq guards that backfill so it can never overwrite a newer refresh.
 const pendingFull = ref(false)
 let loadSeq = 0
+// Bumped only on unmount; disk actions and their scheduled re-reads check it.
+// They used to check loadSeq, which every 45s poll bumps, so an action that
+// overlapped a tick lost its toast, its status line and its follow-up read.
+let pageGeneration = 0
 let pageAlive = true
 
 function scheduleRefresh(delay) {
-  const generation = loadSeq
+  const generation = pageGeneration
   const id = setTimeout(() => {
     refreshTimers.delete(id)
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     void refresh()
   }, delay)
   refreshTimers.add(id)
@@ -1123,21 +1127,20 @@ async function power(d, action) {
     eject: t('main_extra.confirm_eject', { id: finiteText(recGet(row, 'id')) }),
   }
   if (!confirm(tip[action] || labels[action])) return
-  const generation = loadSeq
+  const generation = pageGeneration
   busy.value = true
   lastMsg.value = t('main_extra.running')
   try {
     const j = asRecord(await setDiskPower(row.id, action, action === 'wake' ? undefined : powerExpect(row)))
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? `✅ ${labels[action]} ${finiteText(recGet(row, 'id'))}` : `❌ ${finiteText(recGet(j, 'message'))}`)
     if (recGet(j, 'ok')) scheduleRefresh(1000)
   } catch (e) {
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
     lastMsg.value = finiteText(e.message, '')
   } finally {
-    // The 45s poll's refresh() bumps loadSeq while an action is in flight.
     if (pageAlive) busy.value = false
   }
 }
@@ -1172,17 +1175,17 @@ async function manage(v, action) {
     eject: `${t('main.eject')} ${finiteText(recGet(row, 'id'))}?`,
   }
   if (!confirm(tips[action] || action)) return
-  const generation = loadSeq
+  const generation = pageGeneration
   busy.value = true
   lastMsg.value = t('main_extra.running')
   try {
     const j = asRecord(await manageStorageDevice(row.id, { action, expect: manageExpect(row) }))
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? `✅ ${action} ${finiteText(recGet(row, 'id'))}` : `❌ ${finiteText(recGet(j, 'message'))}`)
     if (recGet(j, 'ok')) scheduleRefresh(800)
   } catch (e) {
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
     lastMsg.value = finiteText(e.message, '')
   } finally {
@@ -1197,7 +1200,7 @@ function openRename(v) {
 }
 async function doRename() {
   if (!renameTarget.value || !asTrimmed(renameName.value)) return
-  const generation = loadSeq
+  const generation = pageGeneration
   busy.value = true
   try {
     const j = asRecord(await manageStorageDevice(recGet(renameTarget.value, 'id'), {
@@ -1205,7 +1208,7 @@ async function doRename() {
       name: asTrimmed(renameName.value),
       expect: manageExpect(renameTarget.value),
     }))
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast(recGet(j, 'ok') ? '✅ ' + t('main_extra.renamed') : `❌ ${finiteText(recGet(j, 'message'))}`)
     lastMsg.value = finiteText(recGet(j, 'message'), '')
     if (recGet(j, 'ok')) {
@@ -1213,7 +1216,7 @@ async function doRename() {
       scheduleRefresh(800)
     }
   } catch (e) {
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) busy.value = false
@@ -1230,7 +1233,7 @@ function openFormat(v, whole) {
 async function doFormat() {
   if (!formatTarget.value || !canFormat.value) return
   if (!confirm(t('main_extra.format_last_confirm'))) return
-  const generation = loadSeq
+  const generation = pageGeneration
   busy.value = true
   lastMsg.value = t('main_extra.formatting')
   try {
@@ -1242,7 +1245,7 @@ async function doFormat() {
       confirm_name: asTrimmed(formatConfirm.value),
       expect: manageExpect(formatTarget.value),
     }))
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? '✅ ' + t('main_extra.formatted') : `❌ ${finiteText(recGet(j, 'message'))}`)
     if (recGet(j, 'ok')) {
@@ -1250,7 +1253,7 @@ async function doFormat() {
       scheduleRefresh(1200)
     }
   } catch (e) {
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
     lastMsg.value = finiteText(e.message, '')
   } finally {
@@ -1267,6 +1270,7 @@ onMounted(() => {
 onUnmounted(() => {
   pageAlive = false
   loadSeq += 1
+  pageGeneration += 1
   if (timer) timer()
   for (const id of refreshTimers) clearTimeout(id)
   refreshTimers.clear()
@@ -1299,26 +1303,26 @@ async function openSmart() {
 
 async function runSmartTest(dev, kind) {
   if (!confirm(t('main_extra.confirm_smart', { kind, id: finiteText(recGet(dev, 'id')) }))) return
-  const generation = loadSeq
+  const generation = pageGeneration
   smartTestBusy.value = true
   try {
     const j = asRecord(await startSmartTest(dev.device, kind))
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast(recGet(j, 'ok') ? `✅ ${t('main_extra.smart_started')}` : `❌ ${finiteText(recGet(j, 'message'), '') || finiteText(recGet(j, 'error'))}`)
     if (recGet(j, 'ok')) {
-      const seq = loadSeq
+      const seq = pageGeneration
       const id = setTimeout(async () => {
         refreshTimers.delete(id)
         try {
           const next = wrapSmart(await getSmartOverview())
-          if (seq !== loadSeq || !pageAlive) return
+          if (seq !== pageGeneration || !pageAlive) return
           smartData.value = next
         } catch {}
       }, 3000)
       refreshTimers.add(id)
     }
   } catch (e) {
-    if (generation !== loadSeq || !pageAlive) return
+    if (generation !== pageGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) smartTestBusy.value = false
