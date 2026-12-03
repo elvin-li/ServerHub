@@ -1255,6 +1255,20 @@ def _pick_model() -> str | None:
     # brief while the daemon was up.
     if not _isa(snap, dict) or not _truthy(_dget(snap, "reachable")):
         return None
+    # /api/tags lists capabilities; /api/ps does not.  An embedding-only
+    # model (nomic-embed-text, bge-m3) answers /api/chat with an error, and
+    # picking it — resident first, or first in the tags list — turned every
+    # turn into the template brief while a chat model sat right beside it.
+    # A model with no capability list is assumed to chat (older daemons).
+    no_chat: set[str] = set()
+    for row in _list_rows(_dget(snap, "models")):
+        if not _isa(row, dict):
+            continue
+        caps = [_utf8_text(c).strip().lower() for c in _list_rows(_dget(row, "capabilities"))]
+        caps = [c for c in caps if c]
+        if caps and "completion" not in caps:
+            name = _dget(row, "name")
+            no_chat.add(_utf8_text(name if name is not None else "").strip())
     for key in ("resident", "models"):
         rows = _dget(snap, key)
         for row in _list_rows(rows):
@@ -1264,7 +1278,7 @@ def _pick_model() -> str | None:
             # _utf8_text, not bare str(): an over-cap already-int name used
             # to ValueError here and skip the sane sibling rows too.
             text = _utf8_text(name if name is not None else "").strip()
-            if text:
+            if text and text not in no_chat:
                 return text
     return None
 
@@ -1304,6 +1318,32 @@ def _system_prompt(snapshot: dict, locale: str) -> str:
     )
 
 
+def _fitted_system_prompt(snapshot: dict, locale: str, cap: int) -> str:
+    """:func:`_system_prompt` trimmed to *cap* characters.
+
+    ``ollama_svc.chat`` refuses any message over its per-message cap, and
+    :func:`_run_llm` turns that refusal into the template brief.  Eight long
+    problem rows pushed the prompt past the cap, so a host with many failing
+    services never got a model answer.  The tail problems go first (counts
+    still say how many there are); a hard cut is the last resort.
+    """
+    text = _system_prompt(snapshot, locale)
+    if len(text) <= cap or not _isa(snapshot, dict):
+        return text[:cap]
+    try:
+        trimmed = dict(dict.items(snapshot))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return text[:cap]
+    problems = _list_rows(_dget(trimmed, "problems"))
+    while problems and len(text) > cap:
+        problems = problems[:-1]
+        trimmed["problems"] = problems
+        text = _system_prompt(trimmed, locale)
+    return text[:cap]
+
+
 def _brief_user_prompt() -> str:
     return (
         "Write a system-status brief from the snapshot. Overall first, then "
@@ -1326,7 +1366,10 @@ def _run_llm(user_text: str, locale: str, snapshot: dict, history: list[dict] | 
         model = _pick_model()
         if not model:
             return {}
-        messages = [{"role": "system", "content": _system_prompt(snapshot, locale)}]
+        messages = [{
+            "role": "system",
+            "content": _fitted_system_prompt(snapshot, locale, ollama_svc.MAX_PROMPT_CHARS),
+        }]
         raw_hist = _list_rows(history)
         for raw in raw_hist[-MAX_HISTORY:]:
             if not _isa(raw, dict):
