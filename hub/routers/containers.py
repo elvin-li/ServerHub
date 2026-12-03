@@ -217,10 +217,12 @@ def apple_action(request: Request, name: str, action: Literal["start", "stop", "
         code, _ = apple_container.run("start", safe_name, timeout=25, cap=4096)
     else:
         code, _ = apple_container.run(action, safe_name, timeout=25, cap=4096)
-    if code:
-        raise api_error("container.apple_action_failed")
+    # Before the failure check: a restart whose start failed has still
+    # stopped the container, and the 15 s inventory would keep it running.
     apple_container.invalidate()
     invalidate_status()
+    if code:
+        raise api_error("container.apple_action_failed")
     _audit_mutation(audit.CONTAINER_ACTION, request, action=action, targets=safe_name)
     return {"ok": True}
 

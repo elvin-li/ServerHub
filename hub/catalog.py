@@ -70,6 +70,10 @@ CODES.setdefault(
     (409, "host port {port} is already in use on this machine"),
 )
 CODES.setdefault(
+    "catalog.bad_port",
+    (400, "{name} must be a host port from 1 to 65535"),
+)
+CODES.setdefault(
     "catalog.port_claimed",
     (409, "host port {port} is already claimed by the installed stack {stack}"),
 )
@@ -1179,8 +1183,25 @@ def _suggest_url(meta: dict, values: dict) -> str | None:
 #: host side of a compose "ports:" entry, e.g. "8080:80", "127.0.0.1:8080:80",
 #: "8080:80/udp".  Group 1 is the host port.
 _PORT_MAP_RE = re.compile(
-    r"^\s*-?\s*[\"']?(?:\[?[0-9a-fA-F:.]+\]?:)??(\d{1,5}):\d{1,5}(?:/\w+)?[\"']?\s*$"
+    r"^\s*-?\s*[\"']?(?:\[?[0-9a-fA-F:.]+\]?:)??(\d{1,5})(?:-(\d{1,5}))?"
+    r":\d{1,5}(?:-\d{1,5})?(?:/\w+)?[\"']?\s*$"
 )
+#: Long compose syntax: ``published: 8443`` (or ``"5000-5001"``) inside a
+#: ``ports:`` item.  Before, only the short form was read, so a stack using
+#: this form (or a range) claimed nothing and a second install took its port.
+_PUBLISHED_RE = re.compile(
+    r"^(?:-\s*)?published:\s*[\"']?(\d{1,5})(?:-(\d{1,5}))?[\"']?\s*$"
+)
+#: A wider range is not expanded into claims (``1-65535`` would claim the host).
+_MAX_CLAIM_RANGE = 100
+
+
+def _port_span(m) -> list[int]:
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) else lo
+    if hi < lo or hi - lo >= _MAX_CLAIM_RANGE:
+        return []
+    return list(range(lo, hi + 1))
 
 
 def _host_ports(body: str) -> list[int]:
@@ -1202,7 +1223,7 @@ def _host_ports(body: str) -> list[int]:
                 for chunk in inline.strip("[]").split(","):
                     m = _PORT_MAP_RE.match(chunk.strip())
                     if m:
-                        out.append(int(m.group(1)))
+                        out.extend(_port_span(m))
                 in_ports = False
             continue
         if in_ports:
@@ -1210,9 +1231,9 @@ def _host_ports(body: str) -> list[int]:
             if not stripped.startswith("-") and indent <= ports_indent:
                 in_ports = False
             else:
-                m = _PORT_MAP_RE.match(stripped)
+                m = _PORT_MAP_RE.match(stripped) or _PUBLISHED_RE.match(stripped)
                 if m:
-                    out.append(int(m.group(1)))
+                    out.extend(_port_span(m))
                 continue
     # de-dup while keeping order (tcp+udp pairs bind the same host port once)
     seen: set[int] = set()
@@ -1249,9 +1270,29 @@ def _port_is_bound(port: int) -> bool:
     return False
 
 
+#: Ports handed out by installs still in flight -> template id.  A compose
+#: file on disk is what ``_ports_claimed_by_stacks`` normally reads, but two
+#: installs of different templates resolve their ports before either has
+#: written one, so both picked the same default and the second ``compose up``
+#: failed on "port is already allocated".  ``_port_claim_lock`` makes
+#: read-claims + pick + reserve one step; the entries go when the install ends.
+_port_claim_lock = threading.Lock()
+_pending_port_claims: dict[int, str] = {}
+
+
+def _release_port_claims(template_id: str, ports) -> None:
+    with _port_claim_lock:
+        for port in ports:
+            if _pending_port_claims.get(port) == template_id:
+                del _pending_port_claims[port]
+
+
 def _ports_claimed_by_stacks(exclude_id: str = "") -> dict[int, str]:
     """Host ports already claimed by installed stacks -> owning stack id."""
-    claimed: dict[int, str] = {}
+    claimed: dict[int, str] = {
+        port: owner for port, owner in list(_pending_port_claims.items())
+        if owner != exclude_id
+    }
     try:
         entries = sorted(SERVICES_ROOT.iterdir())
     except OSError:
@@ -1391,7 +1432,16 @@ def install_template(template_id: str, variables: dict | None = None) -> dict:
         return native_catalog.install_native(template_id, variables)
 
     template_id = cli_args.require_positional(template_id, label="template id")
+    reserved: set[int] = set()
+    try:
+        return _install_compose_template(template_id, variables, reserved)
+    finally:
+        _release_port_claims(template_id, reserved)
 
+
+def _install_compose_template(
+    template_id: str, variables: dict | None, reserved: set[int]
+) -> dict:
     src = template_file(template_id)
     if src is None:
         raise api_error("catalog.unknown_template", id=str(template_id))
@@ -1402,75 +1452,85 @@ def install_template(template_id: str, variables: dict | None = None) -> dict:
     values: dict[str, str] = {}
     # Ports the operator typed themselves are honoured exactly; ports that came
     # from a template default (or that we had to invent) may be moved when taken.
-    port_claims = _ports_claimed_by_stacks(exclude_id=template_id)
-    handed_out: set[int] = set()
-    remapped: list[str] = []
+    # One step under the lock: read the claims (on disk and in flight), pick
+    # every port, then reserve them for the other installs to see.
+    with _port_claim_lock:
+        port_claims = _ports_claimed_by_stacks(exclude_id=template_id)
+        handed_out: set[int] = set()
+        remapped: list[str] = []
 
-    def resolve_port(name: str, preferred: str | int, explicit: bool) -> str:
-        try:
-            wanted = int(str(preferred).strip())
-        except (TypeError, ValueError, OverflowError):
-            wanted = 0
-        if explicit:
-            # An explicit choice is a requirement, not a hint: silently moving it
-            # would leave the operator with an app on a port they did not pick.
-            if wanted and _port_taken(wanted, port_claims):
+        def resolve_port(name: str, preferred: str | int, explicit: bool) -> str:
+            try:
+                wanted = int(str(preferred).strip())
+            except (TypeError, ValueError, OverflowError):
+                wanted = 0
+            if explicit:
+                # An explicit choice is a requirement, not a hint: silently moving it
+                # would leave the operator with an app on a port they did not pick.
+                if not 1 <= wanted <= 65535:
+                    # "abc" read as 0 (docker then binds a random port) and
+                    # 70000 slipped past the bind probe into the compose file.
+                    raise api_error("catalog.bad_port", name=name)
+                if _port_taken(wanted, port_claims):
+                    owner = port_claims.get(wanted)
+                    if owner:
+                        raise api_error("catalog.port_claimed", port=wanted, stack=owner)
+                    raise api_error("catalog.port_in_use", port=wanted)
+                handed_out.add(wanted)
+                return str(wanted)
+            if wanted and _port_taken(wanted, port_claims) and not _may_relocate(wanted):
+                # A system port is part of the protocol, not a preference.
                 owner = port_claims.get(wanted)
                 if owner:
                     raise api_error("catalog.port_claimed", port=wanted, stack=owner)
                 raise api_error("catalog.port_in_use", port=wanted)
-            handed_out.add(wanted)
-            return str(wanted)
-        if wanted and _port_taken(wanted, port_claims) and not _may_relocate(wanted):
-            # A system port is part of the protocol, not a preference.
-            owner = port_claims.get(wanted)
-            if owner:
-                raise api_error("catalog.port_claimed", port=wanted, stack=owner)
-            raise api_error("catalog.port_in_use", port=wanted)
-        chosen = _next_free_port(wanted or 8000, port_claims, handed_out)
-        handed_out.add(chosen)
-        if wanted and chosen != wanted:
-            remapped.append(f"{name} {wanted} -> {chosen}")
-        return str(chosen)
+            chosen = _next_free_port(wanted or 8000, port_claims, handed_out)
+            handed_out.add(chosen)
+            if wanted and chosen != wanted:
+                remapped.append(f"{name} {wanted} -> {chosen}")
+            return str(chosen)
 
-    for v in meta.get("vars") if _isinst(meta.get("vars"), list) else []:
-        if not _isinst(v, dict):
-            continue
-        name = v["name"]
-        raw_default = v.get("default")
-        supplied = bool(variables and name in variables and variables[name] not in (None, ""))
-        if supplied and _is_port_var(name):
-            values[name] = resolve_port(name, variables[name], explicit=True)
-        elif supplied:
-            # A user may legitimately paste "{{SERVICES}}/foo" from the prefilled
-            # default, so expand their input too rather than writing it literally.
-            values[name] = _expand_auto(str(variables[name]))
-        elif _is_port_var(name) and (raw_default not in (None, "") or v.get("required", True)):
-            # Covers both "default is taken" and "template declares no default at
-            # all", which previously failed as a missing required variable even
-            # though the panel is perfectly able to pick a port.
-            values[name] = resolve_port(name, raw_default or 0, explicit=False)
-        elif raw_default == "__RANDOM__":
-            values[name] = _rand_password(16)
-        elif raw_default not in (None, ""):
-            # _parse_template already expanded declared defaults; expand again so
-            # this stays correct if a caller passes an unparsed meta dict.
-            values[name] = _expand_auto(str(raw_default))
-        elif v.get("required", True):
-            # secret random fields: auto-fill when user left blank
-            # Never auto-mint tunnel/API tokens — user must paste real ones
-            if name.upper() in ("TUNNEL_TOKEN", "CF_API_TOKEN", "API_TOKEN"):
-                raise api_error("catalog.missing_token", name=name)
-            if v.get("secret") or name.upper() in (
-                "PASSWORD", "ADMIN_TOKEN", "VNC_PASSWORD", "POSTGRES_PASSWORD",
-                "MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD", "MINIO_ROOT_PASSWORD",
-                "DB_PASSWORD", "PAPERLESS_ADMIN_PASSWORD",
-            ):
+        for v in meta.get("vars") if _isinst(meta.get("vars"), list) else []:
+            if not _isinst(v, dict):
+                continue
+            name = v["name"]
+            raw_default = v.get("default")
+            supplied = bool(variables and name in variables and variables[name] not in (None, ""))
+            if supplied and _is_port_var(name):
+                values[name] = resolve_port(name, variables[name], explicit=True)
+            elif supplied:
+                # A user may legitimately paste "{{SERVICES}}/foo" from the prefilled
+                # default, so expand their input too rather than writing it literally.
+                values[name] = _expand_auto(str(variables[name]))
+            elif _is_port_var(name) and (raw_default not in (None, "") or v.get("required", True)):
+                # Covers both "default is taken" and "template declares no default at
+                # all", which previously failed as a missing required variable even
+                # though the panel is perfectly able to pick a port.
+                values[name] = resolve_port(name, raw_default or 0, explicit=False)
+            elif raw_default == "__RANDOM__":
                 values[name] = _rand_password(16)
+            elif raw_default not in (None, ""):
+                # _parse_template already expanded declared defaults; expand again so
+                # this stays correct if a caller passes an unparsed meta dict.
+                values[name] = _expand_auto(str(raw_default))
+            elif v.get("required", True):
+                # secret random fields: auto-fill when user left blank
+                # Never auto-mint tunnel/API tokens — user must paste real ones
+                if name.upper() in ("TUNNEL_TOKEN", "CF_API_TOKEN", "API_TOKEN"):
+                    raise api_error("catalog.missing_token", name=name)
+                if v.get("secret") or name.upper() in (
+                    "PASSWORD", "ADMIN_TOKEN", "VNC_PASSWORD", "POSTGRES_PASSWORD",
+                    "MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD", "MINIO_ROOT_PASSWORD",
+                    "DB_PASSWORD", "PAPERLESS_ADMIN_PASSWORD",
+                ):
+                    values[name] = _rand_password(16)
+                else:
+                    raise api_error("catalog.missing_var", name=name)
             else:
-                raise api_error("catalog.missing_var", name=name)
-        else:
-            values[name] = ""
+                values[name] = ""
+        for port in handed_out:
+            _pending_port_claims.setdefault(port, template_id)
+            reserved.add(port)
     # invalidate list cache after install so installed flag refreshes
     invalidate_listing()
     # Auto-injected placeholders so shipped templates never need to hardcode a

@@ -25,10 +25,40 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 # start/stop comes from invalidate_vm_lists(), not from the TTL lapsing.
 _LIST_TTL = 45.0
 
+#: A listing that failed (timeout, non-zero exit) used to answer ``[]``, and
+#: the snapshot kept that for the whole TTL: every VM vanished from the VMs
+#: page and the status feed for 45 s.  A failed read now serves the last good
+#: rows while they are this recent; older than that, the empty answer stands.
+_LAST_GOOD_MAX_AGE = 3 * _LIST_TTL
+#: backend -> (time of the good read, its rows).
+_last_good: dict[str, tuple[float, list]] = {}
+#: backend -> True while the build in flight hit a failed listing.  Each
+#: backend's build is single-flight (cached_snapshot), so one flag each.
+_listing_failed: dict[str, bool] = {}
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _keep_last_good(backend: str, rows: list) -> list:
+    if _listing_failed.pop(backend, False):
+        good = _last_good.get(backend)
+        if good is not None and _now() - good[0] <= _LAST_GOOD_MAX_AGE:
+            return list(good[1])
+        return rows
+    _last_good[backend] = (_now(), list(rows))
+    return rows
+
 
 
 def invalidate_vm_lists():
-    """Bust UTM/Orb list caches only (no status re-entry)."""
+    """Bust UTM/Orb list caches only (no status re-entry).
+
+    The last good listings go too: after a start/stop/delete they describe
+    the machines as they were, and must not stand in for a failed re-read.
+    """
+    _last_good.clear()
     _utm_snapshot.invalidate()
     _orb_snapshot.invalidate()
 
@@ -691,6 +721,7 @@ def _list_utm_vms_uncached() -> list[dict]:
         return []
     rc, out, err = _spawn([UTMCTL, "list"], 10)
     if _rc_int(rc) != 0:
+        _listing_failed["utm"] = True
         return []
     out = _as_text(out)
     # Parsed first, probed second, assembled third.  The per-VM work in the old
@@ -786,7 +817,8 @@ def _list_utm_vms_uncached() -> list[dict]:
 
 @cached_snapshot(_LIST_TTL)
 def _utm_snapshot() -> list[dict]:
-    return _list_utm_vms_uncached()
+    _listing_failed.pop("utm", None)
+    return _keep_last_good("utm", _list_utm_vms_uncached())
 
 
 def list_utm_vms(force: bool = False) -> list[dict]:
@@ -885,6 +917,7 @@ def _list_orb_machines_uncached() -> list[dict]:
             pass
     rc, out, err = _spawn([ORBCTL, "list"], 15)
     if _rc_int(rc) != 0:
+        _listing_failed["orb"] = True
         return []
     # parse table: NAME  STATE  ...
     lines = [ln for ln in _as_text(out).splitlines() if ln.strip()]
@@ -907,7 +940,8 @@ def _list_orb_machines_uncached() -> list[dict]:
 
 @cached_snapshot(_LIST_TTL)
 def _orb_snapshot() -> list[dict]:
-    return _list_orb_machines_uncached()
+    _listing_failed.pop("orb", None)
+    return _keep_last_good("orb", _list_orb_machines_uncached())
 
 
 def list_orb_machines(force: bool = False) -> list[dict]:

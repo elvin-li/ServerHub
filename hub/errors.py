@@ -152,6 +152,8 @@ CODES: dict[str, tuple[int, str]] = {
     "services.uninstall_browser_session_required": (
         401, "uninstalling {id} requires a browser session",
     ),
+    # bootout failed and launchd still has the job: the plist stays in place.
+    "services.uninstall_still_loaded": (409, "{id} is still loaded; launchctl bootout failed: {error}"),
     # ── disk management (diskutil) ──────────────────────────────────────────
     "disk.system_protected": (403, "system disks and system volumes cannot be managed"),
     "disk.name_required": (400, "a new name of 1-64 characters is required"),
@@ -565,7 +567,7 @@ CODES: dict[str, tuple[int, str]] = {
     "services.group_rule_not_found": (404, "no grouping rule named {id}"),
     "services.not_found": (404, "service not found: {id}"),
     "services.no_logs": (404, "no logs for {id}"),
-    "services.bad_port": (400, "port must be an integer"),
+    "services.bad_port": (400, "port must be an integer from 1 to 65535"),
     "services.bad_command": (400, "start/stop command contains characters that cannot be encoded"),
     "jobs.already_running": (409, 'a maintenance task is already running; wait for it to finish'),
     # ── panel scheduler (user-defined cron jobs) ─────────────────────────────
