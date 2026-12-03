@@ -1144,6 +1144,14 @@ export default {
     wifi_power_off: 'Wi-Fi 电源（{device}）：关闭',
     wifi_power_on: 'Wi-Fi 电源（{device}）：开启',
   },
+  bemsg: {
+    port_reachable: '端口 :{port} 可达',
+    port_unreachable: '端口 :{port} 不可达',
+    service: '服务 {service}',
+    service_socket_missing: '服务 {service} · 套接字缺失',
+    wildcard_service: '通配主机名 · 服务 {service}',
+    wildcard_service_socket_missing: '通配主机名 · 服务 {service} · 套接字缺失',
+  },
   users: {
     empty: '无用户数据',
     total: '用户总数',

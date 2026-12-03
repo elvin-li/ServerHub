@@ -1148,6 +1148,14 @@ export default {
     wifi_power_off: 'Wi-Fi Power ({device}): Off',
     wifi_power_on: 'Wi-Fi Power ({device}): On',
   },
+  bemsg: {
+    port_reachable: 'port :{port} reachable',
+    port_unreachable: 'port :{port} unreachable',
+    service: 'service {service}',
+    service_socket_missing: 'service {service} · socket missing',
+    wildcard_service: 'wildcard hostname · service {service}',
+    wildcard_service_socket_missing: 'wildcard hostname · service {service} · socket missing',
+  },
   users: {
     empty: 'No user data',
     total: 'Total users',

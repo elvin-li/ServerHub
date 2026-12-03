@@ -194,6 +194,29 @@ describe('Sites page', () => {
   })
 })
 
+describe('Sites detail text', () => {
+  it('shows the detail in the page language when the row carries a key, else the English text', async () => {
+    api.getSites.mockResolvedValue({
+      sites: [
+        {
+          id: 'k1', name: 'sock.example.com', source: 'cloudflared', status: 'warn',
+          detail: 'service unix:/x.sock · socket missing',
+          detail_key: 'bemsg.service_socket_missing', params: { service: 'unix:/x.sock' }, actions: [],
+        },
+        { id: 'k2', name: 'plain.example.com', source: 'nginx', status: 'ok', detail: 'HTTP 200', actions: [] },
+      ],
+      sources: [],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const rows = wrapper.findAll('[data-test="site-row"]')
+    // The test translator echoes the key (a miss), so the English text shows.
+    expect(rows[0].text()).toContain('service unix:/x.sock · socket missing')
+    expect(rows[1].text()).toContain('HTTP 200')
+    wrapper.unmount()
+  })
+})
+
 describe('Sites config viewer ordering', () => {
   it('shows the config of the site clicked last when an earlier read lands later', async () => {
     // Clicking site A then site B before A's read answered used to end with

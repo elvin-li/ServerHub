@@ -332,6 +332,24 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
     }
   })
 
+  it('every bemsg key the backend ships resolves in every locale', () => {
+    // hub.msg_i18n.text_keys("suffix", field=…, **params): the first positional
+    // string literals of each call (a conditional passes two).
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const suffixes = new Set()
+    for (const name of readdirSync(hubDir)) {
+      if (!name.endsWith('.py') || name === 'msg_i18n.py') continue
+      const text = readFileSync(join(hubDir, name), 'utf8')
+      for (const k of callKeySuffixes(text, /\btext_keys\(/g)) suffixes.add(k)
+    }
+    expect(suffixes.size).toBeGreaterThan(3)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...suffixes].filter((k) => !have.has(`bemsg.${k}`)).sort()
+      expect(missing, `bemsg keys the backend ships but ${name}.js lacks`).toEqual([])
+    }
+  })
+
   it('every category key the signature library ships resolves in every locale', () => {
     // hub/service_signatures.py maps each built-in category name to a
     // `svcsig.cat_*` dictionary key (`category_key` in the rows it returns).

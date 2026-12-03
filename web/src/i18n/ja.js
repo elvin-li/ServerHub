@@ -1142,6 +1142,14 @@ export default {
     wifi_power_off: 'Wi-Fi 電源（{device}）: オフ',
     wifi_power_on: 'Wi-Fi 電源（{device}）: オン',
   },
+  bemsg: {
+    port_reachable: 'ポート :{port} に到達可能',
+    port_unreachable: 'ポート :{port} に到達不可',
+    service: 'サービス {service}',
+    service_socket_missing: 'サービス {service} · ソケットが見つかりません',
+    wildcard_service: 'ワイルドカードホスト名 · サービス {service}',
+    wildcard_service_socket_missing: 'ワイルドカードホスト名 · サービス {service} · ソケットが見つかりません',
+  },
   users: {
     empty: 'ユーザーデータなし',
     total: 'ユーザー数',
