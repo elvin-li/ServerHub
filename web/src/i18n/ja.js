@@ -3010,6 +3010,7 @@ export default {
       uninstall_protected: '{id} はこのパネルを実行しているため、ここではアンインストールできません',
       uninstall_failed: '{id} をアンインストールできませんでした：{error}',
       uninstall_browser_session_required: '{id} のアンインストールにはブラウザセッションが必要です',
+      uninstall_still_loaded: '{id} はまだ読み込まれています。launchctl bootout に失敗しました：{error}',
       docker_unavailable: 'Docker を利用できません。先に OrbStack（または Docker Desktop）か Apple container をインストールし、起動していることを確認してください',
       adopt_not_found: 'サービスが見つかりません：{id}',
       adopt_not_auto: '{id} は自動検出されたサービスではありません',

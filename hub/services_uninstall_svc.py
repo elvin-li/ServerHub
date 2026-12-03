@@ -26,7 +26,7 @@ from typing import Any
 from hub.errors import api_error
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import AGENTS_DIR, DATA_DIR, UID, user_home
-from hub.util import read_bytes_capped, sh, strftime_now
+from hub.util import launchctl_timeout_text, read_bytes_capped, sh, strftime_now
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -300,6 +300,12 @@ def _plist_path(label: str) -> Path:
     return candidate if candidate is not None else raw_candidate
 
 
+def _still_loaded(label: str) -> bool:
+    """True only when launchd positively still has *label* (``print`` rc 0)."""
+    rc, out, _ = sh(["/bin/launchctl", "print", f"gui/{UID}/{label}"], timeout=5)
+    return type(rc) is int and rc == 0 and bool(_as_text(out).strip())
+
+
 def preview(label: str) -> dict[str, Any]:
     """Describe exactly what an uninstall would do, without changing anything."""
     label = (label or "").strip()
@@ -378,7 +384,20 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
     # The services page refetches right after an uninstall and reads the shared
     # listing (hub/launchd_cache.py); without this it would still show the agent.
     invalidate_launchd()
-    booted_out = rc == 0
+    booted_out = type(rc) is int and rc == 0
+    if not booted_out and _still_loaded(label):
+        # Non-zero for a reason other than "not loaded" (timeout, launchd
+        # refusing): archiving now would leave a supervised job with no plist
+        # on disk and answer ok.  Keep everything as it was.
+        raise api_error(
+            "services.uninstall_still_loaded",
+            id=label,
+            error=(
+                launchctl_timeout_text(rc, err, "bootout", 20)
+                or (err or out).strip()
+                or f"launchctl bootout failed with exit {rc if type(rc) is int else '?'}"
+            ),
+        )
 
     backup = BACKUP_DIR / f"{label}.{strftime_now('%Y%m%d-%H%M%S', '0')}.plist"
     try:

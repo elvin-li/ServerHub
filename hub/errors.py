@@ -150,6 +150,8 @@ CODES: dict[str, tuple[int, str]] = {
     "services.uninstall_browser_session_required": (
         401, "uninstalling {id} requires a browser session",
     ),
+    # bootout failed and launchd still has the job: the plist stays in place.
+    "services.uninstall_still_loaded": (409, "{id} is still loaded; launchctl bootout failed: {error}"),
     # ── disk management (diskutil) ──────────────────────────────────────────
     "disk.system_protected": (403, "system disks and system volumes cannot be managed"),
     "disk.name_required": (400, "a new name of 1-64 characters is required"),

@@ -3012,6 +3012,7 @@ export default {
       uninstall_protected: '{id} 运行着本面板，无法在此卸载',
       uninstall_failed: '无法卸载 {id}：{error}',
       uninstall_browser_session_required: '卸载 {id} 需要浏览器会话',
+      uninstall_still_loaded: '{id} 仍在运行；launchctl bootout 失败：{error}',
       docker_unavailable: 'Docker 不可用。请先安装 OrbStack（或 Docker Desktop）或 Apple container，并确认它已在运行',
       adopt_not_found: '找不到服务：{id}',
       adopt_not_auto: '{id} 不是自动发现的服务',
