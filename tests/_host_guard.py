@@ -40,7 +40,9 @@ Report mode (``SERVERHUB_TESTS_HOST_REPORT=<file>``, off by default) refuses
 nothing.  It appends one tab-separated line per real host contact to that file,
 from every process of the run: ``spawn``  (``argv[0..2]``), ``dns`` (the name
 asked of the host resolver) and ``connect`` (loopback / LAN / unix-socket
-connects, ``host:port``), each with the ``module.Class.test`` that was running.
+connects, ``host:port``), and ``which`` / ``exists`` / ``isfile`` / ``isdir`` / ``access`` /
+``listdir`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
+/usr/bin ... that found something on this host), each with the ``module.Class.test`` that was running.
 Calls a test stubbed never reach the audit hook, so every line is a real one.
 ``python -m tests._host_guard_report <file>`` prints the per-module table.
 """
@@ -492,10 +494,54 @@ def _report_hook(event: str, args) -> None:
         return
 
 
+#: Where an "is it installed?" answer comes from the real host.
+_HOST_PREFIXES = ("/opt/homebrew", "/Applications", "/usr/local", "/usr/bin", "/usr/sbin",
+                  "/sbin", "/bin", "/Library", "/System", "/opt/local")
+
+
+def _host_path(path) -> bool:
+    try:
+        text = _text(path)
+    except Exception:
+        return False
+    return text.startswith(_HOST_PREFIXES)
+
+
+def _wrap_installed_reads() -> None:
+    """Report mode only: list the "installed?" reads (``shutil.which``, ``exists``,
+    ``isfile``, ``isdir``, ``os.access``, ``os.listdir``) that answer from the real
+    host and found something.  Reads of absent paths cannot leak and are not listed."""
+    real_which, real_exists = shutil.which, os.path.exists
+    real_isfile, real_isdir = os.path.isfile, os.path.isdir
+    real_access, real_listdir = os.access, os.listdir
+
+    def which(cmd, *a, **kw):
+        found = real_which(cmd, *a, **kw)
+        if found and _host_path(found):
+            _report("which", f"{cmd} -> {found}")
+        return found
+
+    def make(real, kind):
+        def wrapper(path, *a, **kw):
+            found = real(path, *a, **kw)
+            if found and _host_path(path):
+                _report(kind, _text(path))
+            return found
+        return wrapper
+
+    shutil.which = which
+    os.path.exists = make(real_exists, "exists")
+    os.path.isfile = make(real_isfile, "isfile")
+    os.path.isdir = make(real_isdir, "isdir")
+    os.access = make(real_access, "access")
+    os.listdir = make(real_listdir, "listdir")
+
+
 def _install_report(path: str) -> None:
     global _report_path
     _report_path = path
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    _wrap_installed_reads()
     real_run = unittest.TestCase.run
 
     def run(self, *a, **kw):

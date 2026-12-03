@@ -258,11 +258,29 @@ class ReportModeTests(unittest.TestCase):
             with open(report, encoding="utf-8") as fh:
                 lines = [ln.rstrip("\n").split("\t") for ln in fh]
         tests = {"spawn": [], "dns-unknown": [], "connect-refused": []}
+        extra = ("which", "exists", "isfile", "isdir", "access", "listdir")
         for kind, test, detail in lines:
-            tests[kind].append((test, detail))
+            if kind not in extra:  # "installed?" reads: covered by the next test
+                tests[kind].append((test, detail))
         self.assertIn(("__main__.T.test_real", "/usr/bin/true one two"), tests["spawn"])
         self.assertEqual(tests["dns-unknown"], [("__main__.T.test_real", "report-mode.invalid")])
         self.assertEqual(tests["connect-refused"], [("__main__.T.test_real", "127.0.0.1:9")])
+
+    def test_report_lists_installed_reads_that_found_something(self):
+        import subprocess
+        import sys
+        import tempfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        child = ("import os, shutil, tests\n"
+                 "shutil.which('sh'); os.path.exists('/bin/sh'); os.path.exists('/nope/x')\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "r.tsv")
+            subprocess.run([sys.executable, "-c", child], cwd=root, timeout=60, check=True,
+                           env=dict(os.environ, SERVERHUB_TESTS_HOST_REPORT=report))
+            text = open(report, encoding="utf-8").read()
+        self.assertRegex(text, r"which\t\?\tsh -> /")
+        self.assertIn("exists\t?\t/bin/sh", text)
+        self.assertNotIn("/nope/x", text)
 
     @unittest.skipIf(os.environ.get(_host_guard.REPORT_ENV), "this run is in report mode")
     def test_off_by_default(self):
