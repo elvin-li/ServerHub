@@ -148,7 +148,6 @@ def refresh_binaries() -> bool:
     a Homebrew bash now exists, is resolved again.  A binary that is present is
     never moved.  Returns whether anything changed.
     """
-    global WG, WG_QUICK, WIREGUARD_GO, BASH
     current = {"WG": WG, "WG_QUICK": WG_QUICK, "WIREGUARD_GO": WIREGUARD_GO, "BASH": BASH}
     changed = False
     for name, value in current.items():
