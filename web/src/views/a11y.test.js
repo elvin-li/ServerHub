@@ -1929,7 +1929,8 @@ describe('operations polling and submission guards', () => {
     expect(photoshub).toMatch(/async function removeSelected\([\s\S]*finally \{[\s\S]*if \(pageAlive\) pendingLoading\.value = false/)
     expect(photoshub).toMatch(/async function loadPending\(\)[\s\S]*finally \{[\s\S]*if \(pageAlive\) pendingLoading\.value = false/)
     expect(shares).toMatch(/async function loadAcl\([\s\S]*if \(generation !== aclGeneration \|\| !pageAlive\) return/)
-    expect(shares).toMatch(/async function applyAcl\([\s\S]*if \(generation !== aclGeneration \|\| !pageAlive\) return/)
+    // Unmount drops the reply; a closed sheet only drops the read-back merge, the toast stays.
+    expect(shares).toMatch(/async function applyAcl\([\s\S]*?if \(!pageAlive\) return[\s\S]*?if \(generation === aclGeneration\) acl\.value =/)
     expect(shares).toMatch(/async function applyAcl\([\s\S]*finally \{[\s\S]*if \(pageAlive\) aclBusy\.value = false/)
     expect(settings).toMatch(/async function loadLauncher\(\)[\s\S]*if \(request === launcherLoadRequest && pageAlive\)/)
     expect(settings).toMatch(/onUnmounted\(\(\) => \{[\s\S]*launcherLoadRequest \+= 1/)
