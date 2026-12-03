@@ -154,6 +154,9 @@ CODES: dict[str, tuple[int, str]] = {
     ),
     # bootout failed and launchd still has the job: the plist stays in place.
     "services.uninstall_still_loaded": (409, "{id} is still loaded; launchctl bootout failed: {error}"),
+    # The plist could not be moved into the archive dir (read-only or failing
+    # data disk): the storage is the cause, not the panel. Nothing was changed.
+    "services.uninstall_archive_failed": (503, "could not archive the plist of {id}: {error}"),
     # ── disk management (diskutil) ──────────────────────────────────────────
     "disk.system_protected": (403, "system disks and system volumes cannot be managed"),
     "disk.name_required": (400, "a new name of 1-64 characters is required"),

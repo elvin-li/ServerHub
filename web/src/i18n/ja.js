@@ -3027,6 +3027,7 @@ export default {
       uninstall_failed: '{id} をアンインストールできませんでした：{error}',
       uninstall_browser_session_required: '{id} のアンインストールにはブラウザセッションが必要です',
       uninstall_still_loaded: '{id} はまだ読み込まれています。launchctl bootout に失敗しました：{error}',
+      uninstall_archive_failed: '{id} の plist をアーカイブできませんでした（データディスクが読み取り専用か故障していませんか）。何も変更していません：{error}',
       docker_unavailable: 'Docker を利用できません。先に OrbStack（または Docker Desktop）か Apple container をインストールし、起動していることを確認してください',
       adopt_not_found: 'サービスが見つかりません：{id}',
       adopt_not_auto: '{id} は自動検出されたサービスではありません',

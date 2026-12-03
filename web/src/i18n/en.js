@@ -3033,6 +3033,7 @@ export default {
       uninstall_failed: 'Could not uninstall {id}: {error}',
       uninstall_browser_session_required: 'Uninstalling {id} requires a browser session',
       uninstall_still_loaded: '{id} is still loaded; launchctl bootout failed: {error}',
+      uninstall_archive_failed: 'Could not archive the plist of {id} (is the data disk read-only or failing?); nothing was changed: {error}',
       docker_unavailable: 'Docker is not available. Install OrbStack (or Docker Desktop) or Apple container first, and make sure it is running',
       adopt_not_found: 'Service not found: {id}',
       adopt_not_auto: '{id} is not an auto-discovered service',
