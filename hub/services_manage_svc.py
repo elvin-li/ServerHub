@@ -13,7 +13,7 @@ from hub.config import cfg, override, set_override
 from hub.docker_cli import cli_on_disk, engine_up, looks_cli_vanished, looks_engine_down
 from hub.errors import api_error
 from hub.group_rules import match_group
-from hub.host_address import host_ip, normalize_local_url, resolve_value
+from hub.host_address import host_ip, normalize_local_url, resolve_value, url_host
 from hub.paths import AGENTS_DIR, DOCKER, UID, user_home
 from hub.service_signatures import (
     builtin_count,
@@ -289,7 +289,7 @@ def _url_from_inspect(insp: dict) -> str | None:
                 continue
             hp = b.get("HostPort")
             if hp:
-                return f"http://{host}:{hp}"
+                return f"http://{url_host(host)}:{hp}"
     return None
 
 

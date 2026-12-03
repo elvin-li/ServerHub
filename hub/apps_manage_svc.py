@@ -19,7 +19,7 @@ from hub.docker_cli import (
     looks_cli_vanished, looks_engine_down,
 )
 from hub.errors import api_error, exc_detail, soft_fail
-from hub.host_address import host_ip
+from hub.host_address import host_ip, url_host
 from hub.paths import DOCKER, user_home
 from hub.util import cached_snapshot, fan_out, read_bytes_capped, run_capped, sh, strftime_now, tail_file_lines
 
@@ -854,7 +854,7 @@ def _docker_actions(running: int, total: int, has_compose: bool) -> list[str]:
 
 def _url_from_docker_ports(port_strs: list[str]) -> str | None:
     """Parse '0.0.0.0:4000->4000/tcp' → http://host:4000"""
-    host = _host_ip()
+    host = url_host(_host_ip())
     for raw in port_strs:
         ps = raw if _isa(raw, str) else (str(raw) if raw not in (None, "") else "")
         if not ps:
@@ -872,7 +872,7 @@ def _url_from_docker_ports(port_strs: list[str]) -> str | None:
 
 
 def _url_from_known_stack(sid: str) -> str | None:
-    host = _host_ip()
+    host = url_host(_host_ip())
     known = {
         "teslamate": f"http://{host}:4000",
         "music-assistant": f"http://{host}:8095",
@@ -1352,7 +1352,7 @@ def _native_apps(force: bool = False) -> list[dict]:
             auto = True  # system feature when enabled
             auto_id = None
             # Always expose VNC open (Screen Sharing client via vnc://)
-            url = f"vnc://{_host_ip()}"
+            url = f"vnc://{url_host(_host_ip())}"
             acts = [x for x in acts if x not in ("logs",)]
             if "open" not in acts:
                 acts.append("open")
@@ -2484,7 +2484,7 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
         # Screen Sharing / VNC — open activates macOS Screen Sharing client
         if source_id == "native-screen-sharing" and action_name == "open":
             from hub.native_catalog import _run
-            host = _host_ip() or "localhost"
+            host = url_host(_host_ip()) or "localhost"
             # Prefer loopback when panel runs on the same Mac (reliable client launch)
             targets = [f"vnc://{host}"]
             if host not in ("127.0.0.1", "localhost"):

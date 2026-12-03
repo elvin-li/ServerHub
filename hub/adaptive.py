@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hub.host_address import host_ip as resolved_host_ip
+from hub.host_address import host_ip as resolved_host_ip, url_host
 from hub.group_rules import configured_group_rules, resolve_group
 from hub.libproc_listen import listen_rows
 from hub.paths import user_home
@@ -490,7 +490,8 @@ def guess_http_url(port: int) -> str | None:
         if head:
             _mark_not_http(port)
         return None
-    hip = host_ip()
+    # Only ever the host part of the URLs built below.
+    hip = url_host(host_ip())
     if proto == "http":
         code = _status_from_head(head)
         # A TLS-only nginx port replies to a plaintext request with a plaintext
@@ -722,7 +723,8 @@ def discover_orphan_listeners(known_ports: set[int], known_names: set[str]) -> l
             continue
         by_pid.setdefault(info["pid"], []).append((port, info))
 
-    hip = host_ip()
+    # Only ever the host part of the URLs built below.
+    hip = url_host(host_ip())
     extras = configured_signatures()
     rules = configured_group_rules()
     items = []

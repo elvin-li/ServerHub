@@ -27,7 +27,7 @@ from hub import cli_args
 from hub import secure_io
 from hub.docker_cli import _jsonable, engine_up, looks_cli_vanished, looks_engine_down
 from hub.errors import CODES, api_error, soft_fail
-from hub.host_address import host_ip
+from hub.host_address import host_ip, url_host
 from hub.paths import BASE, DOCKER, user_home
 from hub.util import fan_out, read_bytes_capped, read_text_capped, run_capped
 
@@ -968,7 +968,7 @@ def _build_listing(now: float, sig: str) -> list:
             for port_spec in meta.get("ports") if _isinst(meta.get("ports"), list) else []:
                 ps = str(port_spec).split("/")[0]
                 if ps.isdigit() and ps not in ("1883", "5432", "6379", "3306", "5672", "5900", "9100", "22000"):
-                    url_hint = f"http://{hip}:{ps}"
+                    url_hint = f"http://{url_host(hip)}:{ps}"
                     break
         path_out = None
         if dest is not None:
@@ -1171,7 +1171,10 @@ def _suggest_url(meta: dict, values: dict) -> str | None:
     # suspect — and junk here used to TypeError ``tpl.replace`` below.
     host = _plain_str(values.get("HOST_IP")).strip() or _safe_host_ip()
     port = _plain_str(values.get("HOST_PORT") or values.get("WEB_PORT"))
-    out = tpl.replace("{{HOST_IP}}", host).replace("{{HOST_PORT}}", port)
+    # The URL's host part needs an IPv6 address in brackets; HOST_IP itself
+    # (the compose env value) stays bare.
+    out = tpl.replace("://{{HOST_IP}}", "://" + url_host(host))
+    out = out.replace("{{HOST_IP}}", host).replace("{{HOST_PORT}}", port)
     out = out.replace("{{WEB_PORT}}", _plain_str(values.get("WEB_PORT") or port))
     for k, v in values.items():
         # leftover RecursionError on ``str(var)`` used to 500 POST install.
