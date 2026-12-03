@@ -2904,6 +2904,7 @@ export default {
     },
     brew: {
       bad_action: '不支持的 brew 操作：{action}',
+      busy: '另一个 Homebrew 进程正在运行，请等它结束后再试',
       not_found: '未安装 Homebrew',
     },
     cli: {

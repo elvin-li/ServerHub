@@ -1134,8 +1134,10 @@ def _disk() -> dict:
         du = shutil.disk_usage("/")
     except OSError:
         # A dying root mount used to OSError collect_light / the dashboard.
+        # None, not 0: the dashboard falls back to /api/status's disk_pct
+        # only on a missing value (``??``), so a 0 here painted "0 % used".
         return {
-            "root_pct": 0,
+            "root_pct": None,
             "root_used_gb": None,
             "root_total_gb": None,
             "root_free_gb": None,
@@ -1143,7 +1145,7 @@ def _disk() -> dict:
     total = du.total or 0
     used = du.used or 0
     free = du.free or 0
-    pct = 0
+    pct = None
     if total:
         ratio = _safe_div(used, total)
         if ratio is not None:
@@ -1362,7 +1364,9 @@ def _gpu_model(entry: dict) -> str | None:
         raw = entry.get(key)
         if raw is None:
             continue
-        text = _utf8_text(raw).strip()
+        # An Intel Mac's ``model`` is CFData holding a C string: the bytes
+        # end in NUL, which used to ride into the JSON as ``\u0000``.
+        text = _utf8_text(raw).split("\x00", 1)[0].strip()
         if text and text != "IOAccelerator":
             return text[:80]
     return None
@@ -1461,14 +1465,19 @@ def _gpu() -> dict | None:
 def _uptime() -> dict:
     rc, out, _ = _sh_run(["/usr/sbin/sysctl", "-n", "kern.boottime"], timeout=3)
     hours = 0.0
+    known = False
     text = _as_text(out)
     if _rc_int(rc) == 0 and "sec =" in text:
         try:
             boot = int(text.split("sec =")[1].split(",")[0].strip())
-            hours = (time.time() - boot) / 3600 if boot else 0.0
+            if boot:
+                hours = (time.time() - boot) / 3600
+                known = True
         except (IndexError, TypeError, ValueError, OverflowError):
             hours = 0.0
-    hours = _finite_float(hours) or 0.0
+    hours = _finite_float(hours)
+    if hours is None:
+        hours, known = 0.0, False
     try:
         days = int(hours // 24)
         h = int(hours % 24)
@@ -1476,7 +1485,12 @@ def _uptime() -> dict:
     except (TypeError, ValueError, OverflowError):
         days, h, m = 0, 0, 0
         hours = 0.0
-    if days:
+    if not known:
+        # Empty, not "0m": the dashboard falls back to /api/status's uptime
+        # only on an empty text, so an unreadable kern.boottime used to show
+        # a host that had just booted.  ``uptime_hours`` keeps its 0.0.
+        text = ""
+    elif days:
         text = f"{days}d {h}h"
     elif h:
         text = f"{h}h {m}m"

@@ -89,8 +89,9 @@ class SensorsDiskTotalTests(unittest.TestCase):
         ):
             disk = sensors_svc._disk()
             light = sensors_svc.collect_light()
-        self.assertEqual(disk["root_pct"], 0)
-        self.assertEqual(light["disk"]["root_pct"], 0)
+        # Absent, not 0 % (tests/test_sensors_disk_missing.py).
+        self.assertIsNone(disk["root_pct"])
+        self.assertIsNone(light["disk"]["root_pct"])
         _json(light)
 
 
@@ -201,7 +202,7 @@ class SensorsPsNetUptimeTests(unittest.TestCase):
             side_effect=OSError(5, "I/O error"),
         ):
             dead = sensors_svc._disk()
-        self.assertEqual(dead["root_pct"], 0)
+        self.assertIsNone(dead["root_pct"])
         _json(dead)
         with mock.patch.object(
             sensors_svc.shutil, "disk_usage",
