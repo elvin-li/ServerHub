@@ -106,6 +106,67 @@ def _modern_bash() -> str:
 
 BASH = _modern_bash()
 
+#: What each binary constant was bound to when it was last resolved.  A constant
+#: still equal to this (never patched or overridden) and not on disk is the "not
+#: installed yet" state :func:`refresh_binaries` looks at again.
+_RESOLVED = {"WG": WG, "WG_QUICK": WG_QUICK, "WIREGUARD_GO": WIREGUARD_GO, "BASH": BASH}
+_FALLBACK_BASH = "/bin/bash"
+
+
+def _exec_file(path: str) -> bool:
+    """A regular, executable file; read off the real filesystem, never raising."""
+    try:
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _resolve_now(name: str) -> str:
+    """The constant *name* as the import-time probe would bind it now."""
+    if name == "BASH":
+        for candidate in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash"):
+            if _exec_file(candidate):
+                return candidate
+        return _FALLBACK_BASH
+    tool = {"WG": "wg", "WG_QUICK": "wg-quick", "WIREGUARD_GO": "wireguard-go"}[name]
+    for prefix in _BREW_BIN_DIRS:
+        candidate = f"{prefix}/{tool}"
+        if _exec_file(candidate):
+            return candidate if name != "WG" else pinned_or("wg", candidate)
+    return pinned_or("wg", f"{_BREW_BIN_DIRS[0]}/{tool}") if name == "WG" else f"{_BREW_BIN_DIRS[0]}/{tool}"
+
+
+def refresh_binaries() -> bool:
+    """Pick up wireguard-tools that were installed after the panel started.
+
+    The four binary paths are bound once at import.  On an Intel Mac that
+    installs wireguard-tools through the panel, ``wg`` lands under
+    ``/usr/local`` while the constants still name ``/opt/homebrew``, so the page
+    kept answering "not installed" until the next restart.  A constant that is
+    still the value this module resolved (so a patched or overridden one is left
+    alone) and is missing on disk, or is the plain ``/bin/bash`` fallback while
+    a Homebrew bash now exists, is resolved again.  A binary that is present is
+    never moved.  Returns whether anything changed.
+    """
+    global WG, WG_QUICK, WIREGUARD_GO, BASH
+    current = {"WG": WG, "WG_QUICK": WG_QUICK, "WIREGUARD_GO": WIREGUARD_GO, "BASH": BASH}
+    changed = False
+    for name, value in current.items():
+        if value != _RESOLVED.get(name):
+            continue
+        if name == "BASH":
+            if value != _FALLBACK_BASH and _exec_file(value):
+                continue
+        elif _exec_file(value):
+            continue
+        fresh = _resolve_now(name)
+        if fresh == value:
+            continue
+        globals()[name] = fresh
+        _RESOLVED[name] = fresh
+        changed = True
+    return changed
+
 #: Homebrew's prefix differs between Apple silicon and Intel; probe both.
 _CONF_DIRS = ("/opt/homebrew/etc/wireguard", "/usr/local/etc/wireguard")
 
@@ -912,6 +973,9 @@ def _binary_version(binary: str) -> str:
 
 def installation() -> dict:
     """Which WireGuard pieces are present, and their versions."""
+    # Runs on every /api/wireguard/* request, so a wireguard-tools install made
+    # through the panel is seen by the very next page load, not the next restart.
+    refresh_binaries()
     # Two unrelated binaries; on a cold cache they answer in one wave instead of two.
     #
     # Guarded unpack (the _sh_answer rule): this probe does not own the
