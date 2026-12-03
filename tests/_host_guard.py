@@ -48,6 +48,7 @@ Calls a test stubbed never reach the audit hook, so every line is a real one.  T
 by ``tests/_host_view.py`` (nothing installed unless ``SERVERHUB_TESTS_HOST_VIEW`` says
 otherwise), so they no longer show up here.
 ``python -m tests._host_guard_report <file>`` prints the per-module table.
+``SERVERHUB_TESTS_HOST_REPORT_PREFIXES=/etc:/var/run`` adds roots to that list.
 """
 from __future__ import annotations
 
@@ -611,6 +612,10 @@ _HOST_PREFIXES = ("/opt/homebrew", "/Applications", "/usr/local", "/usr/bin", "/
                   "/sbin", "/bin", "/Library", "/System", "/opt/local")
 
 
+#: More roots to report ("a:b:c"), to look for a host read the default list misses.
+_extra_prefixes = tuple(p for p in os.environ.get("SERVERHUB_TESTS_HOST_REPORT_PREFIXES", "").split(":") if p)
+
+
 def _host_path(path) -> bool:
     try:
         text = _text(path)
@@ -618,7 +623,7 @@ def _host_path(path) -> bool:
         return False
     if _host_view.current_mode() != "real" and _host_view.is_virtual(text):
         return False  # answered by tests/_host_view.py, not by this Mac
-    return text.startswith(_HOST_PREFIXES)
+    return text.startswith(_HOST_PREFIXES + _extra_prefixes)
 
 
 def _wrap_installed_reads() -> None:

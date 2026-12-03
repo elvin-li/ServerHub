@@ -9,7 +9,7 @@ them from a fixed table instead.
 
 Only the Homebrew trees (``bin``, ``sbin``, ``etc``, ``var``, ``opt/<pkg>`` except
 Python), ``/Applications``, ``/Library/Launch{Daemons,Agents}``, ``/usr/local/{libexec/
-serverhub,etc,var,opt,Cellar}`` and ``/opt/local`` are covered; the answer never depends
+serverhub,etc,var,opt,Cellar}``, ``/opt/local``, ``/var/run/wireguard`` and ``/etc/pf.anchors`` are covered; the answer never depends
 on what is really there.  Python itself (``/opt/homebrew/Cellar``, ``opt/python@*``,
 ``lib``) and the system tools (``/bin``, ``/usr/bin`` ...) are not touched.
 
@@ -49,6 +49,9 @@ _ROOTS = (
     "/Applications", "/Library/LaunchDaemons", "/Library/LaunchAgents",
     "/usr/local/libexec/serverhub", "/usr/local/etc", "/usr/local/var",
     "/usr/local/opt", "/usr/local/Cellar", "/opt/local",
+    # WireGuard's runtime state (a running tunnel on this Mac) and the pf anchor file
+    "/var/run/wireguard", "/private/var/run/wireguard", "/etc/pf.anchors",
+    "/private/etc/pf.anchors",
 )
 #: Roots that are a directory of packages: ``<root>/<pkg>/...`` is covered unless the
 #: package is Python (the interpreter running the suite lives there).
@@ -198,6 +201,16 @@ def _installed_kind(text: str) -> str | None:
         return "file"
     if text == "/Library/LaunchDaemons/com.wireguard.wg0.plist":
         return "file"
+    for run_dir in ("/var/run/wireguard", "/private/var/run/wireguard"):
+        if text == run_dir:
+            return "dir"
+        if text in (run_dir + "/wg0.name", run_dir + "/utun0.sock"):
+            return "file"
+    for anchors in ("/etc/pf.anchors", "/private/etc/pf.anchors"):
+        if text == anchors:
+            return "dir"
+        if text == anchors + "/serverhub-wireguard":
+            return "file"
     if text in ("/Library/LaunchDaemons", "/Library/LaunchAgents", "/opt/homebrew/etc",
                 "/opt/homebrew/var", "/opt/homebrew/var/log", "/usr/local/etc"):
         return "dir"
@@ -210,6 +223,10 @@ def _children(text: str) -> list[str]:
         return ["wg0.conf"]
     if text == "/Library/LaunchDaemons":
         return ["com.wireguard.wg0.plist"]
+    if text in ("/var/run/wireguard", "/private/var/run/wireguard"):
+        return ["utun0.sock", "wg0.name"]
+    if text in ("/etc/pf.anchors", "/private/etc/pf.anchors"):
+        return ["serverhub-wireguard"]
     return []
 
 

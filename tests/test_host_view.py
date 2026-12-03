@@ -16,6 +16,8 @@ WG_CONF = WG_DIR + "/wg0.conf"
 PINNED = "/usr/local/libexec/serverhub/wg"
 PLIST = "/Library/LaunchDaemons/com.wireguard.wg0.plist"
 UTM = "/Applications/UTM.app/Contents/MacOS/utmctl"
+RUN = "/var/run/wireguard"
+ANCHOR = "/etc/pf.anchors/serverhub-wireguard"
 
 
 class CoveredPaths(unittest.TestCase):
@@ -23,7 +25,8 @@ class CoveredPaths(unittest.TestCase):
         for path in (BREW_TOOL, APP, WG_DIR, WG_CONF, PINNED, PLIST, UTM,
                      "/opt/homebrew/bin/brew", "/opt/homebrew/opt/postgresql@18/bin/pg_dump",
                      "/opt/homebrew/var/log/cloudflared.log", "/usr/local/bin/brew",
-                     "/Applications", "/opt/homebrew", Path(BREW_TOOL), BREW_TOOL.encode()):
+                     "/Applications", "/opt/homebrew", Path(BREW_TOOL), BREW_TOOL.encode(),
+                     RUN, RUN + "/wg0.name", RUN + "/utun0.sock", ANCHOR):
             with self.subTest(path=path):
                 self.assertTrue(view.is_virtual(path))
 
@@ -50,7 +53,8 @@ class AbsentView(unittest.TestCase):
         self.addCleanup(cm.__exit__, None, None, None)
 
     def test_every_reader_answers_missing(self):
-        for path in (BREW_TOOL, APP, WG_DIR, WG_CONF, PINNED, PLIST, UTM, "/Applications"):
+        for path in (BREW_TOOL, APP, WG_DIR, WG_CONF, PINNED, PLIST, UTM, "/Applications",
+                     RUN + "/wg0.name", ANCHOR):
             with self.subTest(path=path):
                 self.assertFalse(os.path.exists(path))
                 self.assertFalse(os.path.isfile(path))
@@ -73,6 +77,7 @@ class AbsentView(unittest.TestCase):
             os.scandir("/Applications")
         with self.assertRaises(FileNotFoundError):
             list(Path(WG_DIR).iterdir())
+        self.assertEqual(list(Path(RUN).glob("*.sock")), [])
 
     def test_which_never_finds_a_covered_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,6 +119,7 @@ class InstalledView(unittest.TestCase):
 
     def test_tools_apps_and_the_wireguard_files_exist(self):
         for path in (BREW_TOOL, "/opt/homebrew/bin/rclone", PINNED, WG_CONF, PLIST, UTM,
+                     RUN + "/wg0.name", ANCHOR,
                      "/opt/homebrew/opt/postgresql@18/bin/pg_dump", "/usr/local/bin/brew"):
             with self.subTest(path=path):
                 self.assertTrue(os.path.isfile(path))
@@ -121,7 +127,7 @@ class InstalledView(unittest.TestCase):
                 self.assertFalse(os.path.isdir(path))
                 self.assertTrue(os.access(path, os.X_OK))
                 self.assertTrue(Path(path).is_file())
-        for path in (APP, WG_DIR, "/Applications", "/opt/homebrew",
+        for path in (APP, WG_DIR, RUN, "/Applications", "/opt/homebrew",
                      "/Applications/UTM.app/Contents/MacOS"):
             with self.subTest(path=path):
                 self.assertTrue(os.path.isdir(path))
@@ -143,6 +149,7 @@ class InstalledView(unittest.TestCase):
         self.assertEqual(os.listdir(WG_DIR), ["wg0.conf"])
         self.assertEqual([e.name for e in os.scandir(WG_DIR)], ["wg0.conf"])
         self.assertEqual([p.name for p in Path(WG_DIR).iterdir()], ["wg0.conf"])
+        self.assertEqual([p.name for p in Path(RUN).glob("*.sock")], ["utun0.sock"])
         with self.assertRaises(NotADirectoryError):
             os.listdir(WG_CONF)
 
