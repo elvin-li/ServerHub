@@ -1764,7 +1764,18 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
     # Minutes a late wake skipped (real seconds back, so a DST jump is not
     # mistaken for a gap); boot (last is None) evaluates only "now".
     moments = [now]
-    if last is not None:
+    try:
+        # Only a *late* tick back-fills: the previous mark must sit within the
+        # window, or the gap was sleep / a hang and nothing before "now" runs
+        # (a 03:20 -> 03:31 wake used to fire the 03:30 job).
+        late = last is not None and not (
+            last < _minute_key(time.localtime(n - 60 * (_LATE_TICK_MINUTES + 1)))
+        )
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        late = False
+    if late:
         for back in range(1, _LATE_TICK_MINUTES + 1):
             try:
                 earlier = time.localtime(n - 60 * back)

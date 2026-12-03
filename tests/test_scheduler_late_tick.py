@@ -43,6 +43,23 @@ class LateTickTests(_Sandbox, unittest.TestCase):
         scheduler_svc._tick_once(_ts(2026, 8, 13, 3, 40))
         self.assertEqual(launched, [])
 
+    def test_a_long_gap_ending_just_after_a_job_minute_is_not_backfilled(self):
+        # The skipped-minute window only covers a *late* tick.  A wake from
+        # sleep (03:20 -> 03:31) must not fire the 03:30 job: before 0072f24e
+        # it did not, and the commit keeps "longer gaps are not back-filled".
+        self.use_jobs([NIGHTLY])
+        launched = self.capture_launches()
+        scheduler_svc._tick_once(_ts(2026, 8, 13, 3, 20))
+        scheduler_svc._tick_once(_ts(2026, 8, 13, 3, 31, 1))
+        self.assertEqual(launched, [])
+
+    def test_a_three_minute_gap_is_already_too_long(self):
+        self.use_jobs([NIGHTLY])
+        launched = self.capture_launches()
+        scheduler_svc._tick_once(_ts(2026, 8, 13, 3, 27, 58))
+        scheduler_svc._tick_once(_ts(2026, 8, 13, 3, 31, 1))
+        self.assertEqual(launched, [])
+
     def test_boot_marks_only_the_boot_minute(self):
         # No previous mark (None): nothing before "now" is considered.
         self.use_jobs([NIGHTLY])
