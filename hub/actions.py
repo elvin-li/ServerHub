@@ -374,20 +374,35 @@ def registry():
 
 
 def vm_restart_async(name):
+    from hub import vms_svc
+
+    # One worker per VM, shared with the vms_svc restart: a repeated POST used
+    # to start another thread that force-stopped the machine again.
+    if not vms_svc.claim_restart(name):
+        return 0, "Restart already in progress (takes about 1-2 minutes)", ""
+
     def job():
-        # sh(), not bare subprocess.run: the status probe had no timeout (a
-        # wedged utmctl parked this thread forever), and a TimeoutExpired
-        # from stop/start escaped the thread — leaving the VM stopped with
-        # the restart silently abandoned halfway.  sh() bounds every call
-        # and reports failure as a return code instead of raising.
-        sh([UTMCTL, "stop", name, "--force"], timeout=120)
-        for _ in range(40):
-            _, out, _ = sh([UTMCTL, "status", name], timeout=10)
-            if out == "stopped":
-                break
-            time.sleep(3)
-        sh([UTMCTL, "start", name], timeout=60)
-    threading.Thread(target=job, daemon=True).start()
+        try:
+            # sh(), not bare subprocess.run: the status probe had no timeout (a
+            # wedged utmctl parked this thread forever), and a TimeoutExpired
+            # from stop/start escaped the thread — leaving the VM stopped with
+            # the restart silently abandoned halfway.  sh() bounds every call
+            # and reports failure as a return code instead of raising.
+            sh([UTMCTL, "stop", name, "--force"], timeout=120)
+            for _ in range(40):
+                _, out, _ = sh([UTMCTL, "status", name], timeout=10)
+                if out == "stopped":
+                    break
+                time.sleep(3)
+            sh([UTMCTL, "start", name], timeout=60)
+        finally:
+            vms_svc.release_restart(name)
+
+    try:
+        threading.Thread(target=job, daemon=True).start()
+    except BaseException:
+        vms_svc.release_restart(name)
+        raise
     return 0, "Restart started (takes about 1-2 minutes)", ""
 
 

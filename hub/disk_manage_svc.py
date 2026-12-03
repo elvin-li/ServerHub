@@ -235,6 +235,13 @@ def _plist(cmd: list[str], timeout: int = 30) -> dict | list | None:
 _INFO_TTL = 30.0
 _INFO_CACHE: dict[str, tuple[float, dict]] = {}
 _INFO_LOCK = threading.Lock()
+#: Most nodes the cache keeps.  A 39-node host holds 39; the key is a device id
+#: that the manage route takes from the URL and that every disk-image mount
+#: renews, so without a ceiling the table gained one entry per distinct node for
+#: the life of the process (expired entries were never dropped, only a mutation
+#: cleared the table).  Past the ceiling, expired entries go first, then the
+#: oldest read.
+_INFO_CACHE_MAX = 128
 
 #: Bounded: diskutil is a system service, and a wide fan-out on a host with many
 #: volumes would trade one slow request for a thundering herd of processes.
@@ -270,6 +277,17 @@ def invalidate_disk_info() -> None:
     with _INFO_LOCK:
         _INFO_CACHE.clear()
         _INFO_GENERATION += 1
+
+
+def _trim_info_cache_locked() -> None:
+    """Bring the cache back to ``_INFO_CACHE_MAX``.  Call with ``_INFO_LOCK`` held."""
+    now = time.time()
+    for key in [k for k, (stamp, _) in _INFO_CACHE.items() if now - stamp >= _INFO_TTL]:
+        del _INFO_CACHE[key]
+    excess = len(_INFO_CACHE) - _INFO_CACHE_MAX
+    if excess > 0:
+        for key in sorted(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])[:excess]:
+            del _INFO_CACHE[key]
 
 
 def _diskutil_info_uncached(node: str) -> dict:
@@ -329,6 +347,8 @@ def _fetch_shared(node: str) -> dict:
         # of the cache.
         if generation == _INFO_GENERATION:
             _INFO_CACHE[node] = (time.time(), data)
+            if len(_INFO_CACHE) > _INFO_CACHE_MAX:
+                _trim_info_cache_locked()
     future.set_result(data)
     return data
 
