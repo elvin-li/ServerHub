@@ -48,6 +48,7 @@ import json
 import os
 import plistlib
 import shutil
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -287,6 +288,21 @@ class PullLogJunkRowHttpTests(_OllamaHttp):
 
 class HostileSettingsUrlHttpTests(_OllamaHttp):
     """Hand-edited URLs that pass the origin gate but cannot be dialed."""
+
+    def setUp(self):
+        super().setUp()
+        # base_url() refuses these URLs and falls back to DEFAULT_URL
+        # (127.0.0.1:11434).  On a host where something answers there (an
+        # Ollama, or an nginx proxy for one) the status said "reachable" and
+        # POST /unload reached the live daemon.  Point the fallback at a
+        # loopback port that was just freed, so the dial is refused here.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            free_port = probe.getsockname()[1]
+        patched = mock.patch.object(
+            ollama_svc, "DEFAULT_URL", f"http://127.0.0.1:{free_port}")
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def _daemon_absent(self):
         return (
