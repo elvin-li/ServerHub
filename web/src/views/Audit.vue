@@ -163,7 +163,9 @@ function detail(e) {
   try {
     return Object.entries(asRecord(e))
       .filter(([k]) => !KNOWN.has(k))
-      .map(([k, v]) => `${finiteText(k)}=${finiteText(v)}`)
+      // fieldText, not String(): the UPS drill records `steps` as a list of
+      // records, which interpolated as "[object Object],[object Object]".
+      .map(([k, v]) => `${finiteText(k)}=${fieldText(v)}`)
       .join(' · ')
   } catch {
     return ''
