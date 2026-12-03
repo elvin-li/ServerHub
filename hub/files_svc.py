@@ -560,6 +560,22 @@ def _max_upload_mb() -> int:
     return max_mb
 
 
+#: Room the multipart framing and the small ``path``/``root_id`` fields may
+#: take on top of the file itself before the route stops reading the body.
+UPLOAD_FORM_ALLOWANCE = 1024 * 1024
+
+
+def upload_body_cap() -> tuple[int, int]:
+    """``(max_mb, max body bytes)`` for POST /api/files/upload.
+
+    The route counts the request body against this while Starlette parses
+    it, so an over-cap upload is cut while it streams in instead of being
+    spooled whole to the temp disk before :func:`upload` sees its size.
+    """
+    max_mb = _max_upload_mb()
+    return max_mb, max_mb * 1024 * 1024 + UPLOAD_FORM_ALLOWANCE
+
+
 def _root_label(value) -> str:
     """Configured root id/name as text, via a ``str()`` probe.
 

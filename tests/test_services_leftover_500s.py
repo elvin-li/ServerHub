@@ -968,7 +968,7 @@ class UninstallBootoutLeftoverTests(unittest.TestCase):
             ):
                 with self.assertRaises(HTTPException) as ctx:
                     uns.uninstall("com.example.app")
-        self.assertEqual(_code(ctx.exception), "services.uninstall_failed")
+        self.assertEqual(_code(ctx.exception), "services.uninstall_archive_failed")  # 503 since L35
         _starlette(ctx.exception.detail)
         self.assertEqual(ctx.exception.detail["params"]["error"], "Recursing")
 
@@ -995,7 +995,7 @@ class UninstallBootoutLeftoverTests(unittest.TestCase):
             ):
                 with self.assertRaises(HTTPException) as ctx:
                     uns.uninstall("com.example.app")
-        self.assertEqual(_code(ctx.exception), "services.uninstall_failed")
+        self.assertEqual(_code(ctx.exception), "services.uninstall_archive_failed")  # 503 since L35
         _starlette(ctx.exception.detail)
         self.assertEqual(ctx.exception.detail["params"]["error"], "Recursing")
 

@@ -303,7 +303,7 @@ class RemoveDataTests(unittest.TestCase):
             svc.uninstall("com.example.app")
         detail = caught.exception.detail
         code = detail.get("code") if isinstance(detail, dict) else detail
-        self.assertEqual(code, "services.uninstall_failed")
+        self.assertEqual(code, "services.uninstall_archive_failed")  # 503 since L35
         svc.sh.assert_not_called()
         self.assertTrue(path.is_file(), "plist must stay when backup dir cannot be created")
 

@@ -261,7 +261,7 @@ describe('PhotosHub page', () => {
         { id: 'bb-22', originalFileName: 'IMG_0002.HEIC', type: 'IMAGE' },
       ],
     })
-    postPhotosHubPendingRemove.mockResolvedValue({ removed: 1 })
+    postPhotosHubPendingRemove.mockResolvedValue({ removed: 1, failed: [] })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const wrap = mountPage()
     await flushPromises()
@@ -297,6 +297,49 @@ describe('PhotosHub page', () => {
     await flushPromises()
     expect(wrapper.find('.toolbar [role="status"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it.each([
+    [{ removed: 1, failed: [{ id: 'bb-22', error: 'not_found' }] }, '⚠ photoshub.remove_partial'],
+    [{ removed: 2, failed: [] }, '✅ photoshub.remove_selected'],
+  ])('toasts a partial removal as a warning (%j)', async (answer, prefix) => {
+    getPhotosHubStatus.mockResolvedValue(INSTALLED)
+    getPhotosHubPending.mockResolvedValue({
+      album: 'Pending Delete',
+      count: 2,
+      assets: [
+        { id: 'aa-11', originalFileName: 'IMG_0001.HEIC', type: 'IMAGE' },
+        { id: 'bb-22', originalFileName: 'IMG_0002.HEIC', type: 'IMAGE' },
+      ],
+    })
+    postPhotosHubPendingRemove.mockResolvedValue(answer)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const toast = vi.fn()
+    const wrap = mount(PhotosHub, {
+      global: {
+        provide: { toast },
+        stubs: {
+          LoadFailure: { props: ['detail'], template: '<div class="load-failure">{{ detail }}</div>' },
+          SkeletonLoader: { template: '<div class="skeleton" />' },
+        },
+      },
+    })
+    await flushPromises()
+    await tabButton(wrap, 'photoshub.tab_pending').trigger('click')
+    await flushPromises()
+    for (const box of wrap.findAll('[data-test="photoshub-pending-grid"] input[type="checkbox"]')) {
+      await box.setValue(true)
+    }
+    await wrap.findAll('button')
+      .find((b) => b.text().startsWith('photoshub.remove_selected'))
+      .trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(String(toast.mock.calls[0][0]).startsWith(prefix)).toBe(true)
+    if (answer.failed.length) {
+      expect(toast.mock.calls[0][0]).toBe('⚠ photoshub.remove_partial')
+    }
+    wrap.unmount()
   })
 
   it('does not toast a settings save that finishes after leave', async () => {

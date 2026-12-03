@@ -142,7 +142,8 @@ def pending_remove(body: IdsBody, request: Request):
         "photoshub.pending_remove",
         username=request_username(request) or "unknown",
         client=request_client_id(request),
-        detail=f"removed={result.get('removed')}",
+        # A partial refusal (L21) must show in the log, not only in the reply.
+        detail=f"removed={result.get('removed')} failed={len(result.get('failed') or [])}",
     )
     return result
 

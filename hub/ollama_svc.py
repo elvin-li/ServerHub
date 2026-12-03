@@ -90,7 +90,33 @@ MAX_NDJSON_LINE = 64 * 1024
 #: a few KB and well under a minute even on a cold model load.
 MAX_STREAM_BYTES = 4 * 1024 * 1024
 STREAM_DEADLINE = 2 * GENERATE_TIMEOUT
-_STREAM_CUT = b'{"error":"the chat stream exceeded its size or time limit","done":true}\n'
+#: The line that ends a cut stream.  ``code`` lets the SPA show it in the
+#: reader's language (``err.ollama.stream_cut``); ``error`` stays English for
+#: any other consumer, the shape Ollama's own error lines have.
+_STREAM_CUT_TEXT = "the chat stream exceeded its size or time limit"
+_STREAM_CUT = (json.dumps(
+    {"error": _STREAM_CUT_TEXT, "code": "ollama.stream_cut", "done": True},
+    separators=(",", ":"),
+) + "\n").encode("ascii")
+#: One stream read: ``read1`` does at most one ``recv`` of up to this many bytes.
+_STREAM_READ = 16 * 1024
+
+
+def _set_read_timeout(resp, seconds: float) -> None:
+    """Lower the per-``recv`` timeout of *resp*'s socket (best effort).
+
+    ``http.client.HTTPResponse.fp`` is a buffered reader over a ``SocketIO``
+    whose ``_sock`` is the (possibly TLS) socket; a stub without one is left
+    alone.
+    """
+    sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+    settimeout = getattr(sock, "settimeout", None)
+    if settimeout is None:
+        return
+    try:
+        settimeout(max(0.01, seconds))
+    except (OSError, ValueError):
+        pass
 CHAT_ROLES = frozenset({"user", "assistant", "system"})
 #: Unloading only frees memory; it should be near-instant but give it slack.
 UNLOAD_TIMEOUT = 30.0
@@ -121,6 +147,7 @@ CODES.setdefault("ollama.rm_failed", (500, "could not remove the model: {error}"
 CODES.setdefault("ollama.unload_failed", (502, "the model could not be unloaded: {error}"))
 CODES.setdefault("ollama.generate_failed", (502, "the test generation failed: {error}"))
 CODES.setdefault("ollama.chat_failed", (502, "the chat request failed: {error}"))
+CODES.setdefault("ollama.stream_cut", (502, "the chat stream exceeded its size or time limit"))
 CODES.setdefault("ollama.prompt_too_long", (400, "the prompt exceeds {max} characters"))
 CODES.setdefault("ollama.prompt_required", (400, "a prompt is required"))
 CODES.setdefault("ollama.messages_required", (400, "at least one chat message is required"))
@@ -1735,26 +1762,50 @@ def start_chat_stream(name: str, messages: list, num_predict: int = 128):
         # stop it either, because nothing was ever sent to notice the
         # disconnect.  A capped reply (num_predict <= 256) is a few KB, so a
         # byte budget and a wall deadline end only a stream that is not one.
+        #
+        # The deadline must also hold *inside* a read: ``readline`` keeps
+        # calling ``recv`` until a newline, so a peer trickling one byte per
+        # read timeout with no newline held a single call far past it.  Each
+        # read is now one bounded ``read1`` (at most one ``recv``) with the
+        # socket timeout lowered to the time left; lines are split here.
         deadline = time.monotonic() + STREAM_DEADLINE
         budget = MAX_STREAM_BYTES
+        buf = bytearray()
+        dropping = False  # inside an over-long line: discard up to its newline
         try:
             while True:
-                if budget <= 0 or time.monotonic() > deadline:
+                left = deadline - time.monotonic()
+                if budget <= 0 or left <= 0:
                     yield _STREAM_CUT
                     break
-                line = resp.readline(MAX_NDJSON_LINE)
-                if not line:
+                _set_read_timeout(resp, min(GENERATE_TIMEOUT, left))
+                try:
+                    chunk = resp.read1(_STREAM_READ)
+                except TimeoutError:  # socket.timeout is this on 3.10+
+                    if time.monotonic() < deadline:
+                        raise  # a real GENERATE_TIMEOUT silence, as before
+                    yield _STREAM_CUT
                     break
-                budget -= len(line)
-                if len(line) >= MAX_NDJSON_LINE and not line.endswith(b"\n"):
-                    # Drain the rest of this monster line; do not forward it.
-                    while budget > 0 and time.monotonic() <= deadline:
-                        more = resp.readline(MAX_NDJSON_LINE)
-                        budget -= len(more)
-                        if not more or more.endswith(b"\n"):
-                            break
-                    continue
-                yield line if line.endswith(b"\n") else line + b"\n"
+                if not chunk:
+                    if buf and not dropping:
+                        yield bytes(buf) + b"\n"
+                    break
+                budget -= len(chunk)
+                buf += chunk
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        if len(buf) >= MAX_NDJSON_LINE:
+                            # A monster line: drain it, never forward it.
+                            dropping = True
+                            buf.clear()
+                        break
+                    line = bytes(buf[:nl + 1])
+                    del buf[:nl + 1]
+                    if dropping:
+                        dropping = False
+                    elif len(line) <= MAX_NDJSON_LINE:
+                        yield line
         finally:
             try:
                 resp.close()

@@ -375,7 +375,8 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
             pass
     except OSError as exc:
         # leftover ``str(exc)`` RecursionError used to 500 POST uninstall mkdir.
-        raise api_error("services.uninstall_failed", id=label, error=_as_text(exc))
+        # 503: the data dir the archive lives in is unwritable, not the panel.
+        raise api_error("services.uninstall_archive_failed", id=label, error=_as_text(exc))
 
     # bootout is best-effort: an agent that is already unloaded returns non-zero
     # but the uninstall should still complete and archive the plist.
@@ -409,7 +410,7 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
             sh(["/bin/launchctl", "bootstrap", f"gui/{UID}", str(path)], timeout=20)
             invalidate_launchd()
         # leftover ``str(exc)`` RecursionError used to 500 POST uninstall archive.
-        raise api_error("services.uninstall_failed", id=label, error=_as_text(exc))
+        raise api_error("services.uninstall_archive_failed", id=label, error=_as_text(exc))
     try:
         backup.chmod(0o600)
     except OSError:
