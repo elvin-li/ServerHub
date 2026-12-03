@@ -468,7 +468,8 @@ import { jobPollDelay, tabHidden } from '../lib/jobPoll'
 
 // The detail drawer and the install and remote-catalog dialogs are not needed to
 // show the Managed/Catalog/Autostart lists, so each loads the first time it opens.
-const AppsDetailDrawer = defineAsyncComponent(() => import('../components/AppsDetailDrawer.vue'))
+const loadDetailDrawer = () => import('../components/AppsDetailDrawer.vue')
+const AppsDetailDrawer = defineAsyncComponent(loadDetailDrawer)
 const AppsInstallModal = defineAsyncComponent(() => import('../components/AppsInstallModal.vue'))
 const AppsRemoteModal = defineAsyncComponent(() => import('../components/AppsRemoteModal.vue'))
 
@@ -1010,6 +1011,8 @@ async function toggleManagedAutostart(it, enabled) {
 let detailGeneration = 0
 async function openDetail(it) {
   const generation = ++detailGeneration
+  // Fetch the drawer's code while the app's detail is being read, not after it.
+  loadDetailDrawer().catch(() => {})
   // `busy` is page-wide: a start/stop on another row may still be running.
   // Clearing it when this read lands re-enabled every action button mid-action.
   const wasBusy = busy.value

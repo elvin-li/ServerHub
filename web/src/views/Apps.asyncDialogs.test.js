@@ -101,7 +101,8 @@ describe('Apps async dialog boundary', () => {
     const src = readFileSync(resolve(__dirname, 'Apps.vue'), 'utf8')
     for (const name of ['AppsDetailDrawer', 'AppsInstallModal', 'AppsRemoteModal']) {
       expect(src, `${name} must not be a static import`).not.toMatch(new RegExp(`^import ${name}\\b`, 'm'))
-      expect(src).toMatch(new RegExp(`${name} = defineAsyncComponent\\(\\(\\) => import\\('../components/${name}\\.vue'\\)\\)`))
+      expect(src).toMatch(new RegExp(`import\\('../components/${name}\\.vue'\\)`))
+      expect(src).toMatch(new RegExp(`${name} = defineAsyncComponent\\(`))
     }
   })
 
