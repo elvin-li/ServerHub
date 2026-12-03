@@ -145,9 +145,22 @@ for tool in $PINNED_TOOLS; do
   fi
   # -L so the Homebrew symlink is dereferenced and the real executable is copied;
   # a copied symlink would still point back into the writable prefix.
-  sudo /bin/cp -L "$src" "$PINNED_DIR/$tool"
-  sudo /usr/sbin/chown root:wheel "$PINNED_DIR/$tool"
-  sudo /bin/chmod 0755 "$PINNED_DIR/$tool"
+  #
+  # Copy beside the final name, set owner and mode, then rename over it.  The
+  # rule names the final path, and a privileged `wg`/`smartctl` run that lands
+  # while a copy is still being written would execute a truncated binary (and,
+  # on a refresh, replace a working one with half a file if the copy dies).
+  # rename(2) in one directory is atomic, so the path always holds either the
+  # old complete file or the new complete file, already root:wheel 0755.
+  pin_tmp="$PINNED_DIR/.$tool.new.$$"
+  if ! { sudo /bin/cp -L "$src" "$pin_tmp" \
+         && sudo /usr/sbin/chown root:wheel "$pin_tmp" \
+         && sudo /bin/chmod 0755 "$pin_tmp" \
+         && sudo /bin/mv -f "$pin_tmp" "$PINNED_DIR/$tool"; }; then
+    sudo /bin/rm -f "$pin_tmp" || true
+    echo "  $tool: could not install the pinned copy; the previous one (if any) is untouched" >&2
+    exit 1
+  fi
   echo "  $tool <- $src"
 done
 

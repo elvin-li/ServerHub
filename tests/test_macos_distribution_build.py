@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import os
+import platform
 import re
+import signal
 import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -117,6 +123,57 @@ class MacOSDistributionBuildTests(unittest.TestCase):
     def test_setup_token_is_not_added_to_a_url_or_log(self):
         self.assertNotRegex(self.script, r"https?[^\n]*setup-token")
         self.assertNotRegex(self.script, r"(printf|echo)[^\n]*setup_token")
+
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and platform.machine() == "arm64",
+        "the distribution build only runs on Apple silicon macOS",
+    )
+    def test_sigterm_ends_the_build_instead_of_carrying_on_without_its_work_dir(self):
+        """A trap that only removed the work directory let the script resume
+        after SIGTERM (here: on to the checksum check, against a deleted tree)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            marker = base / "curl.started"
+            fake_curl = base / "curl"
+            fake_curl.write_text(
+                "#!/bin/sh\n"
+                f": > '{marker}'\n"
+                "sleep 1\n"
+                'while [ "$#" -gt 0 ]; do\n'
+                '  if [ "$1" = "--output" ]; then shift; printf x > "$1"; fi\n'
+                "  shift\n"
+                "done\n",
+                encoding="utf-8",
+            )
+            fake_curl.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "SERVERHUB_CURL": str(fake_curl),
+                "SERVERHUB_DISTRIBUTION_CACHE": str(base / "cache"),
+                "SERVERHUB_PYTHON_ARCHIVE": "",
+            })
+            process = subprocess.Popen(
+                ["/bin/bash", str(SCRIPT), str(base / "out")],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=env, start_new_session=True,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not marker.exists() and process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        self.fail("the download step never started")
+                    time.sleep(0.01)
+                self.assertIsNone(process.poll())
+                os.kill(process.pid, signal.SIGTERM)
+                stdout, stderr = process.communicate(timeout=15)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.communicate()
+            self.assertEqual(process.returncode, 143, stdout + stderr)
+            self.assertNotIn("SHA-256 mismatch", stderr)
+            self.assertEqual(list((base / "out").glob(".serverhub-distribution.*")), [])
 
 
 if __name__ == "__main__":

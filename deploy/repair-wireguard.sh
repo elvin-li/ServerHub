@@ -54,6 +54,27 @@ done
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
+# The UDP port wg0 was configured to listen on, read from its conf (empty when
+# the file is unreadable or has no ListenPort).  The verification step used to
+# grep for a hard-coded 51821, so any other port printed an empty "listening"
+# line next to a perfectly healthy tunnel.
+conf_listen_port() {
+  [ -r "$1" ] || return 0
+  awk -F= '{ k = $1; gsub(/[ \t\r]/, "", k)
+            if (tolower(k) == "listenport") { v = $2; gsub(/[ \t\r]/, "", v); print v; exit } }' "$1"
+}
+
+# True for a decimal UDP port number (1-65535, no sign or leading junk).
+valid_port() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 5 ] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ]
+}
+
+# "<proto> <local address>" for every UDP socket bound to port $1.
+udp_listeners() {
+  netstat -an -p udp | awk -v port="$1" '{ n = split($4, a, "."); if (a[n] == port) print $1 " " $4 }'
+}
+
 # ── 0. panel settings ────────────────────────────────────────────────────────
 # wg0.conf is the one source of truth that survived, so the port, MTU and DNS are
 # read back from it rather than guessed.  Idempotent: re-run this after anything
@@ -105,10 +126,12 @@ say "1/5  sudoers policy"
 "$PY" - "$HERE/sudoers.d/serverhub" <<'PYEOF'
 import pathlib
 import re
+import shutil
 import sys
 
 sys.path.insert(0, ".")
 from hub import wireguard_svc as w
+from hub.paths import PINNED_BIN_DIR
 
 template = pathlib.Path(sys.argv[1]).read_text()
 granted = sorted({
@@ -118,23 +141,41 @@ granted = sorted({
 if not granted:
     sys.exit("the template grants no `wg` read at all; the page cannot work")
 
+# The root-owned copy the template names is created by install-sudoers.sh, which
+# runs right after this check.  On a host where it was never installed (first
+# repair, or an Intel Mac whose Homebrew prefix is /usr/local) the code still
+# resolves `wg` to the Homebrew path, so insisting on the pinned copy HERE would
+# refuse exactly the host that needs the install.  What has to hold is that the
+# installer will find a `wg` to pin.
+pinned_dir = str(PINNED_BIN_DIR)
+source = shutil.which("wg") or next(
+    (c for c in ("/opt/homebrew/bin/wg", "/usr/local/bin/wg") if pathlib.Path(c).exists()),
+    "",
+)
 resolved = str(pathlib.Path(w.WG).parent)
 print(f"    代码调用   {w.WG}")
 for directory in granted:
     binary = pathlib.Path(directory) / "wg"
     print(f"    模板授权   {binary}  {'(存在)' if binary.exists() else '(不存在)'}")
 
-if resolved not in granted:
+will_pin = pinned_dir in granted and bool(source)
+if resolved not in granted and not will_pin:
     sys.exit(
         f"REFUSING: the template grants {granted} but hub/wireguard_svc.py calls "
         f"{w.WG}. sudo matches the full argv, so installing this would make every "
         "status read fall back to a password prompt and the page would report "
         '"not running" against a live tunnel.'
     )
-missing = [d for d in granted if not (pathlib.Path(d) / "wg").exists()]
+missing = [
+    d for d in granted
+    if not (pathlib.Path(d) / "wg").exists() and not (d == pinned_dir and source)
+]
 if missing:
-    sys.exit(f"REFUSING: granted `wg` does not exist in {missing}")
-print("    ok  授权的二进制与代码调用一致且存在")
+    sys.exit(f"REFUSING: granted `wg` does not exist in {missing} (and there is no `wg` to pin)")
+if resolved not in granted:
+    print(f"    ok  {source} will be pinned into {pinned_dir} by install-sudoers.sh")
+else:
+    print("    ok  授权的二进制与代码调用一致且存在")
 PYEOF
 "$HERE/install-sudoers.sh"
 
@@ -204,8 +245,14 @@ echo "    installed $TARGET"
 say "4/5  tunnel"
 # Homebrew's prefix is /opt/homebrew on Apple silicon and /usr/local on Intel
 # (install.sh and hub/wireguard_svc.py probe both).
-BREW_PREFIX=/opt/homebrew
-[ -x "$BREW_PREFIX/bin/wg-quick" ] || BREW_PREFIX=/usr/local
+# SERVERHUB_BREW_PREFIX pins the prefix (the behaviour tests point it at a scratch
+# directory); unset, probe the two real ones.
+if [ -n "${SERVERHUB_BREW_PREFIX:-}" ]; then
+  BREW_PREFIX="$SERVERHUB_BREW_PREFIX"
+else
+  BREW_PREFIX=/opt/homebrew
+  [ -x "$BREW_PREFIX/bin/wg-quick" ] || BREW_PREFIX=/usr/local
+fi
 CONF="$BREW_PREFIX/etc/wireguard/wg0.conf"
 sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" down "$CONF" 2>&1 | tail -2 || true
 # wg-quick does not clean up after a teardown that was interrupted, and the
@@ -215,15 +262,27 @@ sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" up "$CONF" 2>&1 | tail 
 
 # ── 5. verify ────────────────────────────────────────────────────────────────
 say "5/5  verification"
-DEV="$("$BREW_PREFIX/bin/wg" show interfaces | tr ' ' '\n' | tail -1)"
+# Through sudo like every other wg read here (the interface sockets are root's),
+# and tolerant: under `set -e` + pipefail a refused `wg show` ended the script
+# silently right before the verification it exists to print.
+DEV="$(sudo "$BREW_PREFIX/bin/wg" show interfaces 2>/dev/null | tr ' ' '\n' | tail -n 1 || true)"
 echo "    device                : ${DEV:-none}"
 echo "    ip forwarding         : $(sysctl -n net.inet.ip.forwarding)"
-printf '    pf                    : '; sudo /sbin/pfctl -s info 2>/dev/null | head -1
+printf '    pf                    : '; { sudo /sbin/pfctl -s info 2>/dev/null | head -n 1; } || true
 printf '    NAT rule loaded       : '
-sudo /sbin/pfctl -a serverhub-wireguard -s nat 2>/dev/null | head -1 || echo "(none)"
-echo "    listening             : $(netstat -an -p udp | awk '/\.51821/{print $1" "$4}' | tr '\n' ' ')"
+{ sudo /sbin/pfctl -a serverhub-wireguard -s nat 2>/dev/null | head -n 1; } || echo "(none)"
+LISTEN_PORT="$(conf_listen_port "$CONF")"
+if ! valid_port "$LISTEN_PORT"; then
+  LISTEN_PORT="$(sudo "$BREW_PREFIX/bin/wg" show "$DEV" listen-port 2>/dev/null || true)"
+fi
+if valid_port "$LISTEN_PORT"; then
+  echo "    listening (udp $LISTEN_PORT) : $(udp_listeners "$LISTEN_PORT" | tr '\n' ' ')"
+else
+  echo "    listening             : (listen port unknown: no ListenPort in $CONF)"
+fi
 echo
 echo "    peers (handshake = a client actually reached this server):"
-sudo "$BREW_PREFIX/bin/wg" show "$DEV" 2>/dev/null | sed 's/^/      /'
+# A failed read must not skip the closing line (set -e + pipefail).
+sudo "$BREW_PREFIX/bin/wg" show "$DEV" 2>/dev/null | sed 's/^/      /' || true
 echo
 echo "done."

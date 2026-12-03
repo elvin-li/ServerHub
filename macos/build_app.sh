@@ -84,7 +84,13 @@ cleanup() {
   fi
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+# A signal handler that calls cleanup directly runs it with $? of whatever command
+# happened to finish last -- 0 for a signer or mv that completed -- so an
+# interrupted install exited 0 and skipped the rollback.  Turn the signal into a
+# non-zero exit and let the EXIT trap do the one cleanup.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ! mkdir "$LOCK" 2>/dev/null; then
   lock_owner=""

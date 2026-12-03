@@ -115,11 +115,11 @@ class WatchdogScript(unittest.TestCase):
         # embed the port, and the pre-scoping shared path must be cleaned up
         # rather than left behind as a stale input.
         self.assertIn(
-            'STATE_FILE="${TMPDIR:-/tmp}/serverhub-watchdog.${PORT}.state"',
+            'STATE_FILE="$STATE_DIR/serverhub-watchdog.${PORT}.state"',
             self.text,
         )
         self.assertIn(
-            'rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state"', self.text
+            'rm -f "$STATE_DIR/serverhub-watchdog.state"', self.text
         )
 
     def test_a_non_numeric_port_probes_nothing(self):

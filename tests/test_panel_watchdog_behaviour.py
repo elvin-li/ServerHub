@@ -244,6 +244,50 @@ class WatchdogRuns(unittest.TestCase):
         self.assertFalse(legacy.exists(),
                          "the pre-scoping counter must not linger in TMPDIR")
 
+    # ── state directory when TMPDIR is unset ─────────────────────────────────
+
+    def _run_without_tmpdir(self, fallback):
+        env = {
+            "PATH": f"{self.shims}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "SHIM_LOG": str(self.shim_log),
+            "SERVERHUB_PORT": str(PANEL_PORT),
+            "FAKE_LABEL_PORT": str(PANEL_PORT),
+            "FAKE_CURL_RC": "7",
+            "SERVERHUB_WATCHDOG_FALLBACK_DIR": str(fallback),
+        }
+        return subprocess.run(
+            ["/bin/bash", str(SCRIPT)],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    def test_unset_tmpdir_uses_a_private_per_user_directory(self):
+        fallback = self.tmp / "fake-tmp"
+        fallback.mkdir()
+        proc = self._run_without_tmpdir(fallback)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        private = fallback / f"serverhub-watchdog-{os.getuid()}"
+        self.assertTrue(private.is_dir())
+        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(
+            (private / f"serverhub-watchdog.{PANEL_PORT}.state").read_text(), "1")
+        self.assertEqual(sorted(p.name for p in fallback.iterdir()),
+                         [private.name],
+                         "nothing may sit directly in the shared directory")
+
+    def test_unset_tmpdir_refuses_a_planted_symlink(self):
+        fallback = self.tmp / "fake-tmp"
+        fallback.mkdir()
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        (fallback / f"serverhub-watchdog-{os.getuid()}").symlink_to(victim)
+        proc = self._run_without_tmpdir(fallback)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("not a private directory", proc.stderr)
+        self.assertEqual(list(victim.iterdir()), [],
+                         "the counter must not be written through the symlink")
+        self.assertFalse(self.shim_log.exists(), "no probing without a safe state dir")
+
     # ── standing down ────────────────────────────────────────────────────────
 
     def test_no_loaded_label_stands_down_and_clears_state(self):
