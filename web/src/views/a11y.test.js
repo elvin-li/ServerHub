@@ -1647,7 +1647,7 @@ describe('operations polling and submission guards', () => {
     expect(terminal).toContain('terminal handshake timeout')
     expect(terminal).toMatch(/message\.type === 'ready'[\s\S]{0,100}clearConnectTimer\(\)/)
     expect(terminal).toMatch(/function closeTerminal\(\)[\s\S]{0,100}clearConnectTimer\(\)/)
-    expect(terminal).toMatch(/function onSocketClose\(\)[\s\S]{0,100}clearConnectTimer\(\)/)
+    expect(terminal).toMatch(/function onSocketClose\([^)]*\)[\s\S]{0,100}clearConnectTimer\(\)/)
     expect(settings).toMatch(/async function testNotify\(\)[\s\S]*if \(saving\.value\) return[\s\S]*finally/)
     expect(settings).toMatch(/async function forceCheck\(\)[\s\S]*if \(saving\.value\) return[\s\S]*finally/)
     const photoshub = readFileSync(resolve(SRC, 'views/PhotosHub.vue'), 'utf8')
@@ -1785,7 +1785,7 @@ describe('operations polling and submission guards', () => {
     expect(apps).toMatch(/async function saveRemoteSource\(\)[\s\S]*if \(!stillOnApps\(generation\)\) return/)
     expect(containers).toMatch(/async function runExec\(\)[\s\S]*if \(!stillOnList\(generation\)\) return/)
     expect(dashboard).toMatch(/function scheduleActionRefresh\(\)[\s\S]*if \(!dashAlive\) return/)
-    expect(array).toMatch(/function scheduleRefresh\([\s\S]*if \(generation !== loadSeq \|\| !pageAlive\) return/)
+    expect(array).toMatch(/function scheduleRefresh\([\s\S]*if \(generation !== pageGeneration \|\| !pageAlive\) return/)
   })
 
   it('invalidates in-flight Apps catalog-remote and MainArray threshold loads', () => {
@@ -1818,9 +1818,9 @@ describe('operations polling and submission guards', () => {
     const health = readFileSync(resolve(SRC, 'views/Health.vue'), 'utf8')
     for (const fn of ['power', 'manage', 'doRename', 'doFormat', 'runSmartTest']) {
       expect(array, `${fn} must ignore a late response`).toMatch(
-        new RegExp(`async function ${fn}[\\s\\S]*if \\(generation !== loadSeq \\|\\| !pageAlive\\) return`),
+        new RegExp(`async function ${fn}[\\s\\S]*if \\(generation !== pageGeneration \\|\\| !pageAlive\\) return`),
       )
-      expect(array, `${fn} must drop busy with pageAlive after loadSeq bumps`).toMatch(
+      expect(array, `${fn} must drop busy with pageAlive`).toMatch(
         new RegExp(`async function ${fn}[\\s\\S]*finally \\{[\\s\\S]*if \\(pageAlive\\) (?:busy|smartTestBusy)\\.value = false`),
       )
     }

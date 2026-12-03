@@ -35,6 +35,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from hub import wireguard_net_svc as net  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 #: Apple's stock file, which is what this has to stay compatible with.
 APPLE_PF_CONF = """scrub-anchor "com.apple/*"
@@ -164,6 +165,7 @@ class IdempotenceTests(unittest.TestCase):
 @unittest.skipUnless(
     Path("/sbin/pfctl").exists(), "pfctl only exists on macOS"
 )
+@_host_guard.allow_real("pfctl")
 class ParserTests(unittest.TestCase):
     """The generator is checked against pf's actual parser, not just our model of it.
 

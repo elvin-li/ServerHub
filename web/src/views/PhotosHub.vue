@@ -478,13 +478,20 @@ async function switchTab(id) {
   if (id === 'logs') await switchLog(logName.value)
 }
 
+// load() orders itself with its own counter: it used to bump loadGeneration,
+// which actions and saves check on the way back, and Refresh is not gated on
+// them, so a Refresh during a backup dropped its toast and last-run summary.
+let statusReadSeq = 0
+
 async function load() {
-  const generation = ++loadGeneration
+  const generation = loadGeneration
+  const seq = ++statusReadSeq
+  const current = () => generation === loadGeneration && seq === statusReadSeq && pageAlive
   loading.value = true
   loadError.value = ''
   try {
     const snap = asRecord(await getPhotosHubStatus())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!current()) return
     data.value = snap
     loaded.value = true
     if (data.value?.photoshub_ok) {
@@ -501,10 +508,10 @@ async function load() {
       pendingError.value = ''
     }
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!current()) return
     loadError.value = String(e?.message || e)
   } finally {
-    if (generation === loadGeneration) {
+    if (generation === loadGeneration && seq === statusReadSeq) {
       loading.value = false
       loaded.value = true
     }
@@ -561,7 +568,6 @@ async function saveSettings() {
     if (generation !== loadGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e?.message || e))
   } finally {
-    // load() bumps loadGeneration and Refresh is not gated on saving.
     if (pageAlive) saving.value = false
   }
 }
@@ -583,8 +589,6 @@ async function loadPending() {
     if (generation !== loadGeneration || !pageAlive) return
     pendingError.value = finiteText(e?.message || e, '')
   } finally {
-    // load() bumps loadGeneration; a generation match would leave the
-    // pending refresh button stuck on "scanning".
     if (pageAlive) pendingLoading.value = false
   }
 }
@@ -621,8 +625,6 @@ async function run(action) {
     lastAction.value = { action, ok: false, stderr: finiteText(e?.message || e, '') }
     toast('❌ ' + finiteText(e?.message || e))
   } finally {
-    // load() bumps loadGeneration; a generation match would leave the
-    // action buttons stuck after a successful run.
     if (pageAlive) {
       busy.value = false
       busyAction.value = ''
@@ -649,8 +651,6 @@ async function removeSelected() {
     pendingError.value = finiteText(e?.message || e, '')
     toast('❌ ' + finiteText(e?.message || e))
   } finally {
-    // load() bumps loadGeneration; a generation match would leave Remove
-    // stuck after a successful write.
     if (pageAlive) pendingLoading.value = false
   }
 }

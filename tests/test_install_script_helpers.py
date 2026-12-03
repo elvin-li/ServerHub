@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import _host_guard
+
 BASE = Path(__file__).resolve().parent.parent
 INSTALL = (BASE / "install.sh").read_text(encoding="utf-8")
 
@@ -176,6 +178,7 @@ class PfConfRenderTests(ScratchCase):
         self.assertEqual(once, twice)
         self.assertEqual(sum("serverhub-wireguard" in ln for ln in once.splitlines()), 3)
 
+    @_host_guard.allow_real("pfctl")
     def test_the_naive_append_the_old_installer_did_is_rejected_by_pf(self):
         if not Path("/sbin/pfctl").exists():
             self.skipTest("pfctl is a macOS tool")

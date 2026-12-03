@@ -191,7 +191,9 @@ class BrewListNestedSubclassBombTests(unittest.TestCase):
     """Live rows with subclass bombs cost at most the poisoned value now."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        # ignore_cleanup_errors: the cache's disk write can still be landing
+        # while the directory is removed (ENOTEMPTY seen once under load).
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         disk = Path(self._tmp.name) / "brew-services.cache.json"
         patched = mock.patch.object(brew_cache, "_DISK", disk)
@@ -368,7 +370,7 @@ class LaunchdToggleLogTailTests(unittest.TestCase):
     """POST /api/apps/autostart (launchd kind): the launchctl log render."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.agents = Path(self._tmp.name)
         (self.agents / "com.test.thing.plist").write_text(

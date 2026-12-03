@@ -24,6 +24,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from hub import proc_names, util  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 _ON_MAC = sys.platform == "darwin" and os.path.exists("/usr/bin/pgrep")
 _CC = shutil.which("cc") or shutil.which("clang")
@@ -70,6 +71,7 @@ class _NativeOn(unittest.TestCase):
 
 
 @unittest.skipUnless(_ON_MAC, "needs macOS pgrep")
+@_host_guard.allow_real("pgrep")
 class SameAnswerAsPgrepTests(_NativeOn):
     def test_system_processes(self):
         for name in ("Dock", "Finder", "WindowServer", "loginwindow", "cfprefsd",

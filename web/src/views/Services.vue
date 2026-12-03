@@ -433,15 +433,31 @@ function toggleSelectAll(e) {
   else selected.value = new Set()
 }
 
+// The 15s poll and a forced read (Refresh, the re-read after an action) can
+// overlap. A reply is dropped when a request issued after it has already
+// landed, so a slow pre-action poll cannot put the old state back; a forced
+// reply is still taken over a later poll's, which answers from the cache the
+// forced rebuild had not replaced yet.
+let refreshSeq = 0
+let appliedSeq = 0
+let appliedForcedSeq = 0
+let refreshesInFlight = 0
+
 async function refresh(force = false) {
+  const seq = ++refreshSeq
+  refreshesInFlight += 1
   loading.value = true
   try {
     const next = await getServices(force)
     if (!pageAlive) return
+    if (seq < appliedSeq && !(force && seq > appliedForcedSeq)) return
+    appliedSeq = Math.max(appliedSeq, seq)
+    if (force) appliedForcedSeq = seq
     status.value = next
     loadError.value = ''
   } catch (e) {
     if (!pageAlive) return false
+    if (seq < appliedSeq) return false
     loadError.value = finiteText(e.message || String(e), '')
     // The 15s tick passes force=false, so background failures stay silent —
     // LoadFailure already marks the state on screen, and a toast per interval
@@ -451,8 +467,11 @@ async function refresh(force = false) {
     // server stays unreachable.
     return false
   } finally {
+    refreshesInFlight -= 1
     if (pageAlive) {
-      loading.value = false
+      // Cleared by the last reply, not the first: a poll landing during a
+      // forced read re-enabled Refresh while that read was still running.
+      loading.value = refreshesInFlight > 0
       loaded.value = true
     }
   }

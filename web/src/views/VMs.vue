@@ -261,13 +261,19 @@ function requireOk(result) {
 }
 
 let pageAlive = true
+// Bumped only on unmount; actions check it on the way back. The 15s poll used
+// to bump it too, so a create or action that overlapped a tick lost its toast,
+// left its dialog open and its "working…" line on screen.
 let loadGeneration = 0
+// Orders list reads among themselves, so a slow tick cannot overwrite a newer one.
+let listReadSeq = 0
 
 async function refresh(manual = false) {
-  const generation = ++loadGeneration
+  const generation = loadGeneration
+  const seq = ++listReadSeq
   try {
     const next = asRecord(await getVms())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== loadGeneration || seq !== listReadSeq || !pageAlive) return
     const row = asRecord(next)
     data.value = {
       ...row,
@@ -276,7 +282,7 @@ async function refresh(manual = false) {
     }
     loadError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return false
+    if (generation !== loadGeneration || seq !== listReadSeq || !pageAlive) return false
     loadError.value = finiteText(e.message || String(e), '')
     // Background 15s ticks stay silent: LoadFailure already marks the state on
     // screen, and re-toasting every interval while the panel is down is noise.
@@ -285,7 +291,7 @@ async function refresh(manual = false) {
     // Failed tick → lib/poll.js backoff while the server stays unreachable.
     return false
   } finally {
-    if (generation === loadGeneration) loaded.value = true
+    if (generation === loadGeneration && seq === listReadSeq) loaded.value = true
   }
 }
 
@@ -339,7 +345,6 @@ async function act(v, action) {
     toast('❌ ' + finiteText(e.message))
     msg.value = finiteText(e.message)
   } finally {
-    // The 15s poll's refresh() bumps loadGeneration while an action is in flight.
     if (pageAlive) busy.value = false
   }
 }

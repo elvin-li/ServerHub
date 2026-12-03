@@ -193,3 +193,34 @@ describe('Sites page', () => {
     wrapper.unmount()
   })
 })
+
+describe('Sites config viewer ordering', () => {
+  it('shows the config of the site clicked last when an earlier read lands later', async () => {
+    // Clicking site A then site B before A's read answered used to end with
+    // A's file in the viewer.
+    const two = {
+      ...PAYLOAD,
+      sites: [
+        PAYLOAD.sites[0],
+        { ...PAYLOAD.sites[0], id: 'd4', name: 'other.example.com', config_path: '/etc/nginx/servers/other.conf' },
+      ],
+    }
+    api.getSites.mockResolvedValue(two)
+    let resolveFirst
+    api.getSiteConfig
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockResolvedValueOnce({ id: 'd4', path: '/etc/nginx/servers/other.conf', content: 'other { }' })
+    const wrapper = mountPage()
+    await flushPromises()
+    const configButtons = wrapper.findAll('button').filter((b) => b.text() === 'sites.view_config')
+    expect(configButtons).toHaveLength(2)
+    await configButtons[0].trigger('click')
+    await configButtons[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="site-config"]').text()).toBe('other { }')
+    resolveFirst({ id: 'a1', path: '/etc/nginx/servers/app.conf', content: 'server { }' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="site-config"]').text()).toBe('other { }')
+    wrapper.unmount()
+  })
+})

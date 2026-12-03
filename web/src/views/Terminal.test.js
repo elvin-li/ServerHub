@@ -65,6 +65,90 @@ describe('Terminal leave-guards', () => {
   })
 })
 
+describe('Terminal reopen', () => {
+  class FakeSocket {
+    static OPEN = 1
+    static CLOSING = 2
+    static all = []
+    constructor(url) {
+      this.url = url
+      this.readyState = 0
+      this.listeners = {}
+      this.sent = []
+      FakeSocket.all.push(this)
+    }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn) }
+    emit(type, event = {}) { for (const fn of this.listeners[type] || []) fn({ target: this, ...event }) }
+    send(data) { this.sent.push(data) }
+    // A real close is asynchronous: the 'close' event arrives after the
+    // closing handshake, i.e. after the caller has moved on.
+    close() { this.readyState = FakeSocket.CLOSING }
+  }
+
+  let realWS
+  let realRO
+  beforeEach(() => {
+    FakeSocket.all = []
+    realWS = globalThis.WebSocket
+    realRO = globalThis.ResizeObserver
+    globalThis.WebSocket = FakeSocket
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} }
+  })
+  afterEach(() => {
+    globalThis.WebSocket = realWS
+    globalThis.ResizeObserver = realRO
+  })
+
+  it('ignores the late close of the previous socket after a quick reopen', async () => {
+    const xterm = await import('@xterm/xterm')
+    const fit = await import('@xterm/addon-fit')
+    const written = []
+    xterm.Terminal.prototype.open = () => {}
+    xterm.Terminal.prototype.writeln = (s) => { written.push(s) }
+    xterm.Terminal.prototype.write = (s) => { written.push(s) }
+    xterm.Terminal.prototype.focus = () => {}
+    xterm.Terminal.prototype.dispose = () => {}
+    xterm.Terminal.prototype.loadAddon = () => {}
+    xterm.Terminal.prototype.onData = () => {}
+    fit.FitAddon.prototype.fit = () => {}
+    const wrapper = mount(Terminal, {
+      attachTo: document.body,
+      global: {
+        provide: { toast: vi.fn() },
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+    await wrapper.find('button.primary').trigger('click')
+    await flushPromises()
+    const first = FakeSocket.all[0]
+    first.readyState = 1
+    first.emit('message', { data: JSON.stringify({ type: 'ready', session: 's1' }) })
+    await flushPromises()
+
+    // Close, then reopen before the first socket's close event lands.
+    document.querySelector('.close-action').click()
+    await flushPromises()
+    await wrapper.find('button.primary').trigger('click')
+    await flushPromises()
+    const second = FakeSocket.all[1]
+    second.readyState = 1
+    second.emit('message', { data: JSON.stringify({ type: 'ready', session: 's2' }) })
+    await flushPromises()
+    written.length = 0
+
+    first.emit('close')
+    first.emit('message', { data: new ArrayBuffer(2) })
+    await flushPromises()
+    expect(document.querySelector('.status-dot').classList.contains('live')).toBe(true)
+    expect(document.querySelector('.session-id').textContent).toBe('s2')
+    expect(written.join('')).not.toContain('disconnected')
+    expect(written).toHaveLength(0)
+    wrapper.unmount()
+  })
+})
+
 describe('Terminal status load failure', () => {
   it('shows a retryable banner instead of a silently disabled Run button', async () => {
     // `status` stays null when the read fails, which disables the host Run
