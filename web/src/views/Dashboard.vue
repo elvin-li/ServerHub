@@ -305,7 +305,7 @@
           />
         </div>
         <div class="sub cpu-loadline">
-          Load {{ fmtN(load1) }} / {{ fmtN(load5) }} / {{ fmtN(load15) }}
+          {{ t('dashboard.load_line', { a: fmtN(load1), b: fmtN(load5), c: fmtN(load15) }) }}
           ·
           {{ t('dashboard.load_capacity', { p: finiteN(loadPct) }) }}
           <span data-test="cpu-thermal">
@@ -1473,7 +1473,7 @@ function barClass(pct) {
 function shortMount(v) {
   const mount = finiteText(v.mount, '')
   if (mount === '/') return t('dashboard.mount_system')
-  if (mount === '/System/Volumes/Data') return 'Data'
+  if (mount === '/System/Volumes/Data') return t('dashboard.mount_data')
   if (mount.startsWith('/Volumes/')) return mount.slice(9)
   if (v.kind === 'orbstack') return t('dashboard.mount_orbstack')
   return mount || '—'

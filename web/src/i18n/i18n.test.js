@@ -182,6 +182,86 @@ describe('t() keys referenced by the app', () => {
   })
 })
 
+/** Drop comments so prose such as `'sites.src_' + id` in a note is not scanned as code. */
+function stripComments(text) {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+}
+
+describe('keys the plain t(\'…\') scan cannot see', () => {
+  const topLevel = new Set(Object.keys(zhCN))
+  const defined = flatten(zhCN)
+  // Backend error codes travel as `err.<code>`: client.js, Login.vue and others
+  // compare against the bare code, which is not a dictionary key by itself.
+  const resolves = (k) => defined.has(k) || defined.has(`err.${k}`)
+  // Dotted strings under a dictionary namespace that are file names, not keys.
+  const NOT_KEYS = new Set(['services.yaml'])
+
+  it('every dotted string under a dictionary namespace resolves', () => {
+    // Views keep keys in lookup tables (`ACT_LABEL_KEYS`, `confirmKey = '…'`,
+    // `label_key`) and feed them to t() later, so a rename in the dictionaries
+    // would leave the raw key path on screen with no t('…') call to flag it.
+    // Every quoted dotted string whose first segment is a dictionary namespace
+    // is therefore treated as a key. An opening quote that follows `=` is an
+    // HTML attribute value (`v-if="twofa.enabled"`), which is an expression.
+    const unresolved = []
+    for (const file of SOURCES) {
+      const text = stripComments(readFileSync(file, 'utf8'))
+      for (const m of text.matchAll(/(?<!=)(['"`])([a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\1/g)) {
+        const key = m[2]
+        if (!topLevel.has(key.split('.')[0]) || NOT_KEYS.has(key)) continue
+        if (!resolves(key)) unresolved.push(`${relative(SRC, file)}: ${key}`)
+      }
+    }
+    expect(unresolved, 'quoted keys with no dictionary entry').toEqual([])
+  })
+
+  it('every t(`prefix${…}`) family has members in every locale', () => {
+    const prefixes = new Map()
+    for (const file of SOURCES) {
+      const text = stripComments(readFileSync(file, 'utf8'))
+      for (const m of text.matchAll(/`([a-z][a-z0-9_]*\.[A-Za-z0-9_.]*)\$\{/g)) {
+        if (topLevel.has(m[1].split('.')[0])) prefixes.set(m[1], relative(SRC, file))
+      }
+    }
+    expect(prefixes.size).toBeGreaterThan(10)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const keys = [...flatten(dict).keys()]
+      const empty = [...prefixes].filter(([p]) => !keys.some((k) => k.startsWith(p)))
+      expect(empty, `computed key prefixes with no member in ${name}.js`).toEqual([])
+    }
+  })
+})
+
+describe('zh-CN and ja translations', () => {
+  // Words a zh-CN or ja value may keep in Latin script even when it equals the
+  // English text: product names, protocols, units and command-line words.
+  const KEPT = new Set((
+    'alt apache api brew caddy cloudflare com compose cpu cron ctrl dhcp discord dns docker fastapi ' +
+    'github gpu ha homebrew home assistant https id immich iot ip json launchagent launchd lan macos ' +
+    'nginx nord ntfy ollama orbstack pid sqlite photos serverhub shadowrocket shell slack smart ' +
+    'telegram top tunnel utm vite vram vue webhook wireguard wstunnel zero trust time machine url ' +
+    'hdd gb fi wi s vm english chat example index catalog tools pool shared quiet upgrade error fault ' +
+    'delete machine'
+  ).split(' '))
+
+  it('only repeat the English text for product and protocol words', () => {
+    const en = flatten(DICTS.en)
+    const copies = []
+    for (const name of ['zh-CN', 'ja']) {
+      for (const [key, value] of flatten(DICTS[name])) {
+        if (value !== en.get(key)) continue
+        const words = value.replace(/\{\w+\}/g, ' ').split(/[^A-Za-z]+/).filter(Boolean)
+        const loose = words.filter((w) => !KEPT.has(w.toLowerCase()))
+        if (loose.length) copies.push(`${name} ${key}: ${value}`)
+      }
+    }
+    expect(copies, 'translate these values, or add the product word to KEPT').toEqual([])
+  })
+})
+
 describe('t() lookup', () => {
   it('interpolates named placeholders', async () => {
     await setLocale('en')

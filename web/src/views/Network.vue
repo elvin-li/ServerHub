@@ -456,7 +456,7 @@
     <template v-else-if="tab==='routes'">
       <div class="table-wrap">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('network.destination') }}</th><th>{{ t('network.gateway') }}</th><th class="col-hide-m">Flags</th><th>{{ t('network.iface') }}</th></tr></thead>
+          <thead><tr><th>{{ t('network.destination') }}</th><th>{{ t('network.gateway') }}</th><th class="col-hide-m">{{ t('network.col_flags') }}</th><th>{{ t('network.iface') }}</th></tr></thead>
           <tbody>
             <tr v-for="(r,i) in asArray(data?.routes)" :key="i">
               <td class="mono">

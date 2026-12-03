@@ -287,7 +287,7 @@
         <p class="notes">{{ finiteText(recGet(detail, 'notes')) }}</p>
       </section>
   
-      <p class="sub-line" v-if="recGet(detail, 'host_ip')">Host IP: {{ finiteText(recGet(detail, 'host_ip')) }}</p>
+      <p class="sub-line" v-if="recGet(detail, 'host_ip')">{{ t('apps.host_ip_line', { ip: finiteText(recGet(detail, 'host_ip')) }) }}</p>
     </aside>
   </div>
 </template>

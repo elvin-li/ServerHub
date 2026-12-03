@@ -75,7 +75,7 @@
             <td><span class="led on"></span></td>
             <td class="col-hide-m">
               <span class="badge" :class="recGet(d, 'kind') === 'system' ? 'accent' : 'ok'">
-                {{ recGet(d, 'kind') === 'system' ? 'Cache/System' : 'Data' }}
+                {{ recGet(d, 'kind') === 'system' ? t('main_extra.kind_cache_system') : t('main_extra.kind_data') }}
               </span>
             </td>
             <td class="mono">

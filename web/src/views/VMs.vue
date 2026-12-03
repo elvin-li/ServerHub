@@ -44,7 +44,7 @@
         </div>
         <div class="vm-detail">{{ finiteText(recGet(v, 'detail')) }}</div>
         <div v-if="asArray(recGet(v, 'ips')).length" class="mono" style="font-size:11px;margin-bottom:6px">
-          IP: {{ asArray(recGet(v, 'ips')).map(ip => finiteText(ip, '')).filter(Boolean).join(', ') }}
+          {{ t('vms.ip_result', { ips: asArray(recGet(v, 'ips')).map(ip => finiteText(ip, '')).filter(Boolean).join(', ') }) }}
         </div>
         <div v-if="recGet(v, 'backend') === 'orb'" class="console-note">
           {{ t('vms.console_unavailable_orbstack') }}
