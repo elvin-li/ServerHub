@@ -917,7 +917,10 @@ def _build_container_list() -> tuple[bool, list]:
     names = [i["id"] for i in items]
     if names:
         rc2, jout, _ = _inspect(names)
-        if rc2 == 0:
+        # ``docker inspect a b`` with ``b`` removed since the ``ps`` above
+        # exits 1 but still prints the list of the ones it found; dropping
+        # it on rc blanked every other row's network/mounts/autostart.
+        if rc2 == 0 or _as_text(jout).lstrip().startswith("["):
             try:
                 # parse_int_capped: one leftover >4300-digit number anywhere
                 # in the batch inspect used to ValueError the decode and drop
