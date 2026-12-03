@@ -396,13 +396,22 @@ class DiskSettingsBombTests(_HttpPin):
 
 
 class BundleBoolLiarTests(_HttpPin):
+    def setUp(self):
+        super().setUp()
+        # The route ignores ``?force=true`` (api_settings_system takes no
+        # parameter), so the 25 s whole-payload cache must be dropped here:
+        # a bundle another test cached first answered this one with its own
+        # auth_enabled.  Cleanup drops this test's bundle for the next one.
+        system_settings_svc.unraid_settings_bundle.invalidate()
+        self.addCleanup(system_settings_svc.unraid_settings_bundle.invalidate)
+
     def test_bool_liar_auth_enabled_becomes_an_honest_bool(self):
         with mock.patch.object(
             hub_config, "cfg",
             return_value=_cfg_with({"auth": {"enabled": _BoolLiar()}}),
         ):
             body = self._ok_body(
-                self.client.get("/api/settings/system?force=true"),
+                self.client.get("/api/settings/system"),
             )
         # _truthy coerces the liar through bool() — an exact True, which
         # both the bundle's final _json_tree and the encoder accept.

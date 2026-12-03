@@ -339,11 +339,24 @@ class HistoryOlderRowSkipTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "metrics.jsonl"
             path.write_text("\n".join(self._lines(now)) + "\n", encoding="utf-8", errors="surrogatepass")
-            with mock.patch.object(metrics, "METRICS_FILE", path), mock.patch.object(metrics, "_write_buf", []):
+            # The clock is pinned to ``now``: the 30/60/240-minute cutoffs land
+            # exactly on rows (the fixture spaces rows 90 s apart, and 1800,
+            # 3600 and 14400 are multiples of 90), and the cutoff is whole
+            # seconds.  With the live clock, a second ticking over between the
+            # reference read and the history read moved the cutoff by one and
+            # the two answers differed by the boundary rows (2 of ~340).
+            with (
+                mock.patch.object(metrics, "METRICS_FILE", path),
+                mock.patch.object(metrics, "_write_buf", []),
+                mock.patch("time.time", return_value=float(now)),
+            ):
                 for minutes in (1, 5, 30, 60, 240, 1440, 48 * 60):
                     want = _reference_history(minutes)
                     got = metrics.history(minutes)
                     self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(want, sort_keys=True), minutes)
+                    if minutes in (30, 60, 240):
+                        # the row exactly on the cutoff is kept by both reads
+                        self.assertIn(now - minutes * 60, [r["t"] for r in got], minutes)
                 self.assertTrue(metrics.history(60))
 
     def test_row_older_than_only_certain_rows(self):
