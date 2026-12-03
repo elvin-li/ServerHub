@@ -2910,6 +2910,9 @@ export default {
     offline: 'サーバーに接続できません。ネットワークを確認してください',
     session_expired: 'セッションが期限切れです。再度ログインしてください',
     page_error: 'ページでエラーが発生しました。詳細はブラウザーのコンソールをご覧ください',
+    request: {
+      too_large: 'リクエストが大きすぎます',
+    },
     auth: {
       password_reused: '新しいパスワードは現在のものと異なる必要があります',
       already_setup: '管理者パスワードは既に設定されています',
@@ -2975,6 +2978,7 @@ export default {
       permission_denied: 'アクセス権がありません: {path}',
       unknown_root: '不明なルート: {root_id}',
       upload_too_large: 'アップロード上限 {max_mb}MB を超えています',
+      bad_upload_form: 'アップロード内容を読み取れませんでした。もう一度お試しください',
       upload_would_overwrite: '{name} という名前のファイルが既に存在します',
       upload_write_failed: 'アップロードしたファイルを書き込めませんでした: {error}',
     },

@@ -720,9 +720,22 @@ def _listener_candidates() -> list[dict]:
 
 # ---------------------------------------------------------------- probing
 
+#: What ``_http_head`` will write after ``Host:``: a DNS name, IPv4/IPv6
+#: literal (zone id included) and an optional port.  No CR/LF/space/NUL.
+_PROBE_HOST_RE = re.compile(r"[A-Za-z0-9._%:\[\]-]{1,255}")
+
+
 def _http_head(host: str, port: int, tls: bool, host_header: str | None,
                timeout: float = _PROBE_TIMEOUT) -> tuple[str, str]:
     """``(status, detail)``: ok = HTTP answered, warn = TCP only, down = refused."""
+    # Defence in depth: the discovery parsers already limit server names, but
+    # this is where they become request bytes.  A value that is not a host
+    # name is not sent anywhere (no header injection into the probe).
+    if not (isinstance(host, str) and _PROBE_HOST_RE.fullmatch(host)):
+        return "warn", "invalid host name, not probed"
+    hh = host_header or ("localhost" if _is_local(host) else host)
+    if not (isinstance(hh, str) and _PROBE_HOST_RE.fullmatch(hh)):
+        return "warn", "invalid host name, not probed"
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
     except OSError:
@@ -738,7 +751,6 @@ def _http_head(host: str, port: int, tls: bool, host_header: str | None,
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             sock = ctx.wrap_socket(sock, server_hostname=host_header or None)
-        hh = host_header or ("localhost" if _is_local(host) else host)
         sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {hh}\r\nUser-Agent: serverhub-sites\r\n\r\n".encode())
         head = sock.recv(64)
     except _CONTROL_FLOW:

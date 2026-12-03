@@ -33,6 +33,7 @@ CODES: dict[str, tuple[int, str]] = {
     # ── auth ────────────────────────────────────────────────────────────────
     "auth.setup_required": (401, "administrator password is not set yet"),
     "auth.login_required": (401, "login required"),
+    "request.too_large": (413, "the request body is too large"),
     "auth.bad_credentials": (401, "incorrect username or password"),
     "auth.rate_limited": (429, "too many attempts, retry in {retry} seconds"),
     "auth.already_setup": (409, "administrator password is already set"),
@@ -134,6 +135,7 @@ CODES: dict[str, tuple[int, str]] = {
     "files.file_only": (400, "only files can be downloaded"),
     "files.dest_not_a_dir": (400, "destination is not a directory"),
     "files.upload_too_large": (400, "exceeds the {max_mb}MB upload limit"),
+    "files.bad_upload_form": (400, "the upload could not be read"),
     "files.upload_would_overwrite": (409, "a file named {name} already exists"),
     "files.bad_filename": (400, "invalid file name"),
     # The disk write itself failed mid-upload (ENOSPC on a full volume, EIO
