@@ -470,8 +470,9 @@ def _parse_batt(text: str) -> dict:
                 percent = max(0, min(100, int(m.group(1))))
             except ValueError:
                 percent = None
-        charging = ("charging" in details) and ("discharging" not in details) \
-            and ("not charging" not in details)
+        # "finishing charge" is pmset's word for the last percent of a charge.
+        charging = (("charging" in details) and ("discharging" not in details)
+                    and ("not charging" not in details)) or "finishing charge" in details
         remaining_min = None
         # "h:mm remaining" is a runtime only while discharging: on wall power
         # pmset prints the time until full ("charging; 1:20 remaining") or

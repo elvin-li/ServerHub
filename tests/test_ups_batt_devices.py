@@ -106,3 +106,13 @@ class HaltThresholdColumns(unittest.TestCase):
     def test_all_off_is_none(self):
         text = "UPS settings:\nhaltlevel     off     0\nhaltafter     off     0\nhaltremain    off     0\n"
         self.assertIsNone(ups_svc._parse_ups_thresholds(text))
+
+
+class FinishingCharge(unittest.TestCase):
+    def test_finishing_charge_is_charging_and_not_a_runtime(self):
+        st = ups_svc._parse_batt(
+            "Now drawing from 'AC Power'\n"
+            " -InternalBattery-0 (id=4653155)\t98%; finishing charge; 0:05 remaining present: true\n"
+        )
+        self.assertTrue(st["charging"])
+        self.assertIsNone(st["time_remaining_min"])
