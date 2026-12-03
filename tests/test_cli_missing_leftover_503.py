@@ -118,6 +118,9 @@ class OrbCliMissingTests(unittest.TestCase):
             mock.patch.object(vms_svc, "_orb_available", return_value=True),
             mock.patch.object(vms_svc, "sh", return_value=sh_result),
             mock.patch.object(vms_svc, "_invalidate"),
+            # The classifier re-checks the disk: a Mac with OrbStack installed
+            # still has the real orbctl at the default path.
+            mock.patch.object(vms_svc, "ORBCTL", "/nonexistent/serverhub-test/orbctl"),
         ):
             return vms_svc._orb_action("web", action, **kwargs)
 
@@ -141,6 +144,9 @@ class OrbCliMissingTests(unittest.TestCase):
             mock.patch.object(vms_svc, "_orb_available", return_value=True),
             mock.patch.object(vms_svc, "sh", return_value=MISSING),
             mock.patch.object(vms_svc, "_invalidate"),
+            # The classifier re-checks the disk: a Mac with OrbStack installed
+            # still has the real orbctl at the default path.
+            mock.patch.object(vms_svc, "ORBCTL", "/nonexistent/serverhub-test/orbctl"),
         ):
             with self.assertRaises(HTTPException) as ctx:
                 vms_svc.create_orb_machine("ubuntu", "box")
@@ -153,6 +159,9 @@ class OrbCliMissingTests(unittest.TestCase):
             mock.patch.object(vms_svc, "_orb_available", return_value=True),
             mock.patch.object(vms_svc, "sh", return_value=MISSING),
             mock.patch.object(vms_svc, "_invalidate"),
+            # The classifier re-checks the disk: a Mac with OrbStack installed
+            # still has the real orbctl at the default path.
+            mock.patch.object(vms_svc, "ORBCTL", "/nonexistent/serverhub-test/orbctl"),
         ):
             with self.assertRaises(HTTPException) as ctx:
                 vms_svc.vm_action("orb:web", "start")

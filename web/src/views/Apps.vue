@@ -376,424 +376,35 @@
     </template>
 
     <!-- Detail drawer -->
-    <div v-if="detail" class="drawer-bg" @click.self="closeDetail" role="presentation">
-      <aside ref="detailPanel" class="drawer" role="dialog" aria-modal="true" aria-labelledby="apps-detail-title" tabindex="-1">
-        <div class="drawer-head">
-          <div>
-            <h2 id="apps-detail-title" class="drawer-title">{{ finiteText(recGet(detail, 'name')) }}</h2>
-            <div class="app-badges" style="margin-top:6px">
-              <span class="chip" :class="kindChip(recGet(detail, 'kind'))">{{ kindLabel(recGet(detail, 'kind')) }}</span>
-              <span class="chip" :class="recGet(detail, 'state') === 'ok' ? 'chip-ok' : 'chip-muted'">{{ stateLabel(recGet(detail, 'state')) }}</span>
-            </div>
-          </div>
-          <button type="button" @click="closeDetail">{{ t('common.close') }}</button>
-        </div>
-
-        <div class="drawer-actions">
-          <button v-if="canAct(detail, 'start')" type="button" class="primary" :disabled="busy" @click="doManagedAction(detail, 'start')">{{ t('apps.act_start') }}</button>
-          <button v-if="canAct(detail, 'stop')" type="button" :disabled="busy" @click="doManagedAction(detail, 'stop')">{{ t('apps.act_stop') }}</button>
-          <button v-if="canAct(detail, 'restart')" type="button" :disabled="busy" @click="doManagedAction(detail, 'restart')">{{ t('apps.act_restart') }}</button>
-          <button v-if="canAct(detail, 'update')" type="button" :disabled="busy" @click="doManagedAction(detail, 'update')">{{ t('apps.act_update') }}</button>
-          <button type="button" @click="openManagedLogs(detail)">{{ t('apps.logs') }}</button>
-          <button v-if="openUrl(detail)" type="button" class="primary" :disabled="busy" @click="launchOpen(detail)">{{ t('apps.open_url') }}</button>
-          <button type="button" class="danger" :disabled="busy" @click="doManagedUninstall(detail)">{{ t('apps.uninstall') }}</button>
-        </div>
-
-        <section class="drawer-sec credential-sec">
-          <div class="credential-title">
-            <h3>{{ t('apps.credentials') }}</h3>
-            <span v-if="credential?.has_password" class="chip chip-ok">{{ t('apps.credential_saved') }}</span>
-            <span v-else class="chip chip-muted">{{ t('apps.credential_not_saved') }}</span>
-          </div>
-          <p class="sub-line credential-hint">
-            {{ recGet(credential, 'can_apply') ? t('apps.credential_apply_hint') : t('apps.credential_store_hint') }}
-          </p>
-          <div class="credential-grid">
-            <label>{{ t('settings.username') }}</label>
-            <input v-model.trim="credentialForm.username" type="text" autocomplete="username" maxlength="128" :aria-label="t('settings.username')" />
-            <label>{{ t('settings.new_password') }}</label>
-            <div class="credential-password-input">
-              <input v-model="credentialForm.password" :type="showCredentialPassword ? 'text' : 'password'" autocomplete="new-password" minlength="8" :aria-label="t('settings.new_password')" />
-              <button type="button" @click="generateCredentialPassword">{{ t('apps.credential_generate') }}</button>
-              <button type="button" @click="showCredentialPassword = !showCredentialPassword">
-                {{ showCredentialPassword ? t('apps.credential_hide') : t('apps.credential_show') }}
-              </button>
-            </div>
-            <label>{{ t('settings.confirm_password') }}</label>
-            <input v-model="credentialForm.confirm" :type="showCredentialPassword ? 'text' : 'password'" autocomplete="new-password" minlength="8" :aria-label="t('settings.confirm_password')" />
-            <label>URL</label>
-            <input v-model.trim="credentialForm.url" type="text" autocomplete="url" aria-label="URL" />
-            <label>{{ t('apps.credential_notes') }}</label>
-            <textarea v-model="credentialForm.notes" rows="2" maxlength="1000" :aria-label="t('apps.credential_notes')"></textarea>
-          </div>
-          <p class="sub-line credential-security">{{ t('apps.credential_security') }}</p>
-          <!-- The form falls back to a hardcoded username and empty notes, so a
-               failed read must disable Save rather than let it overwrite the
-               stored record with those defaults. -->
-          <div v-if="credentialError" class="placeholder" role="alert" style="margin-bottom:8px">
-            <div>{{ t('apps.credential_load_failed') }}</div>
-            <div class="sub mono" style="margin-top:4px">{{ finiteText(credentialError) }}</div>
-          </div>
-          <div class="credential-actions">
-            <button
-              v-if="recGet(credential, 'can_apply')"
-              type="button"
-              class="primary"
-              :disabled="credentialBusy || !credentialLoaded"
-              @click="saveCredential(true)"
-            >{{ t('apps.credential_apply_save') }}</button>
-            <button type="button" :disabled="credentialBusy || !credentialLoaded" @click="saveCredential(false)">
-              {{ t('apps.credential_save_only') }}
-            </button>
-            <button
-              v-if="credential?.has_password"
-              type="button"
-              class="danger"
-              :disabled="credentialBusy"
-              @click="deleteCredential"
-            >{{ t('apps.credential_delete') }}</button>
-          </div>
-        </section>
-
-        <!-- Cloudflare Tunnel panel -->
-        <section class="drawer-sec" v-if="recGet(detail, 'source_id') === 'native-cloudflared' || recGet(detail, 'cloudflared')">
-          <h3>{{ t('apps.cf_title') }}</h3>
-          <p class="sub-line" style="margin-bottom:10px">
-            {{ t('apps.cf_hint') }}
-            <a href="https://one.dash.cloudflare.com/" target="_blank" rel="noopener">{{ t('apps.cf_zero_trust') }}</a>
-            {{ t('apps.cf_hint_tail') }}
-          </p>
-          <div class="app-badges" style="margin-bottom:10px">
-            <span class="chip" :class="recGet(cfStatus, 'logged_in') ? 'chip-ok' : 'chip-muted'">
-              {{ recGet(cfStatus, 'logged_in') ? t('apps.cf_signed_in') : t('apps.cf_signed_out') }}
-            </span>
-            <span class="chip" :class="recGet(cfStatus, 'running') ? 'chip-ok' : 'chip-muted'">
-              {{ recGet(cfStatus, 'running') ? t('apps.cf_tunnel_running') : t('apps.cf_tunnel_stopped') }}
-            </span>
-            <span v-if="recGet(cfStatus, 'has_token') && recGet(cfStatus, 'token_ok') === false" class="chip chip-warn">
-              {{ t('apps.cf_token_invalid') }}
-            </span>
-            <span v-else-if="!recGet(cfStatus, 'running') && recGet(cfStatus, 'crash_loop')" class="chip chip-warn">
-              {{ t('apps.cf_crash_loop') }}
-            </span>
-            <span v-if="recGet(cfStatus, 'active_tunnel')" class="chip chip-muted mono">{{ finiteText(recGet(cfStatus, 'active_tunnel')) }}</span>
-          </div>
-
-          <div class="credential-actions" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
-            <button type="button" :disabled="busy || cfBusy" @click="cfLogin">{{ t('apps.cf_login') }}</button>
-            <button type="button" :disabled="busy || cfBusy" @click="cfRefresh">{{ t('apps.cf_refresh') }}</button>
-            <button type="button" class="primary" :disabled="busy || cfBusy || !cfSelectedTunnel" @click="cfStartSelected">
-              {{ t('apps.cf_start_selected') }}
-            </button>
-            <button type="button" :disabled="busy || cfBusy || !cfStatus.running" @click="cfStop">{{ t('apps.act_stop') }}</button>
-            <button type="button" :disabled="busy || cfBusy" @click="cfRestart">{{ t('apps.act_restart') }}</button>
-            <button type="button" :disabled="busy || cfBusy" @click="openManagedLogs(detail)">{{ t('apps.logs') }}</button>
-          </div>
-
-          <div v-if="recGet(cfStatus, 'login_url')" class="notes" role="status" style="margin-bottom:10px;word-break:break-all">
-            {{ t('apps.cf_open_link') }}
-            <a :href="hrefText(recGet(cfStatus, 'login_url'))" target="_blank" rel="noopener">{{ finiteText(recGet(cfStatus, 'login_url')) }}</a>
-            <div class="sub-line" style="margin-top:6px">{{ t('apps.cf_after_auth') }}</div>
-          </div>
-
-          <div class="form-grid" style="margin-bottom:10px">
-            <label class="form-label">{{ t('apps.cf_existing_tunnel') }}</label>
-            <div class="form-field">
-              <select v-model="cfSelectedTunnel" :disabled="cfBusy" style="width:100%;padding:8px;border-radius:8px" :aria-label="t('apps.cf_existing_tunnel')">
-                <option value="">{{ t('apps.cf_select_ph') }}</option>
-                <option v-for="tn in asArray(recGet(cfStatus, 'tunnels'))" :key="finiteText(recGet(tn, 'id'))" :value="recGet(tn, 'name')">
-                  {{ finiteText(recGet(tn, 'name')) }} ({{ String(finiteText(recGet(tn, 'id'))).slice(0, 8) }}…){{ recGet(tn, 'active') ? ` · ${t('apps.cf_connected')}` : '' }}
-                </option>
-              </select>
-              <!-- Error vs empty: a failed tunnel-list fetch used to render as
-                   "No tunnels found", silently hiding the failure. -->
-              <div class="field-help" v-if="!asArray(recGet(cfStatus, 'tunnels')).length" role="status">
-                <template v-if="recGet(cfStatus, 'logged_in') && finiteText(recGet(cfStatus, 'tunnels_error'), '')">{{ t('apps.cf_tunnels_failed') }} {{ finiteText(recGet(cfStatus, 'tunnels_error'), '') }}</template>
-                <template v-else>{{ recGet(cfStatus, 'logged_in') ? t('apps.cf_no_tunnels') : t('apps.cf_login_to_list') }}</template>
-              </div>
-            </div>
-            <label class="form-label">{{ t('apps.cf_new_tunnel') }}</label>
-            <div class="form-field" style="display:flex;gap:8px">
-              <input v-model.trim="cfNewName" type="text" :placeholder="t('apps.cf_new_name_ph')" maxlength="64" style="flex:1"  :aria-label="t('apps.cf_new_name_ph')"/>
-              <button type="button" :disabled="cfBusy || !cfNewName" @click="cfCreate">{{ t('apps.cf_create') }}</button>
-            </div>
-            <label class="form-label">{{ t('apps.cf_paste_token') }}</label>
-            <div class="form-field">
-              <input v-model.trim="cfToken" type="password" placeholder="Zero Trust → Tunnels → Install token" :aria-label="t('apps.cf_paste_token')" />
-              <div class="field-help">{{ t('apps.cf_token_help') }}</div>
-            </div>
-          </div>
-          <div class="credential-actions" style="margin-bottom:10px">
-            <button type="button" class="primary" :disabled="cfBusy || !cfToken" @click="cfStartToken">{{ t('apps.cf_start_token') }}</button>
-          </div>
-
-          <div class="form-grid">
-            <label class="form-label">{{ t('apps.cf_dns_route') }}</label>
-            <div class="form-field" style="display:flex;gap:8px;flex-wrap:wrap">
-              <input v-model.trim="cfDnsHost" type="text" placeholder="ha.example.com" style="flex:1;min-width:160px" :aria-label="t('apps.cf_dns_route')" />
-              <button type="button" :disabled="cfBusy || !cfSelectedTunnel || !cfDnsHost" @click="cfRouteDns">{{ t('apps.cf_bind_dns') }}</button>
-            </div>
-            <div class="field-help">{{ t('apps.cf_dns_help') }}</div>
-          </div>
-          <pre v-if="cfMsg" class="install-log" style="margin-top:12px;max-height:180px" role="log" aria-live="polite">{{ finiteText(cfMsg) }}</pre>
-        </section>
-
-        <section class="drawer-sec" v-if="recGet(detail, 'kind') !== 'vm'">
-          <h3>{{ t('apps.col_autostart') }}</h3>
-          <div class="auto-toggle">
-            <MacSwitch
-              :checked="!!recGet(detail, 'autostart')"
-              :disabled="busy"
-              :aria-label="t('apps.col_autostart')"
-              @change="toggleManagedAutostart({ id: recGet(detail, 'id'), name: recGet(detail, 'name'), kind: recGet(detail, 'kind'), autostart_id: recGet(detail, 'autostart_id'), source_id: recGet(detail, 'source_id') }, $event)"
-            />
-            <span>{{ t('apps.autostart_help') }}</span>
-          </div>
-        </section>
-
-        <section class="drawer-sec" v-if="recGet(detail, 'path') || recGet(detail, 'compose_file') || recGet(detail, 'package') || recGet(detail, 'plist_hint')">
-          <h3>{{ t('apps.sec_paths') }}</h3>
-          <div class="kv-list mono">
-            <div v-if="finiteText(recGet(detail, 'path'), '')"><span class="k">path</span>{{ finiteText(recGet(detail, 'path')) }}</div>
-            <div v-if="finiteText(recGet(detail, 'compose_file'), '')"><span class="k">compose</span>{{ finiteText(recGet(detail, 'compose_file')) }}</div>
-            <div v-if="finiteText(recGet(detail, 'package'), '')"><span class="k">package</span>{{ finiteText(recGet(detail, 'package')) }}</div>
-            <div v-if="finiteText(recGet(detail, 'plist_hint'), '')"><span class="k">plist</span>{{ finiteText(recGet(detail, 'plist_hint')) }}</div>
-            <div v-if="finiteText(recGet(detail, 'backend'), '')"><span class="k">backend</span>{{ finiteText(recGet(detail, 'backend')) }}</div>
-            <div v-if="finiteText(recGet(detail, 'uuid'), '')"><span class="k">uuid</span>{{ finiteText(recGet(detail, 'uuid')) }}</div>
-          </div>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'data_paths')).length">
-          <h3>{{ t('apps.sec_data') }}</h3>
-          <ul class="plain-list mono">
-            <li v-for="(p,i) in asArray(recGet(detail, 'data_paths'))" :key="finiteText(p) + ':' + i">{{ finiteText(p) }}</li>
-          </ul>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'databases')).length">
-          <h3>{{ t('apps.sec_db') }}</h3>
-          <ul class="plain-list mono">
-            <li v-for="(d,i) in asArray(recGet(detail, 'databases'))" :key="finiteText(recGet(d, 'path')) + ':' + i">{{ finiteText(recGet(d, 'type')) }} · {{ finiteText(recGet(d, 'path')) }} <span v-if="recGet(d, 'mount')">→ {{ finiteText(recGet(d, 'mount')) }}</span></li>
-          </ul>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'ports')).length || asArray(recGet(detail, 'listening')).length">
-          <h3>{{ t('apps.sec_ports') }}</h3>
-          <table class="mini-table" v-if="asArray(recGet(detail, 'ports')).length">
-            <thead><tr><th>{{ t('apps.col_ports') }}</th><th>{{ t('apps.col_target') }}</th><th>{{ t('apps.col_container') }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(p,i) in asArray(recGet(detail, 'ports'))" :key="finiteText(recGet(p, 'published')) + ':' + finiteText(recGet(p, 'target')) + ':' + i">
-                <td class="mono">{{ finiteText(recGet(p, 'published')) }}</td>
-                <td class="mono">{{ finiteText(recGet(p, 'target')) }}</td>
-                <td class="mono">{{ finiteText(recGet(p, 'container'), '') }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="asArray(recGet(detail, 'listening')).length" class="sub-line" style="margin-top:8px">
-            {{ t('apps.listening') }}:
-            <span v-for="(l,i) in asArray(recGet(detail, 'listening'))" :key="finiteText(recGet(l, 'name')) + ':' + i" class="mono"> {{ finiteText(recGet(l, 'name')) }} </span>
-          </div>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'networks')).length">
-          <h3>{{ t('apps.sec_network') }}</h3>
-          <table class="mini-table">
-            <thead><tr><th>{{ t('apps.col_network') }}</th><th>IP</th><th>{{ t('apps.col_gateway') }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(n,i) in asArray(recGet(detail, 'networks'))" :key="finiteText(recGet(n, 'network')) + ':' + finiteText(recGet(n, 'ip')) + ':' + i">
-                <td class="mono">{{ finiteText(recGet(n, 'network')) }}</td>
-                <td class="mono">{{ finiteText(recGet(n, 'ip')) }}</td>
-                <td class="mono">{{ finiteText(recGet(n, 'gateway'), '') || finiteText(recGet(n, 'container'), '') }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'mounts')).length">
-          <h3>{{ t('apps.sec_mounts') }}</h3>
-          <table class="mini-table">
-            <thead><tr><th>{{ t('apps.col_src') }}</th><th>{{ t('apps.col_dst') }}</th><th>{{ t('apps.col_type') }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(m,i) in asArray(recGet(detail, 'mounts'))" :key="finiteText(recGet(m, 'source')) + ':' + finiteText(recGet(m, 'destination')) + ':' + i">
-                <td class="mono path-cell" :title="finiteText(recGet(m, 'source'))">{{ finiteText(recGet(m, 'source')) }}</td>
-                <td class="mono">{{ finiteText(recGet(m, 'destination')) }}</td>
-                <td>{{ finiteText(recGet(m, 'type')) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'containers')).length">
-          <h3>{{ t('apps.sec_containers') }}</h3>
-          <table class="mini-table">
-            <thead><tr><th>{{ t('apps.col_name') }}</th><th>{{ t('apps.col_image') }}</th><th>{{ t('apps.col_state') }}</th><th>{{ t('apps.col_ports') }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(c,i) in asArray(recGet(detail, 'containers'))" :key="finiteText(recGet(c, 'name')) + ':' + i">
-                <td class="mono">{{ finiteText(recGet(c, 'name')) }}</td>
-                <td class="mono path-cell">{{ finiteText(recGet(c, 'image')) }}</td>
-                <td>{{ finiteText(recGet(c, 'state')) }}</td>
-                <td class="mono path-cell">{{ finiteText(recGet(c, 'ports')) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'ips')).length">
-          <h3>{{ t('apps.sec_vm_ip') }}</h3>
-          <div class="mono">{{ asArray(recGet(detail, 'ips')).map(ip => finiteText(ip, '')).filter(Boolean).join(', ') }}</div>
-        </section>
-
-        <section class="drawer-sec" v-if="asArray(recGet(detail, 'env_sample')).length">
-          <h3>{{ t('apps.sec_env') }}</h3>
-          <pre class="env-pre">{{ asArray(recGet(detail, 'env_sample')).map(n => finiteText(n, '')).filter(Boolean).join('\n') }}</pre>
-        </section>
-
-        <section class="drawer-sec" v-if="recGet(detail, 'notes')">
-          <h3>{{ t('apps.sec_notes') }}</h3>
-          <p class="notes">{{ finiteText(recGet(detail, 'notes')) }}</p>
-        </section>
-
-        <p class="sub-line" v-if="recGet(detail, 'host_ip')">Host IP: {{ finiteText(recGet(detail, 'host_ip')) }}</p>
-      </aside>
-    </div>
+    <AppsDetailDrawer v-if="detail" />
 
     <!-- install modal -->
-    <div ref="installPanel" v-if="installTpl" class="modal-bg" @click.self="installTpl = null" role="presentation">
-      <div class="modal install-modal" role="dialog" aria-modal="true" aria-labelledby="apps-install-title">
-        <div class="modal-head">
-          <h3 id="apps-install-title" class="modal-title">{{ t('apps.deploy') }} · {{ finiteText(recGet(installTpl, 'name')) }}</h3>
-          <button type="button" @click="installTpl = null">{{ t('common.close') }}</button>
-        </div>
-        <p class="modal-desc">{{ finiteText(recGet(installTpl, 'desc')) }}</p>
-        <p v-if="finiteText(recGet(installTpl, 'notes'), '')" class="notes">{{ finiteText(recGet(installTpl, 'notes')) }}</p>
-        <!-- Elevated-access compose directives found when the remote template
-             was synced: accepted (the admin's source choice is the trust
-             root), but never silently. -->
-        <div v-if="asArray(recGet(installTpl, 'compose_warnings')).length" class="tpl-danger" role="alert">
-          <strong>{{ t('catalog_remote.warn_title') }}</strong>
-          {{ asArray(recGet(installTpl, 'compose_warnings')).map((w) => finiteText(w, '')).filter(Boolean).map((w) => t(`catalog_remote.warn_${w}`)).join(' · ') }}
-        </div>
-        <p v-if="recGet(installTpl, 'source') === 'remote' && recGet(installTpl, 'builtin_available')" class="tpl-danger" role="alert">
-          {{ t('catalog_remote.overrides_builtin_note') }}
-        </p>
-        <p v-if="recGet(installTpl, 'kind') === 'native'" class="path-line mono">
-          → {{ t('apps.native_install') }} · {{ finiteText(recGet(installTpl, 'method'), '') || 'system' }}{{ finiteText(recGet(installTpl, 'package'), '') ? ` · ${finiteText(recGet(installTpl, 'package'))}` : '' }}
-        </p>
-        <p v-else class="path-line mono">→ ~/Services/{{ finiteText(recGet(installTpl, 'id')) }}/docker-compose.yml</p>
-
-        <div v-if="asArray(recGet(installTpl, 'vars')).length" class="form-grid">
-          <template v-for="v in asArray(recGet(installTpl, 'vars'))" :key="finiteText(recGet(v, 'name'))">
-            <label class="form-label">{{ finiteText(recGet(v, 'label'), '') || finiteText(recGet(v, 'name')) }}</label>
-            <div class="form-field">
-<!-- The form-label beside this grid cell is not associated (no for/id), so
-                   the input had no accessible name; mirror the label's text. -->
-              <input
-                v-model="installVars[recGet(v, 'name')]"
-                :type="recGet(v, 'secret') ? 'password' : 'text'"
-                :aria-label="finiteText(recGet(v, 'label'), '') || finiteText(recGet(v, 'name'))"
-                :placeholder="recGet(v, 'default') === '' && recGet(v, 'secret') ? t('apps.auto_password') : (recGet(v, 'required') === false ? t('apps.optional') : '')"
-              />
-              <div v-if="finiteText(recGet(v, 'help'), '')" class="field-help">{{ finiteText(recGet(v, 'help')) }}</div>
-            </div>
-          </template>
-        </div>
-        <p v-else class="modal-desc">{{ t('apps.no_vars') }}</p>
-
-        <div class="app-actions" style="margin-top:14px">
-          <button type="button" class="primary" :disabled="busy" @click="doInstall">{{ t('apps.confirm_deploy') }}</button>
-          <button type="button" @click="installTpl = null">{{ t('common.cancel') }}</button>
-        </div>
-        <pre v-if="installLog" class="install-log" role="log" aria-live="polite">{{ finiteText(installLog) }}</pre>
-        <!-- Fixed upstream first-run login (cannot be preset via env): shown on
-             the success panel so nobody has to dig it out of the notes, with a
-             change-it-now reminder. -->
-        <div v-if="installCreds" class="tpl-danger first-run-creds" role="alert">
-          <strong>{{ t('apps.first_run_creds_title') }}</strong>
-          <span class="mono">{{ finiteText(installCreds) }}</span>
-          <span>{{ t('apps.first_run_creds_hint') }}</span>
-        </div>
-        <a
-          v-if="installUrl"
-          class="btn primary open-url"
-          :href="hrefText(installUrl)"
-          target="_blank"
-          rel="noopener"
-        >{{ t('apps.open_url') }} · {{ finiteText(installUrl) }}</a>
-      </div>
-    </div>
+    <AppsInstallModal
+      v-if="installTpl"
+      :tpl="installTpl"
+      :vars="installVars"
+      :log="installLog"
+      :url="installUrl"
+      :creds="installCreds"
+      :busy="busy"
+      @close="installTpl = null"
+      @install="doInstall"
+      @set-var="setInstallVar"
+    />
 
     <!-- remote catalog source config + update check -->
-    <div v-if="remoteModal" class="modal-bg" @click.self="remoteModal = false" role="presentation">
-      <div ref="remotePanel" class="modal install-modal" role="dialog" aria-modal="true" aria-labelledby="apps-remote-title">
-        <div class="modal-head">
-          <h3 id="apps-remote-title" class="modal-title">{{ t('catalog_remote.title') }}</h3>
-          <button type="button" @click="remoteModal = false">{{ t('common.close') }}</button>
-        </div>
-        <p class="modal-desc">{{ t('catalog_remote.source_help') }}</p>
-        <div class="form-grid">
-          <label class="form-label">{{ t('catalog_remote.source_url') }}</label>
-          <div class="form-field" style="display:flex;gap:8px">
-            <input
-              v-model.trim="remoteUrl"
-              type="text"
-              :placeholder="t('catalog_remote.source_ph')"
-              style="flex:1"
-              :aria-label="t('catalog_remote.source_url')"
-            />
-            <button type="button" :disabled="remoteBusy" @click="saveRemoteSource">{{ t('catalog_remote.save') }}</button>
-          </div>
-        </div>
-        <p class="sub-line" style="margin-top:8px">{{ t('catalog_remote.security_note') }}</p>
-        <div class="app-actions" style="margin:10px 0">
-          <button type="button" class="primary" :disabled="remoteBusy" @click="checkRemoteUpdates">
-            {{ remoteBusy ? t('catalog_remote.checking') : t('catalog_remote.check_updates') }}
-          </button>
-        </div>
-        <!-- role=alert: the source config loads after the modal already holds
-             focus, and a failure used to leave it silently blank — neither the
-             "not configured" line nor the overrides list rendered, so a dead
-             read looked like a fresh install. -->
-        <div v-if="remoteError" class="tpl-danger" role="alert">
-          <div>{{ t('catalog_remote.load_failed') }}</div>
-          <div class="sub mono" style="margin-top:4px">{{ finiteText(remoteError) }}</div>
-        </div>
-        <p v-if="remoteInfo && !recGet(remoteInfo, 'configured') && !remoteUrl" class="sub-line">
-          {{ t('catalog_remote.not_configured') }}
-        </p>
-        <p v-if="finiteText(asRecord(remoteInfo)?.last_check, '')" class="sub-line">
-          {{ t('catalog_remote.last_check') }}: {{ finiteText(recGet(remoteInfo, 'last_check')) }}
-          <template v-if="recGet(remoteInfo, 'last_result')">
-            · {{ summaryLine(recGet(remoteInfo, 'last_result')) }}
-          </template>
-        </p>
-        <div v-if="remoteResult" class="notes" role="status" style="margin-bottom:10px">
-          {{ summaryLine(remoteResult) }}
-          <ul v-if="asArray(recGet(remoteResult, 'rejected')).length" class="plain-list mono" style="margin-top:6px">
-            <li v-for="r in asArray(recGet(remoteResult, 'rejected'))" :key="finiteText(recGet(r, 'id'))">
-              {{ finiteText(recGet(r, 'id')) }} — {{ t(`catalog_remote.reject_${recGet(r, 'reason')}`) }}
-            </li>
-          </ul>
-        </div>
-        <section v-if="asArray(asRecord(remoteInfo)?.overrides).length">
-          <h4 class="modal-title" style="font-size:14px;margin:8px 0">{{ t('catalog_remote.overrides_title') }}</h4>
-          <table class="mini-table">
-            <thead><tr><th>id</th><th>{{ t('catalog_remote.col_version') }}</th><th><span class="sr-only">{{ t('common.actions') }}</span></th></tr></thead>
-            <tbody>
-              <tr v-for="o in asArray(recGet(remoteInfo, 'overrides'))" :key="finiteText(recGet(o, 'id'))">
-                <td class="mono">{{ finiteText(recGet(o, 'id')) }}</td>
-                <td class="mono">{{ finiteText(recGet(o, 'version')) }}</td>
-                <td>
-                  <button type="button" class="act-btn" :disabled="remoteBusy" @click="restoreBuiltin(o)">
-                    {{ t('catalog_remote.restore_builtin') }}
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-        <p v-else-if="remoteInfo" class="sub-line">{{ t('catalog_remote.no_overrides') }}</p>
-      </div>
-    </div>
+    <AppsRemoteModal
+      v-if="remoteModal"
+      v-model:url="remoteUrl"
+      :info="remoteInfo"
+      :error="remoteError"
+      :result="remoteResult"
+      :busy="remoteBusy"
+      @close="remoteModal = false"
+      @save="saveRemoteSource"
+      @check="checkRemoteUpdates"
+      @restore="restoreBuiltin"
+    />
 
     <!-- closeJobLog, not `logOpen = false`: the job log polls every 1.5s and the
          interval was only cleared when a poll happened to observe running:false,
@@ -811,7 +422,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   checkCatalogRemoteUpdates,
@@ -851,8 +462,16 @@ import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 import MacSwitch from '../components/MacSwitch.vue'
+import { remoteSummaryLine } from '../lib/catalogRemote'
 import { startVisibleInterval } from '../lib/poll'
 import { jobPollDelay, tabHidden } from '../lib/jobPoll'
+
+// The detail drawer and the install and remote-catalog dialogs are not needed to
+// show the Managed/Catalog/Autostart lists, so each loads the first time it opens.
+const loadDetailDrawer = () => import('../components/AppsDetailDrawer.vue')
+const AppsDetailDrawer = defineAsyncComponent(loadDetailDrawer)
+const AppsInstallModal = defineAsyncComponent(() => import('../components/AppsInstallModal.vue'))
+const AppsRemoteModal = defineAsyncComponent(() => import('../components/AppsRemoteModal.vue'))
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -869,7 +488,6 @@ const autostart = ref({ items: [], counts: null, groups: [] })
 const autostartLoaded = ref(false)
 const autostartError = ref('')
 const detail = ref(null)
-const detailPanel = ref(null)
 const mq = ref('')
 const mkind = ref('all')
 const loading = ref(false)
@@ -887,7 +505,6 @@ const logTitle = ref('')
 const logText = ref('')
 const curJob = ref(null)
 const installTpl = ref(null)
-const installPanel = ref(null)
 const installVars = ref({})
 const installLog = ref('')
 const installUrl = ref('')
@@ -906,7 +523,6 @@ const onlyFeatured = ref(false)
 const hideInstalled = ref(false)
 // Remote template catalog source (admin: configure URL, pull updates, restore)
 const remoteModal = ref(false)
-const remotePanel = ref(null)
 const remoteInfo = ref(null)
 const remoteError = ref('')
 const remoteUrl = ref('')
@@ -1395,6 +1011,8 @@ async function toggleManagedAutostart(it, enabled) {
 let detailGeneration = 0
 async function openDetail(it) {
   const generation = ++detailGeneration
+  // Fetch the drawer's code while the app's detail is being read, not after it.
+  loadDetailDrawer().catch(() => {})
   // `busy` is page-wide: a start/stop on another row may still be running.
   // Clearing it when this read lands re-enabled every action button mid-action.
   const wasBusy = busy.value
@@ -1945,6 +1563,10 @@ async function loadCatalog() {
   }
 }
 
+function setInstallVar(name, value) {
+  installVars.value[name] = value
+}
+
 function openInstall(tpl) {
   installTpl.value = tpl
   installLog.value = ''
@@ -1961,12 +1583,7 @@ function openInstall(tpl) {
 // ── remote catalog source ────────────────────────────────────────────────────
 
 function summaryLine(r) {
-  return t('catalog_remote.result_summary', {
-    added: finiteN(Array.isArray(r.added) ? r.added.length : r.added, 0),
-    updated: finiteN(Array.isArray(r.updated) ? r.updated.length : r.updated, 0),
-    unchanged: finiteN(recGet(r, 'unchanged'), 0),
-    rejected: finiteN(Array.isArray(r.rejected) ? r.rejected.length : r.rejected, 0),
-  })
+  return remoteSummaryLine(t, r)
 }
 
 async function loadRemote() {
@@ -2235,12 +1852,21 @@ onUnmounted(() => {
 
 
 // Escape dismisses each dialog, focus returns to whatever opened it, and Tab
-// cannot wander to the page behind the overlay.
-useDismissable(installTpl, () => { installTpl.value = null }, installPanel)
+// cannot wander to the page behind the overlay. The job log is rendered here;
+// the drawer and the two other dialogs are async components that call
+// useDismissable themselves once they mount.
 useDismissable(logOpen, closeJobLog, logPanel)
-useDismissable(remoteModal, () => { remoteModal.value = false }, remotePanel)
 
-useDismissable(detail, () => { closeDetail() }, detailPanel)
+// State and handlers the detail drawer renders (see AppsDetailDrawer.vue).
+provide('appsDrawer', {
+  busy, canAct, cfBusy, cfCreate, cfDnsHost, cfLogin, cfMsg, cfNewName, cfRefresh,
+  cfRestart, cfRouteDns, cfSelectedTunnel, cfStartSelected, cfStartToken, cfStatus,
+  cfStop, cfToken, closeDetail, credential, credentialBusy, credentialError,
+  credentialForm, credentialLoaded, deleteCredential, detail,
+  doManagedAction, doManagedUninstall, generateCredentialPassword, kindChip, kindLabel,
+  launchOpen, openManagedLogs, openUrl, saveCredential, showCredentialPassword,
+  stateLabel, toggleManagedAutostart,
+})
 </script>
 
 <style scoped>
@@ -2292,6 +1918,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
 }
 
 /* Do NOT use global .pill (header status chips — light text on dark chrome) */
+
 .cat-pill {
   font-size: 12px;
   padding: 6px 12px;
@@ -2326,6 +1953,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
 }
 
 /* Own grid — avoid global 220px clamp + nowrap .detail/.name */
+
 .app-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
@@ -2394,6 +2022,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
 }
 
 /* Uniform chips — same height/padding/radius for native/recommended/installed */
+
 .app-badges {
   display: flex;
   flex-wrap: wrap;
@@ -2423,6 +2052,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
 
 /* Mixed toward --txt like the branded chips below:
    the raw --ok on its own 16% tint is ~2:1 for this 10px text. */
+
 .chip-native {
   background: color-mix(in srgb, var(--ok) 16%, var(--card));
   border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
@@ -2439,6 +2069,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
    in *light* system mode (1.7:1 on white). The percentages are the largest
    that clear 4.5:1 on the chip's own tint in every theme
    (theme/contrast.test.js measures them). */
+
 .chip-docker {
   background: color-mix(in srgb, #2496ed 12%, var(--card));
   border-color: color-mix(in srgb, #2496ed 35%, var(--line));
@@ -2560,6 +2191,7 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
 }
 
 /* Modal */
+
 .install-modal {
   max-height: 85vh;
   max-width: min(560px, 100%);
@@ -2586,90 +2218,6 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
   word-break: break-word;
 }
 
-.modal-desc {
-  margin: 0 0 10px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--sub);
-  white-space: normal;
-}
-
-.path-line {
-  font-size: 11px;
-  color: var(--sub);
-  margin: 0 0 12px;
-  word-break: break-all;
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: minmax(100px, 130px) 1fr;
-  gap: 10px 12px;
-  align-items: start;
-  font-size: 13px;
-}
-
-.form-label {
-  color: var(--sub);
-  padding-top: 8px;
-  line-height: 1.35;
-  word-break: break-word;
-}
-
-.form-field input {
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.field-help {
-  font-size: 11px;
-  color: var(--sub);
-  margin-top: 3px;
-  line-height: 1.4;
-}
-
-.notes {
-  font-size: 12px;
-  color: var(--txt);
-  background: color-mix(in srgb, var(--warn) 12%, var(--card));
-  border-left: 3px solid var(--warn);
-  padding: 8px 10px;
-  margin: 0 0 10px;
-  white-space: pre-wrap;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-/* Red, not amber: elevated-access directives in a remote template deserve a
-   louder tone than ordinary install notes. */
-.tpl-danger {
-  font-size: 12px;
-  color: var(--down-text);
-  background: color-mix(in srgb, var(--down) 10%, var(--card));
-  border-left: 3px solid var(--down);
-  padding: 8px 10px;
-  margin: 0 0 10px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.tpl-danger strong {
-  display: block;
-  margin-bottom: 2px;
-}
-
-.first-run-creds {
-  margin-top: 10px;
-}
-
-.first-run-creds .mono {
-  display: block;
-  font-size: 14px;
-  font-weight: 700;
-  margin: 2px 0;
-  user-select: all;
-}
-
 .install-log {
   margin-top: 12px;
   max-height: 220px;
@@ -2685,13 +2233,8 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
   padding: 10px;
 }
 
-.open-url {
-  margin-top: 10px;
-  display: inline-block;
-  word-break: break-all;
-}
-
 /* Size and colour come from the global .meta-count. */
+
 .meta-count { white-space: nowrap; }
 
 .managed-table-wrap {
@@ -2806,15 +2349,6 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
   cursor: not-allowed;
 }
 
-.auto-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--txt);
-  user-select: none;
-}
-
 .auto-group .section-title {
   margin: 8px 0 8px;
   font-size: 14px;
@@ -2838,153 +2372,15 @@ useDismissable(detail, () => { closeDetail() }, detailPanel)
   padding: 24px !important;
 }
 
-/* Detail drawer */
-.drawer-bg {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  z-index: 80;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.drawer {
-  width: min(480px, 100%);
-  max-width: 100%;
-  height: 100%;
-  background: var(--card);
-  color: var(--txt);
-  border-left: 1px solid var(--line);
-  overflow: auto;
-  padding: 16px 18px 40px;
-  box-sizing: border-box;
-}
-
-.drawer-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.drawer-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.3;
-  word-break: break-word;
-}
-
-.drawer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.drawer-sec {
-  margin-bottom: 16px;
-}
-
-.drawer-sec h3 {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--sub);
-}
-
-.credential-sec {
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-}
-.credential-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.credential-title h3 { margin: 0; }
-.credential-hint { margin: 5px 0 9px; line-height: 1.45; }
-.credential-grid { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 7px 9px; align-items: center; }
-.credential-grid label { color: var(--sub); font-size: 11px; }
-.credential-grid input, .credential-grid textarea { width: 100%; box-sizing: border-box; }
-.credential-grid textarea { resize: vertical; min-height: 48px; }
-.credential-password-input { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
-.credential-password-input button { padding: 4px 7px; font-size: 10px; }
-.credential-security { margin: 8px 0; line-height: 1.4; }
-.credential-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-
-.kv-list .k {
-  display: inline-block;
-  min-width: 72px;
-  color: var(--sub);
-  margin-right: 8px;
-}
-
-.kv-list div {
-  margin-bottom: 4px;
-  font-size: 12px;
-  word-break: break-all;
-  line-height: 1.4;
-}
-
-.plain-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
-  line-height: 1.5;
-  word-break: break-all;
-}
-
-.mini-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-
-.mini-table th,
-.mini-table td {
-  text-align: left;
-  padding: 5px 6px;
-  border-bottom: 1px solid var(--line);
-  word-break: break-all;
-}
-
-.env-pre {
-  font-size: 11px;
-  max-height: 160px;
-  overflow: auto;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 8px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 0;
-}
-
 @media (max-width: 640px) {
   .act-row { flex-wrap: wrap; }
   .app-grid {
     grid-template-columns: 1fr;
-  }
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-  .form-label {
-    padding-top: 0;
-  }
-  .drawer {
-    width: 100%;
   }
   .apps-toolbar .search { min-width: 0; flex: 1 1 140px; max-width: none; }
   .cat-select { min-width: 0; }
   .actions-cell { min-width: 0; max-width: none; }
   .managed-table th, .managed-table td { white-space: normal; overflow-wrap: anywhere; }
   .install-modal { max-width: 100%; }
-  .credential-grid { grid-template-columns: 1fr; gap: 4px; }
-  .credential-grid label { margin-top: 4px; }
-  .credential-password-input { grid-template-columns: 1fr 1fr; }
-  .credential-password-input input { grid-column: 1 / -1; }
 }
 </style>

@@ -34,6 +34,6 @@ describe('action results are live regions', () => {
   })
 
   it('Settings announces the diagnostics save result', () => {
-    expect(read('Settings.vue')).toMatch(/v-if="diagMsg"[^>]*role="status"/)
+    expect(readFileSync(resolve(__dirname, '../components/SettingsTabDiagnostics.vue'), 'utf8')).toMatch(/v-if="diagMsg"[^>]*role="status"/)
   })
 })

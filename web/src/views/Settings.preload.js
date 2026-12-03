@@ -1,0 +1,18 @@
+// Test helper: Settings.vue renders its cards and tab bodies from async components. Importing them
+// up front puts them in the module cache, so flushPromises() settles the async wrappers.
+import '../components/SettingsApiKeys.vue'
+import '../components/SettingsLauncher.vue'
+import '../components/SettingsTwofa.vue'
+import '../components/SettingsUps.vue'
+import '../components/SettingsTabIdentity.vue'
+import '../components/SettingsTabDocker.vue'
+import '../components/SettingsTabVms.vue'
+import '../components/SettingsTabDatetime.vue'
+import '../components/SettingsTabPower.vue'
+import '../components/SettingsTabDisk.vue'
+import '../components/SettingsTabNetwork.vue'
+import '../components/SettingsTabShares.vue'
+import '../components/SettingsTabScheduler.vue'
+import '../components/SettingsTabAccess.vue'
+import '../components/SettingsTabAdvanced.vue'
+import '../components/SettingsTabDiagnostics.vue'

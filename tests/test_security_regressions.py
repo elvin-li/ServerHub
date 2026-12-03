@@ -879,7 +879,8 @@ class ContentSecurityPolicyTests(unittest.TestCase):
 
         * WireGuard.vue — the peer-config QR (``qrSvg``); a hostile peer
           config stays pixels.
-        * Settings.vue — the TOTP enrollment QR (``twofaEnroll.qrSvg``); the
+        * SettingsTwofa.vue — the TOTP enrollment QR (``twofaEnroll.qrSvg``) of the
+          Settings panel tab (an async card of Settings.vue); the
           otpauth:// URI is built server-side from a server-generated secret
           and the account name, and either way ends up as modules, not markup.
         * Account.vue — the same TOTP enrollment QR on the per-account
@@ -902,12 +903,10 @@ class ContentSecurityPolicyTests(unittest.TestCase):
             [
                 # aria-hidden carries no markup; it hides the QR from AT
                 # because the same secret is already in the manual-entry field.
+                'components/SettingsTwofa.vue: <div class="twofa-qr" aria-hidden="true" '
+                'v-html="twofaEnroll.qrSvg"></div>',
                 'views/Account.vue: <div class="twofa-qr" aria-hidden="true" '
                 'v-html="enrollment.qrSvg"></div>',
-                # Same enrollment QR on the admin Settings panel tab; same
-                # AT treatment, the manual-entry secret sits below it.
-                'views/Settings.vue: <div class="twofa-qr" aria-hidden="true" '
-                'v-html="twofaEnroll.qrSvg"></div>',
                 # Same AT treatment as Account: the peer config is in the <pre>.
                 'views/WireGuard.vue: <div v-if="qrSvg" class="wg-qr" '
                 'aria-hidden="true" v-html="qrSvg"></div>',

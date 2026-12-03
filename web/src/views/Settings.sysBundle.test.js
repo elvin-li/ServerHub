@@ -72,6 +72,7 @@ vi.mock('vue-router', () => ({
 }))
 
 import Settings from './Settings.vue'
+import './Settings.preload.js'
 
 function settingsPayload() {
   return {

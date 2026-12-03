@@ -41,10 +41,14 @@ nothing.  It appends one tab-separated line per real host contact to that file,
 from every process of the run: ``spawn``  (``argv[0..2]``), ``dns`` (the name
 asked of the host resolver) and ``connect`` (loopback / LAN / unix-socket
 connects, ``host:port``), and ``which`` / ``exists`` / ``isfile`` / ``isdir`` / ``access`` /
-``listdir`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
+``listdir`` / ``open`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
 /usr/bin ... that found something on this host), each with the ``module.Class.test`` that was running.
-Calls a test stubbed never reach the audit hook, so every line is a real one.
+Calls a test stubbed never reach the audit hook, so every line is a real one.  The
+"installed?" paths of Homebrew, ``/Applications`` and the launchd directories are answered
+by ``tests/_host_view.py`` (nothing installed unless ``SERVERHUB_TESTS_HOST_VIEW`` says
+otherwise), so they no longer show up here.
 ``python -m tests._host_guard_report <file>`` prints the per-module table.
+``SERVERHUB_TESTS_HOST_REPORT_PREFIXES=/etc:/var/run`` adds roots to that list.
 """
 from __future__ import annotations
 
@@ -54,6 +58,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+
+from tests import _host_view
 
 #: launchctl verbs that read only.  Everything else (bootout, bootstrap,
 #: kickstart, kill, load, unload, enable, disable, remove, submit, start, stop,
@@ -585,6 +591,14 @@ def _report_hook(event: str, args) -> None:
             # An address literal or localhost never asks the resolver anything.
             if host and host != "localhost" and not _is_ip_literal(host):
                 _report("dns", host)
+        elif event == "open":
+            # A read of a file that belongs to the host (not the interpreter's own tree).
+            path = args[0]
+            if (isinstance(path, (str, bytes)) and _host_path(path)
+                    and not _text(path).endswith((".py", ".pyc", ".so", ".dylib", ".pth"))
+                    and not _text(path).startswith(_PYTHON_ROOTS)
+                    and _host_view.real_exists(path)):
+                _report("open", _text(path))
         elif event == "socket.connect":
             addr = args[1]
             if isinstance(addr, tuple) and addr:
@@ -606,12 +620,22 @@ _HOST_PREFIXES = ("/opt/homebrew", "/Applications", "/usr/local", "/usr/bin", "/
                   "/sbin", "/bin", "/Library", "/System", "/opt/local")
 
 
+_PYTHON_ROOTS = tuple({os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix),
+                       sys.prefix, sys.base_prefix})
+
+
+#: More roots to report ("a:b:c"), to look for a host read the default list misses.
+_extra_prefixes = tuple(p for p in os.environ.get("SERVERHUB_TESTS_HOST_REPORT_PREFIXES", "").split(":") if p)
+
+
 def _host_path(path) -> bool:
     try:
         text = _text(path)
     except Exception:
         return False
-    return text.startswith(_HOST_PREFIXES)
+    if _host_view.current_mode() != "real" and _host_view.is_virtual(text):
+        return False  # answered by tests/_host_view.py, not by this Mac
+    return text.startswith(_HOST_PREFIXES + _extra_prefixes)
 
 
 def _wrap_installed_reads() -> None:
@@ -676,6 +700,7 @@ def install() -> None:
     global _installed
     if _installed:
         return
+    _host_view.install()
     report = os.environ.get(REPORT_ENV)
     if report:
         _install_report(report)

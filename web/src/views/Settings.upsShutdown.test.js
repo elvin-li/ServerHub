@@ -83,6 +83,7 @@ const {
   getUps, getUpsShutdownPlan, putUpsSettings, runUpsShutdownDrill,
 } = await import('../api/client')
 const Settings = (await import('./Settings.vue')).default
+await import('./Settings.preload.js')
 
 const UPS = {
   present: true,

@@ -56,6 +56,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import Apps from './Apps.vue'
+// The dialog is an async chunk in Apps.vue; loading it up front lets flushPromises() settle it.
+import '../components/AppsInstallModal.vue'
 
 const TEMPLATE = {
   kind: 'docker',
