@@ -3079,6 +3079,7 @@ export default {
       unsupported: 'This disk does not offer SMART self-tests',
       kind_unsupported: 'This disk does not offer that self-test type',
       bad_interval: 'Unsupported schedule interval',
+      test_running: 'A self-test is already running on this disk; wait for it or abort it first',
       smartctl_missing: 'smartctl is not installed on this host. Run: brew install smartmontools',
     },
     snapshot: {

@@ -1477,16 +1477,21 @@ def run_due_tests() -> dict:
         )
         # _spawn + _rc_int — same rc-subclass ``__eq__``-bomb /
         # raising-runner note as _raw_smartctl, on the scheduler tick.
-        ok = _rc_int(rc) in (0, 4)
+        rc = _rc_int(rc)
+        running = _already_running(rc, out, err)
+        ok = rc in (0, 4) and not running
         started += 1 if ok else 0
-        _append_history({
+        row = {
             "ts": _now(),
             "device": device,
             "kind": schedule["kind"],
             "origin": "schedule",
             "ok": ok,
             "message": (_as_text(out) or _as_text(err)).strip()[-300:],
-        })
+        }
+        if running:
+            row["error"] = "already_running"
+        _append_history(row)
     _mark_ran()
     invalidate()
     return {"ok": True, "ran": started}
@@ -1540,6 +1545,17 @@ def stop_scheduler(timeout: float = 3.0) -> None:
 
 # ── operator-initiated runs ──────────────────────────────────────────────────
 
+def _already_running(rc: int, out, err) -> bool:
+    """smartctl's refusal to start over a self-test that is still running.
+
+    It exits 4 (bit 2, a SMART command failed) with "Can't start self-test
+    without aborting current test", and 4 is otherwise read as started.
+    """
+    if rc != 4:
+        return False
+    return "can't start self-test" in f"{_as_text(out)}\n{_as_text(err)}".lower()
+
+
 def start_test(device: str, kind: str) -> dict:
     """Begin a self-test on *device* now."""
     # _schedule_text, not str(): the route hands these over as str through
@@ -1586,6 +1602,8 @@ def start_test(device: str, kind: str) -> dict:
     # _rc_int: an rc-subclass ``__eq__`` bomb detonated this membership
     # probe — a raw 500 on POST /api/smart/test.
     rc = _rc_int(rc)
+    if _already_running(rc, out, err):
+        return {"ok": False, "error": "already_running", "device": node}
     if rc not in (0, 4):
         # A vanished-looking spawn probes the disk before falling back to the
         # authorization sheet: capabilities may have answered from the

@@ -3073,6 +3073,7 @@ export default {
       unsupported: 'このディスクは SMART セルフテストに対応していません',
       kind_unsupported: 'このディスクはその種類のセルフテストに対応していません',
       bad_interval: 'サポートされていないスケジュール間隔です',
+      test_running: 'このディスクではすでにセルフテストが実行中です。終了を待つか、先に中止してください',
       smartctl_missing: 'このホストに smartctl がインストールされていません。brew install smartmontools を実行してください',
     },
     snapshot: {
