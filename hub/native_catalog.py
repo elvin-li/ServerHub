@@ -300,21 +300,6 @@ def ollama_api_already_served() -> bool:
     return bool(port_open(OLLAMA_API_PORT, host="127.0.0.1"))
 
 
-#: Immich Valkey (OrbStack ``immich_redis``) owns this port on this class of host.
-REDIS_PORT = 6379
-
-
-def redis_port_already_served() -> bool:
-    """True when something already accepts connections on Redis/Valkey :6379.
-
-    Starting Homebrew Redis then abort-loops on missing ``loadmodule`` paths,
-    and a clean start would steal the port from Immich Valkey.
-    """
-    from hub.util import port_open
-
-    return bool(port_open(REDIS_PORT, host="127.0.0.1"))
-
-
 def _app_exists(name: str) -> bool:
     # Support names with spaces e.g. "Plex Media Server"
     return _exists(Path(f"/Applications/{name}.app")) or _exists(

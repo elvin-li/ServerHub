@@ -156,19 +156,9 @@ class BrewSudoPrimeTests(unittest.TestCase):
 class NativeRedisBrewSkip(unittest.TestCase):
     """Install/start must not spawn Homebrew Redis when :6379 is Immich Valkey."""
 
-    def test_helper_reports_the_probed_port(self):
-        from hub import native_catalog
-        from unittest import mock
-
-        with mock.patch("hub.util.port_open", return_value=True) as poked:
-            self.assertTrue(native_catalog.redis_port_already_served())
-        poked.assert_called_once_with(native_catalog.REDIS_PORT, host="127.0.0.1")
-        with mock.patch("hub.util.port_open", return_value=False):
-            self.assertFalse(native_catalog.redis_port_already_served())
-
     # The install and start paths skip Homebrew Redis unconditionally (even with
     # :6379 free, KeepAlive crash-loops on broken loadmodule paths), so neither
-    # consults redis_port_already_served().  Patching it there tested nothing.
+    # probes :6379.  A port probe helper for it had no caller and was removed.
     def test_install_skips_brew_services_start_when_the_port_is_open(self):
         from hub import native_catalog
         from unittest import mock
