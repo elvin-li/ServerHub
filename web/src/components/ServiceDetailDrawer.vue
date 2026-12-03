@@ -351,11 +351,13 @@ async function copyLog() {
 }
 
 // Escape dismisses, focus moves in on open and back to the trigger on close,
-// and Tab cannot wander behind the overlay. Watching the service prop (not a
-// constant) keeps the pre-extraction behaviour: every detail re-read hands
-// down a fresh object and re-runs the open branch, which moves focus back to
-// the drawer's first control.
-useDismissable(() => props.service, () => emit('close'), panel)
+// and Tab cannot wander behind the overlay. Every detail (re-)read hands down a
+// fresh service object, 1.2 s after each drawer action; keying on the id moves
+// focus in only when the drawer opens or switches to another service, so a
+// re-read never pulls the caret out of a form the user is typing in.
+useDismissable(() => props.service, () => emit('close'), panel, {
+  focusKey: () => recGet(props.service, 'id'),
+})
 </script>
 
 <style scoped>
