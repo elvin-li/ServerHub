@@ -1399,10 +1399,17 @@ def _macos_snapshot(explicit: bool = False) -> dict:
             threading.Thread(
                 target=_macos_worker, args=(done,), daemon=True, name="macos-updates",
             ).start()
-    done.wait(_MACOS_GRACE)
+    finished = done.wait(_MACOS_GRACE)
     with _macos_lock:
         value = _macos_cache["v"]
-    return value if value is not None else _macos_placeholder("checking")
+    if value is None:
+        return _macos_placeholder("checking")
+    if explicit and not finished and _isinst(value, dict):
+        # A person asked for a fresh check: the previous answer is not it.
+        # ``checking`` keeps the SPA re-reading and lets the finished run
+        # patch the snapshot; the cached dict itself stays unmarked.
+        return {**value, "checking": True}
+    return value
 
 
 #: Pinned GitHub API host.  The panel checks its own releases here; a

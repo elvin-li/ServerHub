@@ -105,6 +105,43 @@ class MacosProbeTests(Base):
                 time.sleep(0.02)
         self.assertTrue(tools_svc._updates_cache["v"]["macos"]["has_updates"])
 
+    def test_a_person_force_over_an_old_answer_says_checking_until_the_new_one(self):
+        # Before the single-flight cache, Check now waited for softwareupdate
+        # and showed its fresh answer.  A run that outlives the grace must not
+        # hand back the previous answer as if it were the new one: the SPA
+        # rechecks only while ``checking`` is set, and the finished run patches
+        # only a ``checking`` snapshot, so the old lines stayed for 10 minutes.
+        old = {"ok": True, "lines": ["old"], "raw": "old", "has_updates": False}
+        tools_svc._macos_cache.update(t=time.time(), v=old)
+        gate = threading.Event()
+
+        def fake_sh(cmd, **kw):
+            gate.wait(5)
+            return 0, OK_OUT, ""
+
+        with mock.patch.object(tools_svc, "_sh", fake_sh), \
+                mock.patch.object(tools_svc, "_MACOS_GRACE", 0.05):
+            out = tools_svc._macos_snapshot(True)
+            self.assertTrue(out.get("checking"), out)
+            self.assertFalse(old.get("checking"), "the cached answer is not mutated")
+            tools_svc._updates_cache.update(
+                t=time.time(), v={"macos": out, "brew": {}, "github": {}})
+            gate.set()
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if not tools_svc._updates_cache["v"]["macos"].get("checking"):
+                    break
+                time.sleep(0.02)
+        self.assertTrue(tools_svc._updates_cache["v"]["macos"]["has_updates"])
+
+    def test_a_person_force_that_finishes_in_the_grace_returns_the_new_answer(self):
+        old = {"ok": True, "lines": ["old"], "raw": "old", "has_updates": False}
+        tools_svc._macos_cache.update(t=time.time(), v=old)
+        with mock.patch.object(tools_svc, "_sh", lambda *a, **k: (0, OK_OUT, "")):
+            out = tools_svc._macos_snapshot(True)
+        self.assertTrue(out["has_updates"])
+        self.assertFalse(out.get("checking"))
+
     def test_timeout_backs_off_and_serves_the_previous_answer(self):
         good = {"ok": True, "lines": ["old"], "raw": "old", "has_updates": False}
         tools_svc._macos_cache.update(t=time.time() - tools_svc._MACOS_TTL - 1, v=good)
