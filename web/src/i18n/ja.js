@@ -3230,6 +3230,7 @@ export default {
       start_unconfirmed: 'launchd がトンネルの起動を確認できませんでした（ロードしたままです）: {error}',
       plist_write_failed: 'トンネル用 LaunchAgent の plist を書き込めませんでした: {error}',
       no_token: 'トンネルトークンがまだ保存されていません',
+      token_write_failed: 'トンネルトークンファイル {path} を書き込めませんでした。そのパスを占有しているものを削除して再試行してください',
       invalid_name: 'トンネル名が無効です（英数字と . _ - のみ使用できます）',
       login_required: '先に Cloudflare にログインしてください',
       route_args_required: 'トンネルとホスト名が必要です',

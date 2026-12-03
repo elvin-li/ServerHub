@@ -917,7 +917,7 @@ class CloudflaredBytesPsAndFsTests(unittest.TestCase):
                 cloudflared_svc.start_with_token(
                     "eyJhIjoiYWNjdGFjY3RhY2N0YWNjdGFjY3RhY2N0YWNjdGFjY3QiLCJzIjoic2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0IiwidCI6IjAxMjM0NTY3LTg5YWItY2RlZi0wMTIzLTQ1Njc4OWFiY2RlZiJ9"
                 )
-        self.assertEqual(ctx.exception.detail["code"], "cloudflared.no_token")
+        self.assertEqual(ctx.exception.detail["code"], "cloudflared.token_write_failed")
 
     def test_save_state_file_collision_does_not_500(self):
         tmp = Path(tempfile.mkdtemp())

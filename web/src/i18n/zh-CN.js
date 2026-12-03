@@ -3232,6 +3232,7 @@ export default {
       start_unconfirmed: 'launchd 未确认隧道已启动，已保留加载状态：{error}',
       plist_write_failed: '无法写入隧道 LaunchAgent plist：{error}',
       no_token: '尚未保存隧道令牌',
+      token_write_failed: '无法写入隧道令牌文件 {path}；请移除占用该路径的内容后重试',
       invalid_name: '隧道名无效（仅字母数字 ._-）',
       login_required: '请先登录 Cloudflare',
       route_args_required: '需要隧道与主机名',

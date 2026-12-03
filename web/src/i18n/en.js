@@ -3236,6 +3236,7 @@ export default {
       start_unconfirmed: 'launchd did not confirm the tunnel started; it was left loaded: {error}',
       plist_write_failed: 'could not write the tunnel LaunchAgent plist: {error}',
       no_token: 'no tunnel token saved yet',
+      token_write_failed: 'could not write the tunnel token file {path}; remove whatever occupies that path and retry',
       invalid_name: 'invalid tunnel name (letters, digits, . _ - only)',
       login_required: 'sign in to Cloudflare first',
       route_args_required: 'tunnel and hostname are required',

@@ -452,6 +452,7 @@ CODES: dict[str, tuple[int, str]] = {
     "cloudflared.start_unconfirmed": (503, 'launchd did not confirm the tunnel started; it was left loaded: {error}'),
     "cloudflared.plist_write_failed": (503, 'could not write the tunnel LaunchAgent plist: {error}'),
     "cloudflared.no_token": (400, 'no tunnel token saved yet'),
+    "cloudflared.token_write_failed": (503, 'could not write the tunnel token file {path}; remove whatever occupies that path and retry'),
     "cloudflared.invalid_name": (400, 'invalid tunnel name (letters, digits, . _ - only)'),
     "cloudflared.login_required": (400, 'sign in to Cloudflare first'),
     "cloudflared.route_args_required": (400, 'tunnel and hostname are required'),
