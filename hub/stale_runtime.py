@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 
+from hub.health_i18n import keys as _health_keys
 from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
 from hub.paths import AGENTS_DIR, UID
 from hub.util import read_bytes_capped, sh
@@ -359,6 +360,10 @@ def health_checks() -> list[dict]:
             f"launchctl kickstart -k gui/$(id -u)/{_as_text(item.get('label'))}"
             for item in stale[:4]
         )),
+        # The detail is cut at 160 characters, so a key is only offered while
+        # the English text is whole.
+        **_health_keys("stale_name", "stale_detail" if len(detail) <= 160 else None,
+                       None, n=len(stale), labels=labels),
     }]
 
 

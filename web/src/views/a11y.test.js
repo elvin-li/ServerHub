@@ -3325,10 +3325,13 @@ describe('leftover Infinity interpolations', () => {
     expect(health).toMatch(/finiteN\(recGet\(recGet\(data, 'summary'\), 'error'\)\)/)
     expect(health).toMatch(/finiteN\(recGet\(recGet\(data, 'summary'\), 'total'\)\)/)
     expect(health).toMatch(/finiteText\(data\?\.ts/)
-    expect(health).toMatch(/finiteText\(errText\(recGet\(c, 'detail'\)\)\)/)
+    // cell() reads the backend text (key first, English as fallback) and runs
+    // the bare error codes through errText; the template still wraps it.
+    expect(health).toMatch(/finiteText\(cell\(c, 'detail'\)\)/)
+    expect(health).toMatch(/const rowText = backendText\(t, errText\)/)
     expect(health).not.toMatch(/\{\{\s*errText\(c\.detail\)\s*\}\}/)
     expect(health).not.toMatch(/\{\{\s*c\.name\s*\}\}/)
-    expect(health).toMatch(/finiteText\(recGet\(c, 'name'\)\)/)
+    expect(health).toMatch(/finiteText\(cell\(c, 'name'\)\)/)
     expect(health).not.toMatch(/toast\('❌ ' \+ e\.message\)/)
     expect(health).toMatch(/toast\('❌ ' \+ finiteText\(e\.message\)\)/)
     expect(health).toMatch(/v-for="c in asArray\(filtered\)"/)

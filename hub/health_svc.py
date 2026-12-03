@@ -13,6 +13,7 @@ from hub.launchd_cache import running_labels as launchd_running_labels
 from hub.nginx_svc import overview as nginx_overview, test_config as nginx_test
 from hub.paths import AGENTS_DIR, SMARTCTL, user_home
 from hub.errors import exc_detail
+from hub.health_i18n import keys as _keys
 from hub.util import (
     SMARTCTL_DISK_FAILING_BIT, fan_out, port_open, read_bytes_capped, sh, smartctl_readable,
     strftime_now,
@@ -370,14 +371,18 @@ def _jsonable(value, depth: int = 0):
         return None
 
 
-def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = "") -> dict:
+def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = "",
+           i18n: dict | None = None) -> dict:
+    """One row.  *i18n* is ``hub.health_i18n.keys(...)``: dictionary keys for the
+    English text beside them, which stays as the fallback.  A fix key on a row
+    that has no fix text (the check passed) is dropped."""
     try:
         ok_b = bool(ok)
     except _CONTROL_FLOW:
         raise
     except BaseException:
         ok_b = False
-    return {
+    row = {
         "id": _as_text(id_),
         "name": _as_text(name),
         "level": _as_text(level if not ok_b else "ok") or "ok",
@@ -385,6 +390,11 @@ def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = ""
         "detail": _as_text(detail),
         "fix": _as_text(fix),
     }
+    if i18n:
+        row.update(i18n)
+        if not row["fix"]:
+            row.pop("fix_key", None)
+    return row
 
 
 def _probe_port(port) -> bool:
@@ -421,6 +431,28 @@ def _key_ports() -> tuple:
         (8123, "Home Assistant :8123", "Check com.homeassistant.core"),
         (8281, "Nginx HTTPS :8281", "Check system Nginx / certificates"),
     )
+
+
+#: Dictionary suffix of the brew service states the page can show.  ``started``,
+#: ``none`` and ``unknown`` reuse the Brew page's own words.
+_BREW_DETAIL_KEYS = {
+    "started": "brew_started",
+    "running": "brew_running",
+    "running (launchd)": "brew_running_launchd",
+    "stopped": "brew_stopped",
+    "none": "brew_none",
+    "error": "brew_error",
+    "scheduled": "brew_scheduled",
+    "unknown": "brew_unknown",
+}
+
+#: Dictionary suffix of each key port's fix text, found by that text because the
+#: panel's own port is configurable and the rows come from ``_key_ports``.
+_PORT_FIX_KEYS = {
+    "Check system Nginx / 35-serverhub.conf": "port_fix_https",
+    "Check com.homeassistant.core": "port_fix_ha",
+    "Check system Nginx / certificates": "port_fix_nginx",
+}
 
 
 def _label_set(labels) -> frozenset:
@@ -512,14 +544,18 @@ def _nginx_pair() -> list[dict]:
         # the pair-wide try — a *running* nginx then collapsed into the
         # combined not-installed error row, the digit-cap exception text as
         # its detail, and the config-syntax sibling silently vanished.
+        ngx_pid = _as_text(_mapping_get(ngx, "pid")) or "?"
+        ngx_sites = _as_text(_mapping_get(ngx, "site_count")) or "?"
         pair = [_check(
             "nginx", "System Nginx gateway",
             "error", ok,
             (
-                f"running pid={_as_text(_mapping_get(ngx, 'pid')) or '?'}"
-                f" · sites {_as_text(_mapping_get(ngx, 'site_count')) or '?'}"
+                f"running pid={ngx_pid}"
+                f" · sites {ngx_sites}"
             ) if ok else "not running",
             "launchctl kickstart -k gui/$(id -u)/local.system-nginx" if not ok else "",
+            _keys("nginx_name", "nginx_up" if ok else "nginx_down",
+                  pid=ngx_pid, sites=ngx_sites),
         )]
         t = nginx_test()
         # _truthy: ``_check`` already guards its own ``bool(ok)``, but the
@@ -534,6 +570,7 @@ def _nginx_pair() -> list[dict]:
             # the same pair-wide collapse.
             _as_text(_mapping_get(t, "message"))[:160],
             "Check ~/Services/nginx/conf.d/" if not t_ok else "",
+            _keys("nginx_conf_name", None, "nginx_conf_fix"),
         ))
         return pair
     except _CONTROL_FLOW:
@@ -542,6 +579,7 @@ def _nginx_pair() -> list[dict]:
         return [_check(
             "nginx", "System Nginx", "error", False, exc_detail(e, 160),
             "Check LaunchAgent local.system-nginx",
+            _keys("nginx_missing_name", None, "nginx_missing_fix"),
         )]
 
 
@@ -558,6 +596,12 @@ def _port_checks() -> list[dict]:
             "warn", up,
             "port reachable" if up else "port not responding",
             fix if not up else "",
+            _keys(
+                "port_panel_name" if name == f"ServerHub panel :{port}" else None,
+                "port_up" if up else "port_down",
+                _PORT_FIX_KEYS.get(fix),
+                port=port,
+            ),
         )
         for (port, name, fix), up in zip(
             ports, fan_out(_probe_port, [port for port, _, _ in ports])
@@ -598,6 +642,7 @@ def _stale_runtime_checks() -> list:
             "stale_runtime", "LaunchAgents on missing interpreter",
             "warn", False, exc_detail(e, 160),
             "Check LaunchAgents after a Homebrew Python upgrade",
+            _keys("stale_name", None, "stale_fix"),
         )]
 
 
@@ -686,6 +731,7 @@ def _smart_checks() -> list[dict]:
             "error", ok,
             out.strip().splitlines()[-1][:120] if out.strip() else "unknown",
             "Back up your data and check the disk" if not ok else "",
+            _keys("smart_name", None if out.strip() else "smart_unknown", "smart_fix"),
         )]
     return []
 
@@ -705,10 +751,13 @@ def _immich_checks() -> list[dict]:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
+        err = exc_detail(e, 140)
         return [_check(
             "immich", "Immich hybrid stack check", "warn", False,
-            "check failed: " + exc_detail(e, 140),
+            "check failed: " + err,
             "See hub/immich_svc.py",
+            _keys("immich_check_name", "check_failed", "see_file",
+                  error=err, file="hub/immich_svc.py"),
         )]
 
 
@@ -727,9 +776,12 @@ def _ollama_checks() -> list[dict]:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
+        err = exc_detail(e, 140)
         return [_check(
             "ollama_api", "Ollama local LLM check", "warn", False,
-            "check failed: " + exc_detail(e, 140), "See hub/ollama_svc.py",
+            "check failed: " + err, "See hub/ollama_svc.py",
+            _keys("ollama_check_name", "check_failed", "see_file",
+                  error=err, file="hub/ollama_svc.py"),
         )]
 
 
@@ -759,13 +811,17 @@ def _time_machine_checks() -> list[dict]:
             + ("listening on :445" if up else "service not running"),
             "Turn on File Sharing in System Settings so client Macs can reach "
             "the backup share" if not up else "",
+            _keys("tm_name", "tm_up" if up else "tm_down", "tm_fix", n=len(flagged)),
         )]
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
+        err = exc_detail(e, 140)
         return [_check(
             "tm_share_smb", "Time Machine share check", "warn", False,
-            "check failed: " + exc_detail(e, 140), "See hub/shares_svc.py",
+            "check failed: " + err, "See hub/shares_svc.py",
+            _keys("tm_check_name", "check_failed", "see_file",
+                  error=err, file="hub/shares_svc.py"),
         )]
 
 
@@ -800,6 +856,10 @@ def _wireguard_checks() -> list[dict]:
             f"running on {device}" if up else (error or "not running"),
             "Start it from the WireGuard page — and fix the boot daemon below "
             "or it will die again" if not up else "",
+            # A tool's own error text has nothing to translate: no detail key.
+            _keys("wg_tunnel_name",
+                  "wg_tunnel_up" if up else (None if error else "wg_tunnel_down"),
+                  "wg_tunnel_fix", device=device),
         ))
 
         daemon = wireguard_net_svc.daemon_state()
@@ -812,6 +872,10 @@ def _wireguard_checks() -> list[dict]:
             else (f"defective: {defects}" if defects else "not installed"),
             "Use the fix action on the WireGuard page (admin password), or run "
             "deploy/repair-wireguard.sh" if not healthy else "",
+            _keys("wg_daemon_name",
+                  "wg_daemon_ok" if healthy
+                  else ("wg_daemon_defective" if defects else "wg_daemon_missing"),
+                  "wg_daemon_fix", defects=defects),
         ))
 
         # Only when the operator asked for obfuscation.  A leftover root
@@ -825,6 +889,7 @@ def _wireguard_checks() -> list[dict]:
                 wst.get("listen") if wst_up else "enabled but not running",
                 "Apply the wstunnel daemon from the WireGuard page"
                 if not wst_up else "",
+                _keys(None, None if wst_up else "wg_wst_down", "wg_wst_fix"),
             ))
             if wst_up and (not wst.get("stable_restrict") or wst.get("stale_restrict")):
                 checks.append(_check(
@@ -832,6 +897,7 @@ def _wireguard_checks() -> list[dict]:
                     "warn", False,
                     wst.get("restrict_to") or "",
                     "Stabilize to 127.0.0.1 from the WireGuard page",
+                    _keys(None, None, "wg_wst_restrict_fix"),
                 ))
             elif wst_up and not wst.get("aligned"):
                 checks.append(_check(
@@ -839,14 +905,18 @@ def _wireguard_checks() -> list[dict]:
                     "warn", False,
                     f"{wst.get('listen')} != {wst.get('desired_listen')}",
                     "Apply the saved wstunnel settings from the WireGuard page",
+                    _keys("wg_wst_align_name", None, "wg_wst_align_fix"),
                 ))
         return checks
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
+        err = exc_detail(e, 140)
         return [_check(
             "wg_check", "WireGuard check", "warn", False,
-            "check failed: " + exc_detail(e, 140), "See hub/wireguard_net_svc.py",
+            "check failed: " + err, "See hub/wireguard_net_svc.py",
+            _keys("wg_check_name", "check_failed", "see_file",
+                  error=err, file="hub/wireguard_net_svc.py"),
         )]
 
 
@@ -875,6 +945,8 @@ def _worker_checks() -> list[dict]:
             else "; ".join(dead)[:160],
             "Restart the ServerHub panel LaunchAgent (launchctl kickstart)"
             if dead else "",
+            _keys("workers_name", None if dead else "workers_ok", "workers_fix",
+                  n=len(registered)),
         )]
     except _CONTROL_FLOW:
         raise
@@ -997,6 +1069,8 @@ def _collect_checks() -> dict:
                 pct < 90,
                 f"used {pct:.0f}% ({used//2**30}/{total//2**30} GB)",
                 "Clean up large files / Docker images, or expand storage" if pct >= 90 else "",
+                _keys("disk_root_name", "disk_root_used", "disk_root_fix_cleanup",
+                      pct=f"{pct:.0f}", used=used // 2**30, total=total // 2**30),
             )
     except _CONTROL_FLOW:
         raise
@@ -1008,6 +1082,7 @@ def _collect_checks() -> dict:
             "warn", False,
             "unable to read system disk usage",
             "Check that / is mounted and readable",
+            _keys("disk_root_name", "disk_root_unreadable", "disk_root_fix_mount"),
         )
     checks.append(disk_row)
 
@@ -1082,6 +1157,7 @@ def _collect_checks() -> dict:
         "error", eng,
         "engine running" if eng else "engine not running",
         "Start OrbStack from the Services page, or open -a OrbStack" if not eng else "",
+        _keys("orbstack_name", "orbstack_up" if eng else "orbstack_down", "orbstack_fix"),
     ))
 
     # nginx system
@@ -1132,6 +1208,9 @@ def _collect_checks() -> dict:
                 ok,
                 st or "unknown",
                 f"brew services start {n}" if not ok else "",
+                # Only the fixed brew vocabulary has a key; anything else brew
+                # printed is shown as it is.
+                _keys(None, _BREW_DETAIL_KEYS.get(st or "unknown")),
             ))
         except _CONTROL_FLOW:
             raise
@@ -1191,6 +1270,7 @@ def _collect_checks() -> dict:
                 "warn", False,
                 "LaunchAgent has KeepAlive configured but is not running",
                 f"launchctl kickstart -k gui/$(id -u)/{label}",
+                _keys("la_name", "la_detail", None, label=label),
             ))
         except _CONTROL_FLOW:
             raise
@@ -1209,6 +1289,7 @@ def _collect_checks() -> dict:
         if not bdir.is_dir():
             ok = True
             backup_detail = f"{bdir} absent (not created by health check)"
+            backup_key = ("backup_absent", {"path": bdir})
         else:
             # _truthy: this function does not own ``os.access`` (tests and
             # tooling patch it), and a returned ``__bool__``-bomb escaped
@@ -1218,6 +1299,7 @@ def _collect_checks() -> dict:
             # test on this page that sat outside every guard).
             ok = _truthy(os.access(bdir, os.W_OK))
             backup_detail = str(bdir)
+            backup_key = (None, {})
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -1225,11 +1307,13 @@ def _collect_checks() -> dict:
         # that used to sit outside this try and 500 /api/health/checks.
         ok = True
         backup_detail = "~/Services/backups absent (not created by health check)"
+        backup_key = ("backup_absent", {"path": "~/Services/backups"})
     checks.append(_check(
         "backup_dir", "Backup directory writable",
         "warn", ok,
         backup_detail,
         "Check ~/Services/backups permissions" if not ok else "",
+        _keys("backup_name", backup_key[0], "backup_fix", **backup_key[1]),
     ))
 
     # Immich hybrid stack — probed in the wave above.
