@@ -403,8 +403,17 @@ def passwordless_available() -> bool:
     return _rc_int(rc) == 0
 
 
+#: Bumped each time ``diskutil list physical`` does not answer, so a caller
+#: can tell the ``/dev/disk0`` fallback below from a real listing (the
+#: disk_power ``_READ_FAILURES`` pattern).  A patched ``_device_nodes`` never
+#: bumps it, so its misses stay ``bad_device``.
+_LIST_FAILURES = 0
+_LIST_FAILURES_LOCK = threading.Lock()
+
+
 def _device_nodes() -> list[str]:
     """Physical whole disks, as ``/dev/diskN``."""
+    global _LIST_FAILURES
     rc, out, _ = _spawn(["/usr/sbin/diskutil", "list", "physical"], 10)
     # _rc_int: overview() reads this listing before any guard, and an
     # rc-subclass ``__eq__`` bomb was a raw 500 on GET /api/smart.
@@ -415,7 +424,23 @@ def _device_nodes() -> list[str]:
             node = f"/dev/{match.group(1)}"
             if node not in nodes:
                 nodes.append(node)
+    if not nodes:
+        with _LIST_FAILURES_LOCK:
+            _LIST_FAILURES += 1
     return nodes or ["/dev/disk0"]
+
+
+def _unknown_node_error(node: str) -> str | None:
+    """None for a listed node; else ``list_failed`` when the listing itself
+    did not answer during this check, ``bad_device`` otherwise."""
+    if not _DEV_RE.match(node):
+        return "bad_device"
+    failures_before = _LIST_FAILURES
+    if node in _known_nodes():
+        return None
+    # A failed listing only names disk0: "unknown disk" would be wrong for
+    # every external disk that is still there.
+    return "list_failed" if _LIST_FAILURES != failures_before else "bad_device"
 
 
 def _node_list() -> list[str]:
@@ -1568,8 +1593,9 @@ def start_test(device: str, kind: str) -> dict:
     # numeric keeps behaving as its string form (the raid_svc._req_text
     # convention).
     node = _schedule_text(device).strip()
-    if not _DEV_RE.match(node) or node not in _known_nodes():
-        return {"ok": False, "error": "bad_device"}
+    unknown = _unknown_node_error(node)
+    if unknown:
+        return {"ok": False, "error": unknown}
     test = _schedule_text(kind).strip().lower()
     if test not in TEST_KINDS:
         return {"ok": False, "error": "bad_kind"}
@@ -1701,8 +1727,9 @@ def abort_test(device: str) -> dict:
     # Same probe as start_test: a bare str() of an over-cap already-int
     # device was the digit-cap ValueError, not the coded ``bad_device``.
     node = _schedule_text(device).strip()
-    if not _DEV_RE.match(node) or node not in _known_nodes():
-        return {"ok": False, "error": "bad_device"}
+    unknown = _unknown_node_error(node)
+    if unknown:
+        return {"ok": False, "error": unknown}
     # _type_flags — same raising / wrong-shape provider note as start_test,
     # on POST /api/smart/abort.
     flags = list(_type_flags(node))

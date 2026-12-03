@@ -3092,6 +3092,7 @@ export default {
       bad_interval: '不支持的计划周期',
       test_running: '这块磁盘上已有自检在运行，请等它结束或先中止',
       smartctl_missing: '此主机未安装 smartctl。请执行：brew install smartmontools',
+      list_failed: '无法列出磁盘（diskutil 没有响应），请稍后再试',
     },
     snapshot: {
       bad_token: '快照日期无效',

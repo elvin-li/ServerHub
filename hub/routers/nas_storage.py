@@ -459,6 +459,8 @@ _SMART_ERRORS = {
     "already_running": "smart.test_running",
     # Confirmed-vanished smartctl (fresh disk probe on the failure path).
     "smartctl_missing": "smart.smartctl_missing",
+    # diskutil did not list the disks (the listing fell back to disk0).
+    "list_failed": "smart.list_failed",
 }
 
 

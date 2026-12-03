@@ -3090,6 +3090,7 @@ export default {
       bad_interval: 'サポートされていないスケジュール間隔です',
       test_running: 'このディスクではすでにセルフテストが実行中です。終了を待つか、先に中止してください',
       smartctl_missing: 'このホストに smartctl がインストールされていません。brew install smartmontools を実行してください',
+      list_failed: 'ディスクを一覧できませんでした（diskutil が応答しません）。少し待ってからもう一度お試しください',
     },
     snapshot: {
       bad_token: 'スナップショットの日付が不正です',
