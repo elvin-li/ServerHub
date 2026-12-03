@@ -1179,8 +1179,25 @@ def _suggest_url(meta: dict, values: dict) -> str | None:
 #: host side of a compose "ports:" entry, e.g. "8080:80", "127.0.0.1:8080:80",
 #: "8080:80/udp".  Group 1 is the host port.
 _PORT_MAP_RE = re.compile(
-    r"^\s*-?\s*[\"']?(?:\[?[0-9a-fA-F:.]+\]?:)??(\d{1,5}):\d{1,5}(?:/\w+)?[\"']?\s*$"
+    r"^\s*-?\s*[\"']?(?:\[?[0-9a-fA-F:.]+\]?:)??(\d{1,5})(?:-(\d{1,5}))?"
+    r":\d{1,5}(?:-\d{1,5})?(?:/\w+)?[\"']?\s*$"
 )
+#: Long compose syntax: ``published: 8443`` (or ``"5000-5001"``) inside a
+#: ``ports:`` item.  Before, only the short form was read, so a stack using
+#: this form (or a range) claimed nothing and a second install took its port.
+_PUBLISHED_RE = re.compile(
+    r"^(?:-\s*)?published:\s*[\"']?(\d{1,5})(?:-(\d{1,5}))?[\"']?\s*$"
+)
+#: A wider range is not expanded into claims (``1-65535`` would claim the host).
+_MAX_CLAIM_RANGE = 100
+
+
+def _port_span(m) -> list[int]:
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) else lo
+    if hi < lo or hi - lo >= _MAX_CLAIM_RANGE:
+        return []
+    return list(range(lo, hi + 1))
 
 
 def _host_ports(body: str) -> list[int]:
@@ -1202,7 +1219,7 @@ def _host_ports(body: str) -> list[int]:
                 for chunk in inline.strip("[]").split(","):
                     m = _PORT_MAP_RE.match(chunk.strip())
                     if m:
-                        out.append(int(m.group(1)))
+                        out.extend(_port_span(m))
                 in_ports = False
             continue
         if in_ports:
@@ -1210,9 +1227,9 @@ def _host_ports(body: str) -> list[int]:
             if not stripped.startswith("-") and indent <= ports_indent:
                 in_ports = False
             else:
-                m = _PORT_MAP_RE.match(stripped)
+                m = _PORT_MAP_RE.match(stripped) or _PUBLISHED_RE.match(stripped)
                 if m:
-                    out.append(int(m.group(1)))
+                    out.extend(_port_span(m))
                 continue
     # de-dup while keeping order (tcp+udp pairs bind the same host port once)
     seen: set[int] = set()
