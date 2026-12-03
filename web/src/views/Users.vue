@@ -346,26 +346,34 @@ const serviceOptions = ref([])
 const serviceOptionsError = ref('')
 const serviceOptionsLoaded = ref(false)
 
+// Own counters: the macOS-users Refresh bumps loadGeneration, and sharing it
+// dropped an account-list read still in flight (the table then said
+// "loading" forever) and swallowed the reply of a create/reset/delete that
+// was answering when Refresh was pressed. Account actions only go stale when
+// the page unmounts.
+let accountsGeneration = 0
+let optionsGeneration = 0
+
 async function loadAccounts() {
-  const generation = loadGeneration
+  const generation = ++accountsGeneration
   try {
     const next = asArray(recGet(asRecord(await listPanelAccounts()), 'accounts')).map((row) => asRecord(row))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== accountsGeneration || !pageAlive) return
     accounts.value = next
     accountsError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== accountsGeneration || !pageAlive) return
     accountsError.value = finiteText(e.message || String(e), '')
   } finally {
-    if (generation === loadGeneration) accountsLoaded.value = true
+    if (generation === accountsGeneration) accountsLoaded.value = true
   }
 }
 
 async function loadServiceOptions() {
-  const generation = loadGeneration
+  const generation = ++optionsGeneration
   try {
     const status = asRecord(await getServices())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== optionsGeneration || !pageAlive) return
     serviceOptions.value = asArray(recGet(status, 'groups')).flatMap((group) =>
       asArray(recGet(asRecord(group), 'services')).map((svc) => {
         const rec = asRecord(svc)
@@ -374,10 +382,10 @@ async function loadServiceOptions() {
     )
     serviceOptionsError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== optionsGeneration || !pageAlive) return
     serviceOptionsError.value = finiteText(e.message || String(e), '')
   } finally {
-    if (generation === loadGeneration) serviceOptionsLoaded.value = true
+    if (generation === optionsGeneration) serviceOptionsLoaded.value = true
   }
 }
 
@@ -393,7 +401,6 @@ function toggleEditor(acct) {
 }
 
 async function createAccount() {
-  const generation = loadGeneration
   accountsBusy.value = true
   try {
     const r = asRecord(await createPanelAccount({
@@ -401,30 +408,28 @@ async function createAccount() {
       password: createForm.value.password,
       resources: asArray(createForm.value.resources),
     }))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('✅ ' + t('accounts.created', { name: finiteText(createForm.value.username) }))
     createForm.value = { username: '', password: '', resources: [] }
     creating.value = false
     await loadAccounts()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    // load() bumps loadGeneration and Refresh is not gated on accountsBusy.
     if (pageAlive) accountsBusy.value = false
   }
 }
 
 async function saveResources(acct) {
-  const generation = loadGeneration
   accountsBusy.value = true
   try {
     const r = asRecord(await setPanelAccountResources(accountName(acct), asArray(editResources.value)))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('✅ ' + t('accounts.resources_saved', { name: accountName(acct) }))
     await loadAccounts()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) accountsBusy.value = false
@@ -434,15 +439,14 @@ async function saveResources(acct) {
 async function doResetPassword(acct) {
   // Resetting revokes every session the member still holds; make that explicit.
   if (!confirm(t('accounts.reset_password_confirm', { name: accountName(acct) }))) return
-  const generation = loadGeneration
   accountsBusy.value = true
   try {
     const r = asRecord(await resetPanelAccountPassword(accountName(acct), resetPassword.value))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     resetPassword.value = ''
     toast('✅ ' + t('accounts.password_reset_done', { name: accountName(acct) }))
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) accountsBusy.value = false
@@ -451,15 +455,14 @@ async function doResetPassword(acct) {
 
 async function resetTwofa(acct) {
   if (!confirm(t('twofa.admin_reset_confirm', { name: accountName(acct) }))) return
-  const generation = loadGeneration
   accountsBusy.value = true
   try {
     await adminDisableTotp(accountName(acct))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('✅ ' + t('twofa.admin_reset_toast', { name: accountName(acct) }))
     await loadAccounts()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) accountsBusy.value = false
@@ -468,16 +471,15 @@ async function resetTwofa(acct) {
 
 async function removeAccount(acct) {
   if (!confirm(t('accounts.delete_confirm', { name: accountName(acct) }))) return
-  const generation = loadGeneration
   accountsBusy.value = true
   try {
     const r = asRecord(await deletePanelAccount(accountName(acct)))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     editing.value = ''
     toast('✅ ' + t('accounts.deleted', { name: accountName(acct) }))
     await loadAccounts()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) accountsBusy.value = false
@@ -496,6 +498,8 @@ onMounted(() => {
 onUnmounted(() => {
   pageAlive = false
   loadGeneration += 1
+  accountsGeneration += 1
+  optionsGeneration += 1
 })
 </script>
 
