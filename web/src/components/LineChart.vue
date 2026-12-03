@@ -471,32 +471,36 @@ const drawn = computed(() => {
   const base = new Array(n).fill(0)
   const out = []
   for (const s of seriesList) {
-    const topLine = []
-    const polyPts = []
+    const polys = []
+    const lines = []
+    let run = []
+    // Closed band per unbroken run: top L→R then bottom R→L. A hole ends the
+    // run, as the non-stacked path breaks its line, so an outage is a gap
+    // rather than a flat band bridging it.
+    const flush = () => {
+      if (run.length >= 2) {
+        const top = run.map(p => `${p.x},${p.yTop}`).join(' ')
+        const bot = [...run].reverse().map(p => `${p.x},${p.yBot}`).join(' ')
+        polys.push(`${top} ${bot}`)
+        lines.push(top)
+      }
+      run = []
+    }
     for (let i = 0; i < n; i++) {
       const raw = asArray(recGet(s, 'values'))[i]
-      const x = xOf(i, n)
       if (raw == null || !Number.isFinite(raw)) {
-        // Gap: close any open poly later by splitting — keep continuous for demo simplicity.
+        flush()
         continue
       }
+      const x = xOf(i, n)
       const lo = base[i]
       const hi = lo + Math.max(0, raw)
       base[i] = hi
       const yTop = yOf(Math.min(scale.value.hi, Math.max(scale.value.lo, hi)))
       const yBot = yOf(Math.min(scale.value.hi, Math.max(scale.value.lo, lo)))
-      topLine.push(`${x},${yTop}`)
-      polyPts.push({ x, yTop, yBot })
+      run.push({ x, yTop, yBot })
     }
-    // Build closed polygon: top L→R then bottom R→L
-    const polys = []
-    const lines = []
-    if (polyPts.length >= 2) {
-      const top = polyPts.map(p => `${p.x},${p.yTop}`).join(' ')
-      const bot = [...polyPts].reverse().map(p => `${p.x},${p.yBot}`).join(' ')
-      polys.push(`${top} ${bot}`)
-      lines.push(top)
-    }
+    flush()
     out.push({
       lines,
       areas: [],

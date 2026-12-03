@@ -505,3 +505,23 @@ describe('LineChart leftover series', () => {
     expect(() => chart({ series: { 0: { name: 'cpu', values: [1, 2] } }, unit: '%' })).not.toThrow()
   })
 })
+
+describe('LineChart stacked gaps', () => {
+  it('splits a stacked band at a missing sample instead of bridging it', () => {
+    // The non-stacked path breaks the line at a hole; the stacked path skipped
+    // the hole and drew one band straight across a sleep / outage.
+    const w = chart({
+      series: [
+        { name: 'sys', values: [20, 20, null, 20, 20] },
+        { name: 'user', values: [30, 30, null, 30, 30] },
+      ],
+      percent: true,
+      stacked: true,
+      quiet: true,
+    })
+    const polys = w.findAll('polygon')
+    expect(polys).toHaveLength(4)
+    for (const p of polys) expect(pairs(p.attributes('points'))).toHaveLength(4)
+    expect(lines(w)).toHaveLength(4)
+  })
+})
