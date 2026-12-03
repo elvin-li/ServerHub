@@ -532,7 +532,11 @@ def _https_url(port: int, hip: str) -> str | None:
                     pass
                 return f"https://{hip}:{port}"
     except urllib.error.HTTPError as e:
-        if e.code in (301, 302, 401, 403, 404, 421):
+        # The plaintext branch's rule: any 3xx/4xx after a completed TLS
+        # handshake means a web server is here; 5xx means broken.  The old
+        # (301, 302, 401, 403, 404, 421) list dropped a root answering
+        # 400/405/406/410/429 over HTTPS while plain HTTP kept its link.
+        if 300 <= e.code < 500:
             return f"https://{hip}:{port}"
     except RedirectRefused:
         # Peer spoke HTTPS and tried to 302.  That is enough to call it HTTPS
