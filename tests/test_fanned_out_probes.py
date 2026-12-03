@@ -983,6 +983,13 @@ class LaunchdDiscoveryTests(unittest.TestCase):
             mock.patch.object(self.launchd, "resolve_template", lambda u: u),
             mock.patch.object(self.launchd, "pid_exe_path", lambda pid: _PRESENT_EXE),
             mock.patch.object(self.launchd, "_http_alive", lambda port: True),
+            # The orphan check reads the shared `ps aux` table.  A readable
+            # table without the helper is "no such process"; since L48 an
+            # unreadable one (no `ps` on the test host) is "unknown", which
+            # is not what this state-machine pin is about.
+            mock.patch.object(
+                self.launchd, "pids_for_argv", lambda arguments, strict=False: []
+            ),
         ):
             started = time.time()
             items = self.launchd.discover_launchd()
