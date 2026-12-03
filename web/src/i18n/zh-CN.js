@@ -3025,7 +3025,7 @@ export default {
       group_rule_invalid: '分组规则需要目标分组，以及由字母、数字和连字符组成的标识',
       group_rule_not_found: '没有名为 {id} 的分组规则',
       no_logs: '{id} 没有日志',
-      bad_port: '端口必须是整数',
+      bad_port: '端口必须是 1 到 65535 之间的整数',
       bad_command: '启动/停止命令包含无法编码的字符',
     },
     admin: {

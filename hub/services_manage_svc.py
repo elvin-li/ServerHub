@@ -675,7 +675,10 @@ def update_override(sid: str, patch: dict) -> dict:
                 clean[k] = None
             else:
                 n = _as_int(v)
-                if n is None:
+                # Out of range is refused too: a stored 80800 made discovery
+                # probe a port nothing can listen on and flip a healthy
+                # agent to "port not responding".
+                if n is None or not 1 <= n <= 65535:
                     raise api_error("services.bad_port")
                 clean[k] = n
         elif k == "hide":

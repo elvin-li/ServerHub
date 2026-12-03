@@ -3023,7 +3023,7 @@ export default {
       group_rule_invalid: 'グループ規則には対象グループと、英数字とハイフンのスラッグが必要です',
       group_rule_not_found: '{id} というグループ規則はありません',
       no_logs: '{id} のログがありません',
-      bad_port: 'ポートは整数である必要があります',
+      bad_port: 'ポートは 1〜65535 の整数である必要があります',
       bad_command: '開始/停止コマンドにエンコードできない文字が含まれています',
     },
     admin: {

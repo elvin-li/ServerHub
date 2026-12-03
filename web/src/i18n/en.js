@@ -3029,7 +3029,7 @@ export default {
       group_rule_invalid: 'Grouping rule needs a target group and a slug of letters, digits and hyphens',
       group_rule_not_found: 'No grouping rule named {id}',
       no_logs: 'No logs for {id}',
-      bad_port: 'Port must be an integer',
+      bad_port: 'Port must be an integer from 1 to 65535',
       bad_command: 'The start/stop command contains characters that cannot be encoded',
     },
     admin: {

@@ -557,7 +557,7 @@ CODES: dict[str, tuple[int, str]] = {
     "services.group_rule_not_found": (404, "no grouping rule named {id}"),
     "services.not_found": (404, "service not found: {id}"),
     "services.no_logs": (404, "no logs for {id}"),
-    "services.bad_port": (400, "port must be an integer"),
+    "services.bad_port": (400, "port must be an integer from 1 to 65535"),
     "services.bad_command": (400, "start/stop command contains characters that cannot be encoded"),
     "jobs.already_running": (409, 'a maintenance task is already running; wait for it to finish'),
     # ── panel scheduler (user-defined cron jobs) ─────────────────────────────
