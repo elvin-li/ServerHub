@@ -370,7 +370,7 @@ class LaunchdToggleLogTailTests(unittest.TestCase):
     """POST /api/apps/autostart (launchd kind): the launchctl log render."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.agents = Path(self._tmp.name)
         (self.agents / "com.test.thing.plist").write_text(
