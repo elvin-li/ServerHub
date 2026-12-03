@@ -437,11 +437,7 @@ def _parse_batt(text: str) -> dict:
     """
     text = _as_text(text)
     source = "unknown"
-    device_name = None
-    kind = None
-    percent = None
-    charging = None
-    remaining_min = None
+    devices: list[dict] = []
 
     for line in (text or "").splitlines():
         s = line.strip()
@@ -466,36 +462,63 @@ def _parse_batt(text: str) -> dict:
             continue
         name = body.split("(id=")[0].split("\t")[0].strip()
         # The charge details follow the first TAB (or the id parenthesis).
+        details = body[len(body.split("(id=")[0].split("\t")[0]):].lower()
+        percent = None
         m = _PCT_RE.search(body)
         if m:
             try:
                 percent = max(0, min(100, int(m.group(1))))
             except ValueError:
                 percent = None
-        device_name = name or device_name
-        kind = "internal_battery" if name.lower().startswith("internalbattery") else "ups"
-        charging = ("charging" in low) and ("discharging" not in low) and ("not charging" not in low)
-        m = _REMAIN_RE.search(low)
+        charging = ("charging" in details) and ("discharging" not in details) \
+            and ("not charging" not in details)
+        remaining_min = None
+        # "h:mm remaining" is a runtime only while discharging: on wall power
+        # pmset prints the time until full ("charging; 1:20 remaining") or
+        # "charged; 0:00 remaining", which read as "≈ 0 min remaining".
+        on_wall = charging or "charged" in details or "ac attached" in details
+        m = None if on_wall else _REMAIN_RE.search(details)
         if m:
             try:
                 remaining_min = int(m.group(1)) * 60 + int(m.group(2))
                 float(remaining_min)
             except (TypeError, ValueError, OverflowError):
                 remaining_min = None
+        devices.append({
+            "name": name or None,
+            "kind": "internal_battery" if name.lower().startswith("internalbattery") else "ups",
+            "percent": percent,
+            "charging": charging,
+            "remaining": remaining_min,
+        })
+
+    # One device per row: a MacBook with a USB UPS lists both, and fields of
+    # one used to leak into the other's.  Report the device the Mac draws
+    # from; on AC (or unknown) the UPS, which is what this panel watches.
+    device = None
+    if devices:
+        want = "internal_battery" if source == "battery" else "ups"
+        matching = [d for d in devices if d["kind"] == want]
+        device = (matching or devices)[-1]
+        if device["name"] is None:
+            device["name"] = next((d["name"] for d in reversed(devices) if d["name"]), None)
+    if source == "ac" and device is not None:
+        device["remaining"] = None
 
     # A UPS device implies UPS wall-power semantics even when pmset words the
     # source line as generic "Battery Power".
     on_battery = source in ("battery", "ups")
+    present = device is not None and device["name"] is not None
     return {
-        "present": device_name is not None,
-        "kind": kind,
-        "name": device_name,
+        "present": present,
+        "kind": device["kind"] if device else None,
+        "name": device["name"] if device else None,
         "source": source,
         "on_ac": source == "ac",
         "on_battery": on_battery,
-        "battery_percent": percent,
-        "charging": charging if device_name else None,
-        "time_remaining_min": remaining_min,
+        "battery_percent": device["percent"] if device else None,
+        "charging": device["charging"] if present else None,
+        "time_remaining_min": device["remaining"] if device else None,
     }
 
 
