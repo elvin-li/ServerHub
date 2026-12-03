@@ -1605,10 +1605,20 @@ def start_test(device: str, kind: str) -> dict:
         # the operator had already typed the admin password.
         ok = False
         message = ""
+        admin_error = ""
         # _isa: a ``__class__``-property bomb result detonated the bare
         # gate itself — a raw 500 on POST /api/smart/test after the
         # operator had already typed the admin password.
         if _isa(admin, dict):
+            # The sheet's own outcome (password_required, cancelled, …) must
+            # reach the route: dropping it answered admin.failed and the SPA
+            # never opened its password dialog for a manual self-test.
+            try:
+                admin_error = _schedule_text(dict.get(admin, "error")).strip()[:64]
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                admin_error = ""
             try:
                 ok = bool(dict.get(admin, "ok"))
             except _CONTROL_FLOW:
@@ -1626,8 +1636,12 @@ def start_test(device: str, kind: str) -> dict:
                 raise
             except BaseException:
                 message = ""
+        if not ok and admin_error == "password_required":
+            # Not a test run: the SPA asks for the password and retries.
+            return {"ok": False, "error": admin_error, "device": node}
     else:
         ok = True
+        admin_error = ""
         message = (_as_text(out) or _as_text(err)).strip()
 
     _append_history({
@@ -1639,13 +1653,16 @@ def start_test(device: str, kind: str) -> dict:
         "message": message[-300:],
     })
     invalidate()
-    return {
+    answer = {
         "ok": ok,
         "device": node,
         "kind": test,
         "estimated_minutes": _KIND_HINT_MINUTES.get(test),
         "message": message[-300:],
     }
+    if not ok:
+        answer["error"] = admin_error or "failed"
+    return answer
 
 
 def abort_test(device: str) -> dict:
