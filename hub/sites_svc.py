@@ -33,6 +33,7 @@ from pathlib import Path
 
 from hub import nginx_svc
 from hub.errors import api_error
+from hub.msg_i18n import text_keys
 from hub.paths import DOCKER, user_home
 from hub.util import read_text_capped, sh, ttl_memo
 
@@ -626,22 +627,34 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
                     present = False
                 site["status"] = "ok" if present else "warn"
                 site["detail"] = f"service {service}" + ("" if present else " · socket missing")
+                site.update(text_keys(
+                    "service" if present else "service_socket_missing",
+                    field="detail", service=service,
+                ))
             else:
                 # http_status:NNN, hello_world and bastion are served by
                 # cloudflared itself; anything else unknown stays a warning.
                 builtin = kind.startswith("http_status") or kind in ("hello_world", "bastion")
                 site["status"] = "ok" if builtin else "warn"
                 site["detail"] = f"service {service}"
+                site.update(text_keys("service", field="detail", service=service))
         if "*" in hostname:
             # A wildcard rule matches many names but none is a link to open.
             site["actions"] = [a for a in site["actions"] if a != "open"]
             site["url"] = ""
             site["urls"] = []
             site["detail"] = "wildcard hostname · " + site["detail"]
+            if site.get("detail_key") in ("bemsg.service", "bemsg.service_socket_missing"):
+                site["detail_key"] = site["detail_key"].replace("bemsg.", "bemsg.wildcard_")
+            else:
+                site.pop("detail_key", None)
+                site.pop("params", None)
         if after_catch_all:
             site["_probe"] = None
             site["status"] = "warn"
             site["detail"] = "listed after the catch-all rule; cloudflared never routes it"
+            site.pop("detail_key", None)
+            site.pop("params", None)
         sites.append(site)
     return sites
 

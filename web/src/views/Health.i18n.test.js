@@ -38,6 +38,17 @@ const CHECKS = [
     name: 'Immich Server container', name_key: 'healthchk.immich_server_name',
     detail: 'Up 3 hours (healthy)', fix: '',
   },
+  {
+    id: 'workers', ok: false, level: 'error',
+    name: 'Panel background workers', name_key: 'healthchk.workers_name',
+    detail: 'alerter: thread died; sampler: last tick 120s ago (interval 60s)',
+    detail_items: [
+      { detail_key: 'healthchk.workers_died', params: { name: 'alerter', age: '0', interval: '0' } },
+      { detail_key: 'healthchk.workers_stale', params: { name: 'sampler', age: '120', interval: '60' } },
+    ],
+    fix: 'Restart the ServerHub panel LaunchAgent (launchctl kickstart)', fix_key: 'healthchk.workers_fix',
+    params: { n: '4' },
+  },
   { id: 'old', ok: true, level: 'ok', name: 'Row from an old panel', detail: 'fine', fix: '' },
 ]
 
@@ -68,6 +79,7 @@ describe('Health rows in the panel language', () => {
     expect(text).toContain('Clean up large files / Docker images, or expand storage')
     expect(text).toContain('System Nginx gateway')
     expect(text).toContain('Up 3 hours (healthy)')
+    expect(text).toContain('alerter: thread died; sampler: last tick 120s ago (interval 60s)')
     w.unmount()
   })
 
@@ -102,6 +114,18 @@ describe('Health rows in the panel language', () => {
     const w = await render('zh-CN')
     expect(w.text()).not.toContain('Up 3 hours (healthy)')
     expect(w.text()).toContain('3 小时')
+    w.unmount()
+  })
+})
+
+describe('Panel background workers detail', () => {
+  it.each([
+    ['zh-CN', 'alerter：线程已终止; sampler：上次心跳 120 秒前（间隔 60 秒）'],
+    ['ja', 'alerter: スレッドが終了しました; sampler: 最後のティックは 120 秒前（間隔 60 秒）'],
+  ])('rebuilds one line per problem in %s', async (locale, line) => {
+    const w = await render(locale)
+    expect(w.text()).toContain(line)
+    expect(w.text()).not.toContain('thread died')
     w.unmount()
   })
 })

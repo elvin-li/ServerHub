@@ -53,7 +53,7 @@
             </td>
             <td>
               <span class="badge" :class="badgeClass(s.status)">{{ t(STATUS_KEYS[s.status]) }}</span>
-              <div v-if="s.detail" class="sub" style="font-size:11px">{{ finiteText(s.detail, '') }}</div>
+              <div v-if="detailText(s)" class="sub" style="font-size:11px">{{ detailText(s) }}</div>
             </td>
             <td class="col-hide-m">{{ sourceLabel(s.source) }}</td>
             <td class="mono col-hide-m" style="font-size:11px">
@@ -90,6 +90,7 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { getSiteConfig, getSites, reloadNginx, testNginx } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteN, finiteText, recGet } from '../lib/finite'
+import { backendText } from '../lib/backendText'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -133,6 +134,13 @@ function text(v) {
   return finiteText(v, '')
 }
 
+const backendMsg = backendText(t)
+
+/** The detail line in the page language (`detail_key` + `params`), else the English `detail`. */
+function detailText(s) {
+  return text(backendMsg(s.rec, 'detail'))
+}
+
 /** One display row from a raw site record; every field is checked, since the
  *  payload is discovered from arbitrary config files. */
 function normalize(raw) {
@@ -153,6 +161,7 @@ function normalize(raw) {
     port,
     status: STATUSES.includes(status) ? status : 'unknown',
     detail: text(recGet(r, 'detail')),
+    rec: r,
     backend: [root, upstream].filter(Boolean).join(' · '),
     config: text(recGet(r, 'config_path')),
     names: asArray(recGet(r, 'server_names')).map(text).filter(Boolean),
@@ -176,7 +185,7 @@ const shown = computed(() => {
   return sites.value.filter((s) => {
     if (source.value && s.source !== source.value) return false
     if (!q) return true
-    return [s.name, s.url, s.host, s.backend, s.config, s.detail, String(s.port ?? ''), ...s.names]
+    return [s.name, s.url, s.host, s.backend, s.config, detailText(s), String(s.port ?? ''), ...s.names]
       .some((v) => v && v.toLowerCase().includes(q))
   })
 })
@@ -242,7 +251,7 @@ async function testConf() {
   try {
     const j = asRecord(await testNginx())
     if (!pageAlive) return
-    msg.value = text(recGet(j, 'message'))
+    msg.value = text(backendMsg(j, 'message'))
     toast(recGet(j, 'ok') ? '✅ ' + t('sites.conf_valid') : '❌ ' + t('sites.conf_invalid'))
   } catch (e) {
     if (!pageAlive) return
@@ -258,7 +267,7 @@ async function reloadConf() {
   try {
     const j = asRecord(await reloadNginx())
     if (!pageAlive) return
-    msg.value = text(recGet(j, 'message'))
+    msg.value = text(backendMsg(j, 'message'))
     toast(recGet(j, 'ok') ? '✅ ' + t('common.reloaded') : '❌ ' + t('common.reload_failed'))
     void load(true)
   } catch (e) {

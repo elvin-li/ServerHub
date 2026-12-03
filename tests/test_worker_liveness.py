@@ -70,6 +70,26 @@ class RegistryTests(_Registry):
         self.assertEqual(len(problems), 1)
         self.assertIn("w-stuck: last tick", problems[0])
 
+    def test_problem_items_are_the_structured_form_of_problems(self):
+        worker_health.register("w-dead", 60, thread=_FakeThread(alive=False))
+        worker_health.register("w-stuck", 10, thread=_FakeThread(alive=True))
+        worker_health.register("w-fine", 60, thread=_FakeThread(alive=True))
+        now = time.time() + 10 * worker_health.STALE_AFTER + 1
+        items = worker_health.problem_items(now=now)
+        by_name = {i["name"]: i for i in items}
+        self.assertEqual(set(by_name), {"w-dead", "w-stuck"})
+        self.assertEqual(by_name["w-dead"]["kind"], "died")
+        stuck = by_name["w-stuck"]
+        self.assertEqual((stuck["kind"], stuck["interval"]), ("stale", 10))
+        self.assertGreaterEqual(stuck["age"], 30)
+        # problems() is exactly these items as English lines.
+        self.assertEqual(worker_health.problems(now=now),
+                         [worker_health.problem_text(i) for i in items])
+        self.assertEqual(worker_health.problem_text(by_name["w-dead"]), "w-dead: thread died")
+        self.assertRegex(worker_health.problem_text(stuck),
+                         r"^w-stuck: last tick \d+s ago \(interval 10s\)$")
+        self.assertEqual(worker_health.problem_items(rows=[]), [])
+
     def test_beat_resets_staleness(self):
         worker_health.register("w", 10, thread=_FakeThread(alive=True))
         worker_health._workers["w"]["beat"] = time.time() - 3600
@@ -119,6 +139,42 @@ class HealthCheckRowTests(_Registry):
         self.assertEqual(row["level"], "error")
         self.assertIn("alert-engine: thread died", row["detail"])
         self.assertTrue(row["fix"])
+
+    def test_problem_rows_carry_one_key_per_problem(self):
+        worker_health.register("alerter", 300, thread=_FakeThread(alive=False))
+        worker_health.register("sampler", 10, thread=_FakeThread(alive=True))
+        worker_health._workers["sampler"]["beat"] = time.time() - 3600
+        row = health_svc._worker_checks()[0]
+        items = row["detail_items"]
+        self.assertEqual([i["detail_key"] for i in items],
+                         ["healthchk.workers_died", "healthchk.workers_stale"])
+        self.assertEqual(items[0]["params"], {"name": "alerter", "age": "0", "interval": "0"})
+        self.assertEqual(items[1]["params"]["name"], "sampler")
+        self.assertEqual(items[1]["params"]["interval"], "10")
+        # The English line stays as it was.
+        self.assertTrue(row["detail"].startswith("alerter: thread died; sampler: last tick "))
+
+    def test_healthy_row_has_no_items(self):
+        worker_health.register("alerter", 300, thread=_FakeThread(alive=True))
+        self.assertNotIn("detail_items", health_svc._worker_checks()[0])
+
+    def test_items_that_disagree_with_the_english_lines_are_dropped(self):
+        worker_health.register("alerter", 300, thread=_FakeThread(alive=False))
+        with mock.patch.object(worker_health, "problems", return_value=["other: thread died"]):
+            row = health_svc._worker_checks()[0]
+        self.assertEqual(row["detail"], "other: thread died")
+        self.assertNotIn("detail_items", row)
+
+    def test_a_failing_items_read_keeps_the_row(self):
+        worker_health.register("alerter", 300, thread=_FakeThread(alive=False))
+        # problems() reads the items first (fine); the key builder's own read fails.
+        first = worker_health.problem_items()
+        with mock.patch.object(worker_health, "problem_items",
+                               side_effect=[first, RuntimeError("boom")]):
+            row = health_svc._worker_checks()[0]
+        self.assertFalse(row["ok"])
+        self.assertIn("alerter: thread died", row["detail"])
+        self.assertNotIn("detail_items", row)
 
     def test_collect_checks_includes_the_worker_row(self):
         """Pin the wiring: the snapshot builder must render worker liveness.

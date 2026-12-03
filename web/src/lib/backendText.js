@@ -38,9 +38,32 @@ export function healthRowText(t, errText = (v) => v) {
   const docker = dockerStatusLabel(t)
   return (row, field) => {
     const out = text(row, field)
-    if (field === 'detail' && !recGet(row, 'detail_key') && String(recGet(row, 'id')).startsWith('immich_ct_')) {
-      return docker(out)
+    if (field === 'detail' && !recGet(row, 'detail_key')) {
+      if (String(recGet(row, 'id')).startsWith('immich_ct_')) return docker(out)
+      const joined = itemsText(t, row)
+      if (joined !== null) return joined
     }
     return out
   }
+}
+
+/**
+ * A detail made of several problems ("Panel background workers": one line per
+ * dead or stale thread) arrives as `detail_items`, each `{detail_key, params}`.
+ * The English detail is those lines joined with "; " and cut at 160 characters;
+ * this rebuilds it the same way in the page language. Returns null (show the
+ * English detail) when there are no items or one of the keys is unknown.
+ */
+function itemsText(t, row) {
+  const items = recGet(row, 'detail_items')
+  if (!Array.isArray(items) || !items.length) return null
+  const parts = []
+  for (const item of items) {
+    const key = recGet(item, 'detail_key')
+    if (typeof key !== 'string' || !key) return null
+    const part = t(key, asRecord(recGet(item, 'params')))
+    if (part === key) return null
+    parts.push(part)
+  }
+  return parts.join('; ').slice(0, 160)
 }

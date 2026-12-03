@@ -22,6 +22,7 @@ from xml.parsers.expat import ExpatError
 
 from hub.config import cfg
 from hub.host_address import host_ip, resolve_value, url_host
+from hub.msg_i18n import text_keys
 from hub.macos_admin import run_admin, run_admin_sequence
 from hub.paths import BASE, STATE_ROOT, user_home
 from hub.util import fan_out, iter_capped_lines, port_open, safe_json_loads, sh, ttl_memo, utf8_env
@@ -1164,6 +1165,9 @@ def file_services() -> list[dict]:
         service["url"] = links.get(service["name"], f"http://{url_host(host)}:{service['port']}")
         service["state"] = "ok" if up else "down"
         service["detail"] = f"port :{service['port']} " + ("reachable" if up else "unreachable")
+        service.update(text_keys(
+            "port_reachable" if up else "port_unreachable", field="detail", port=service["port"],
+        ))
     return services
 
 

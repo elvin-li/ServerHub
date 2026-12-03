@@ -521,12 +521,30 @@ def _pull_guarded(rows) -> list:
     return collected
 
 
+def problem_text(item: dict) -> str:
+    """The English line for one :func:`problem_items` entry."""
+    if item["kind"] == "died":
+        return f"{item['name']}: thread died"
+    return f"{item['name']}: last tick {item['age']}s ago (interval {item['interval']}s)"
+
+
 def problems(now: float | None = None, rows: list[dict] | None = None) -> list[str]:
     """Human-readable descriptions of dead or stale workers (empty = healthy).
 
     *rows* reuses a :func:`snapshot` already taken by the caller so health
     cannot report ``N worker threads ticking`` from one read and a dead-thread
     line from a second read that raced with unregister.
+    """
+    return [problem_text(item) for item in problem_items(now, rows)]
+
+
+def problem_items(now: float | None = None, rows: list[dict] | None = None) -> list[dict]:
+    """The same dead / stale workers as :func:`problems`, one dict each.
+
+    ``{"name", "kind": "died" | "stale", "age", "interval"}``; ``age`` and
+    ``interval`` are whole seconds and only meaningful for ``stale``.  Lets a
+    caller put its own wording (a dictionary key and parameters) on each
+    problem; :func:`problem_text` renders the English line.
     """
     if rows is None:
         rows = snapshot(now)
@@ -579,11 +597,11 @@ def problems(now: float | None = None, rows: list[dict] | None = None) -> list[s
             raw_name = _mapping_get(w, "name")
             name = (_utf8_text(raw_name) if raw_name is not None else "") or "?"
             if not _truthy(_mapping_get(w, "alive")):
-                out.append(f"{name}: thread died")
+                out.append({"name": name, "kind": "died", "age": 0, "interval": 0})
             elif _truthy(_mapping_get(w, "stale")):
                 age = int(_finite_beat(_mapping_get(w, "age_sec")))
                 interval = int(_finite_beat(_mapping_get(w, "interval")))
-                out.append(f"{name}: last tick {age}s ago (interval {interval}s)")
+                out.append({"name": name, "kind": "stale", "age": age, "interval": interval})
         except _CONTROL_FLOW:
             raise
         except BaseException:
