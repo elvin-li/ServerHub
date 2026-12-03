@@ -360,6 +360,10 @@ def api_wireguard_interface(body: WgInterfaceBody, request: Request):
     return raise_for_admin_result(result)
 
 
+#: run_admin answers the SPA can act on (password dialog, a cancelled prompt).
+_ADMIN_PASSTHROUGH = frozenset({"password_required", "password_incorrect", "cancelled"})
+
+
 @router.post("/api/wireguard/sync")
 def api_wireguard_sync(request: Request):
     """Reload the running interface from disk without dropping live tunnels."""
@@ -373,6 +377,13 @@ def api_wireguard_sync(request: Request):
         ok=bool(result.get("ok")),
     )
     if not result.get("ok"):
+        # The administrator-password answers pass through as their admin.*
+        # codes, as /interface already does: folded into wg.sync_failed the
+        # SPA never opened its password dialog, so on a host without the
+        # sudoers rule this reload could never succeed.
+        error = result.get("error")
+        if type(error) is str and error in _ADMIN_PASSTHROUGH:
+            return raise_for_admin_result(result)
         raise api_error("wg.sync_failed")
     return result
 
@@ -449,4 +460,9 @@ def api_wireguard_remediate(body: WgRemediateBody, request: Request):
         # A leftover node occupying a staging file under data/ is a coded
         # 503 naming the path, not a raw IsADirectoryError 500.
         "stage_write_failed": "wg.write_failed",
+        # Refusals from install_nat/remove_nat before any privileged step ran;
+        # they used to fall through to admin.failed (500).
+        "no_egress": "wg.no_egress",
+        "pf_conf_unreadable": "wg.pf_conf_unreadable",
+        "pf_conf_invalid": "wg.pf_conf_invalid",
     })

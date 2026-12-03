@@ -117,6 +117,11 @@ class NetworkResilienceTests(unittest.TestCase):
             patch.object(network_svc, "_wired_devices", return_value=[{"device": "en7"}]),
             patch.object(network_svc, "_probe_wired_device", return_value=probe),
             patch.object(network_svc, "wifi_power_status", return_value={"ok": True, "on": True, "device": "en0"}),
+            # Wired first in the order: the real listing would make this
+            # depend on the host's own service order.
+            patch.object(network_svc, "_network_service_order_entries", return_value=[
+                {"order": 1, "name": "LAN", "disabled": False, "port": "LAN", "device": "en7"},
+            ]),
             patch.object(network_svc, "set_wifi_power", return_value={"ok": True}) as set_power,
         ):
             first = network_svc.network_failover_tick()

@@ -1034,9 +1034,36 @@ def _write_token(token: str) -> Path:
         secure_io.replace_secret_text(TOKEN_FILE, token + "\n")
     except OSError:
         # A directory occupying tunnel.token, or a file occupying STATE_DIR,
-        # used to 500 POST /start-token.
-        raise api_error("cloudflared.no_token")
+        # used to 500 POST /start-token; then it answered the 400 "no token
+        # saved yet", which blamed the operator for a disk problem.
+        raise api_error("cloudflared.token_write_failed", path=str(TOKEN_FILE))
     return TOKEN_FILE
+
+
+def _start_new_token(token: str) -> dict:
+    """Write *token*, load the agent, and put the previous token back on failure.
+
+    The token file used to be overwritten before the bootstrap, so a new
+    connector token that then died (revoked, other account) booted the job
+    out *and* destroyed the only copy of the token that worked: Restart had
+    nothing to bring back.  On a confirmed failed start the previous token is
+    restored (the job stays unloaded, as before); an unconfirmed start leaves
+    the new job loaded and keeps its token.
+    """
+    previous = _read_saved_token()
+    _write_token(token)
+    _write_launchagent_token()
+    r = _launchctl_bootstrap()
+    if (r.get("ok") or r.get("unconfirmed") or not previous
+            or previous == _normalize_token(token)):
+        return r
+    try:
+        secure_io.replace_secret_text(TOKEN_FILE, previous + "\n")
+    except OSError:
+        return r
+    note = "the previous token was kept; Restart brings the previous tunnel back"
+    msg = _as_text(r.get("message") or "")
+    return {**r, "message": f"{msg} ({note})" if msg else note}
 
 
 def _launch_env() -> dict[str, str]:
@@ -1545,9 +1572,7 @@ def start_with_tunnel(tunnel: str) -> dict:
     """Fetch token for tunnel name/uuid and start LaunchAgent."""
     tunnel = _tunnel_argv(tunnel)
     token = fetch_token(tunnel)
-    _write_token(token)
-    _write_launchagent_token()
-    r = _launchctl_bootstrap()
+    r = _start_new_token(token)
     _raise_if_start_failed(r)
     # Scrub before the read-modify-write: a dict-subclass ``update`` bomb
     # from the _load_state seam used to 500 POST /start after the tunnel
@@ -1574,9 +1599,7 @@ def start_with_token(token: str, label: str | None = None) -> dict:
     # ``__bool__`` / ``strip`` bomb from an in-process caller (the HTTP route
     # is pydantic-typed) and 500'd after the tunnel was already up.
     label_text = str.strip(_as_text(label))
-    _write_token(token)
-    _write_launchagent_token()
-    r = _launchctl_bootstrap()
+    r = _start_new_token(token)
     _raise_if_start_failed(r)
     # Scrub before the read-modify-write: a dict-subclass ``update`` bomb
     # from the _load_state seam used to 500 POST /start-token after the
@@ -1610,10 +1633,13 @@ def stop() -> dict:
             except BaseException:
                 pass
     time.sleep(0.5)
+    # One liveness read for the whole answer: three separate probes could
+    # disagree under load and answer ok=true beside running=true.
+    running = _is_running()
     return {
-        "ok": not _is_running(),
-        "message": "Stopped" if not _is_running() else "Stop signal sent; the process may still be exiting",
-        "running": _is_running(),
+        "ok": not running,
+        "message": "Stopped" if not running else "Stop signal sent; the process may still be exiting",
+        "running": running,
     }
 
 
@@ -1725,7 +1751,17 @@ def logs(lines: int = 120) -> dict:
 
 def uninstall_service() -> dict:
     """Stop agent and remove ServerHub-managed plist/token (keep cert & brew)."""
-    stop()
+    stopped = stop()
+    if not (_safe_isinstance(stopped, dict) and dict.get(stopped, "ok") is True):
+        # The tunnel is still up.  Removing its plist and token now used to
+        # answer ok "Stopped and removed" while the tunnel kept serving, with
+        # no plist left for the panel to stop or restart it through.  Nothing
+        # is removed; the caller can retry once the process has exited.
+        return {
+            "ok": False,
+            "message": "The tunnel is still running; nothing was removed. Stop it and retry.",
+            "running": True,
+        }
     login_stopped = _terminate_login_process()
     removed = []
     for p in (PLIST, TOKEN_FILE, LOGIN_URL_FILE):

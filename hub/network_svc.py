@@ -767,12 +767,25 @@ def _service_actions(name: str, info: dict, disabled: bool) -> list:
     return acts
 
 
+def _write_message(rc, out, err, timeout: int, ok_text: str) -> str:
+    """The answer text for a networksetup write.
+
+    ``sh`` reports a timeout as the bare word "timeout", which the Network page
+    toasted as is.  networksetup is killed at the deadline, possibly after
+    configd committed the change, so the text says it may have landed.
+    """
+    if _as_rc(rc) == -1 and _as_text(err).strip() == "timeout" and not _as_text(out).strip():
+        return (f"networksetup timed out after {timeout}s; the change may have been "
+                "applied, refresh to see the current state")
+    return out or err or (ok_text if _as_rc(rc) == 0 else f"exit {rc}")
+
+
 def set_service_dhcp(service: str) -> dict:
     service = _validate_service(service)
     rc, out, err = _sh([NS, "-setdhcp", service], timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("Switched to DHCP" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Switched to DHCP")}
 
 
 def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> dict:
@@ -790,7 +803,7 @@ def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> 
     rc, out, err = _sh(args, timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("Static IP configured" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Static IP configured")}
 
 
 def _valid_dns_server(value: str) -> bool:
@@ -815,7 +828,7 @@ def set_service_dns(service: str, servers: list[str] | None = None) -> dict:
         rc, out, err = _sh([NS, "-setdnsservers", service, *servers], timeout=10)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("DNS updated" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 10, "DNS updated")}
 
 
 def _wifi_devices() -> list[str]:
@@ -892,7 +905,7 @@ def set_wifi_power(on: bool) -> dict:
         "ok": rc == 0,
         "on": on if rc == 0 else None,
         "device": device,
-        "message": out or err or f"Wi-Fi {arg}",
+        "message": _write_message(rc, out, err, 10, f"Wi-Fi {arg}"),
     }
 
 
@@ -907,7 +920,7 @@ def set_service_enabled(service: str, enabled: bool) -> dict:
     _bust()
     return {
         "ok": rc == 0,
-        "message": out or err or (f"{'Enabled' if enabled else 'Disabled'} {service}"),
+        "message": _write_message(rc, out, err, 15, f"{'Enabled' if enabled else 'Disabled'} {service}"),
     }
 
 
@@ -942,7 +955,7 @@ def set_service_order(services: list[str]) -> dict:
     return {
         "ok": rc == 0,
         "order": cleaned,
-        "message": out or err or ("Service order updated" if rc == 0 else f"exit {rc}"),
+        "message": _write_message(rc, out, err, 20, "Service order updated"),
     }
 
 
@@ -1082,6 +1095,23 @@ def switch_profile(profile: str) -> dict:
         steps.append(step)
         logs.append(f"{label}: {result.get('message') or ''}".rstrip())
 
+    def _disable_unless_stranded(labels: list[str], services: list[dict]) -> None:
+        """Disable the other link only once every step bringing the kept one up worked.
+
+        The *_only profiles used to disable first and report later: a failed
+        enable (or, for wifi_only, a radio that would not power on) left the
+        Mac with no enabled link at all, this panel unreachable with it.
+        """
+        if any(step.get("ok") is False and step.get("critical", True) for step in steps):
+            for label in labels:
+                record(label, {
+                    "ok": False,
+                    "message": "skipped: the link this profile keeps did not come up",
+                })
+            return
+        for label, service in zip(labels, services):
+            record(label, set_service_enabled(service["name"], False))
+
     missing_kind = None
     if profile in ("ethernet", "wired", "lan", "ethernet_only", "wired_only") and not eth:
         missing_kind = "wired"
@@ -1108,8 +1138,7 @@ def switch_profile(profile: str) -> dict:
         order_names = [s["name"] for s in eth] + [s["name"] for s in other] + [s["name"] for s in wifi]
         for s in eth:
             record(f"enable {s['name']}", set_service_enabled(s["name"], True))
-        for s in wifi:
-            record(f"disable {s['name']}", set_service_enabled(s["name"], False))
+        _disable_unless_stranded([f"disable {s['name']}" for s in wifi], wifi)
     elif profile in ("wifi", "wireless"):
         order_names = [s["name"] for s in wifi] + [s["name"] for s in eth] + [s["name"] for s in other]
         for s in wifi:
@@ -1119,9 +1148,10 @@ def switch_profile(profile: str) -> dict:
         order_names = [s["name"] for s in wifi] + [s["name"] for s in other] + [s["name"] for s in eth]
         for s in wifi:
             record(f"enable {s['name']}", set_service_enabled(s["name"], True))
-        for s in eth:
-            record(f"disable {s['name']}", set_service_enabled(s["name"], False))
-        record("enable Wi-Fi radio", set_wifi_power(True), critical=False)
+        # Critical here, and before Ethernet goes away: Wi-Fi is the only link
+        # this profile keeps, so a radio that stays off strands the host.
+        record("enable Wi-Fi radio", set_wifi_power(True))
+        _disable_unless_stranded([f"disable {s['name']}" for s in eth], eth)
     else:
         raise api_error("network.bad_profile")
 
@@ -2005,13 +2035,20 @@ def network_failover_tick(force: bool = False) -> dict:
         action = None
         action_result = None
 
+        wifi_preferred = False
         if healthy:
             _failover_state["wired_successes"] += 1
             _failover_state["wired_failures"] = 0
             threshold_met = force or _failover_state["wired_successes"] >= conf["recover_threshold"]
             if conf["power_save_wifi"] and wifi.get("on") is True and threshold_met:
-                action = "wifi_off"
-                action_result = set_wifi_power(False)
+                # Power-saving the radio is for a wired-preferred order.  When
+                # the user put Wi-Fi first (the wifi / wifi_only profiles turn
+                # it on and move it up), switching it off here silently undid
+                # that choice on the next tick.
+                wifi_preferred = _wifi_preferred(_as_text(wifi.get("device")))
+                if not wifi_preferred:
+                    action = "wifi_off"
+                    action_result = set_wifi_power(False)
             mode = "wired"
         else:
             _failover_state["wired_failures"] += 1
@@ -2039,6 +2076,7 @@ def network_failover_tick(force: bool = False) -> dict:
             "action_result": action_result,
             "wired_failures": _failover_state["wired_failures"],
             "wired_successes": _failover_state["wired_successes"],
+            "wifi_preferred": wifi_preferred,
         }
         _failover_state.update(
             mode=mode,
@@ -2046,6 +2084,31 @@ def network_failover_tick(force: bool = False) -> dict:
             last_result=result,
         )
         return result
+
+
+def _wifi_preferred(wifi_device: str) -> bool:
+    """True when *wifi_device* backs the first enabled service in the order.
+
+    Disabled services, the junk kinds :func:`preferred_active_device` also
+    skips (iPhone USB, Thunderbolt Bridge, modems) and device-less services
+    (VPNs) do not count.  An unreadable order answers False, so the power-save
+    behaviour is unchanged when the order cannot be read.
+    """
+    if not wifi_device:
+        return False
+    try:
+        entries = _network_service_order_entries()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+    for s in _rows(entries):
+        if not _isinst(s, dict) or _truthy(_mapping_get(s, "disabled")) or _is_junk_service(s):
+            continue
+        device = _as_text(_mapping_get(s, "device")).strip()
+        if device:
+            return device == wifi_device
+    return False
 
 
 def network_failover_status() -> dict:

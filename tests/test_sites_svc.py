@@ -400,3 +400,148 @@ class ApiTests(_TmpTree):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloudflaredRealShapeTests(_TmpTree):
+    """Config shapes a hand-written ``config.yml`` really has (made-up hosts)."""
+
+    def test_comments_anchors_merge_keys_and_origin_request(self):
+        path = _write(self.root, "config.yml", """\
+# managed by hand
+tunnel: 00000000-0000-0000-0000-000000000000   # uuid
+credentials-file: /nonexistent/creds.json
+originRequest: &defaults
+  connectTimeout: 10s
+  noTLSVerify: true
+x-local: &local
+  originRequest:
+    <<: *defaults
+    httpHostHeader: internal.lan
+ingress:
+  # the panel
+  - hostname: panel.example.com
+    service: http://127.0.0.1:8086   # loopback
+    <<: *local
+  - hostname: photos.example.com
+    originRequest:
+      <<: *defaults
+      originServerName: photos.example.com
+    service: https://192.168.1.20:2283
+  - service: http_status:404
+""")
+        sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+        self.assertEqual(set(sites), {"panel.example.com", "photos.example.com"})
+        self.assertEqual(sites["panel.example.com"]["_probe"], ("127.0.0.1", 8086, False, None))
+        self.assertEqual(sites["photos.example.com"]["_probe"], ("192.168.1.20", 2283, True, None))
+
+    def test_http_upstream_without_a_port_uses_the_scheme_default(self):
+        # cloudflared dials :80 / :443 for a portless http(s) origin; the parser
+        # used to read it as "no port", skip the probe and flag a valid rule warn.
+        path = _write(self.root, "config.yml", """\
+ingress:
+  - hostname: a.example.com
+    service: http://localhost
+  - hostname: b.example.com
+    service: https://192.168.1.9/
+  - service: http_status:404
+""")
+        sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+        self.assertEqual(sites["a.example.com"]["_probe"], ("127.0.0.1", 80, False, None))
+        self.assertEqual(sites["b.example.com"]["_probe"], ("192.168.1.9", 443, True, None))
+        self.assertEqual(sites["a.example.com"]["status"], "unknown")
+
+    def test_rules_after_the_catch_all_are_not_reported_as_served(self):
+        # cloudflared matches top to bottom and stops at the first rule without
+        # hostname/path; anything below it never receives traffic (cloudflared
+        # refuses such a config outright).
+        path = _write(self.root, "config.yml", """\
+ingress:
+  - hostname: live.example.com
+    service: http://localhost:8080
+  - service: http_status:404
+  - hostname: dead.example.com
+    service: http://localhost:9090
+""")
+        sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+        self.assertEqual(sites["live.example.com"]["_probe"][1], 8080)
+        dead = sites["dead.example.com"]
+        self.assertIsNone(dead["_probe"])
+        self.assertEqual(dead["status"], "warn")
+        self.assertIn("catch-all", dead["detail"])
+
+    def test_wildcard_star_hostname_counts_as_catch_all(self):
+        path = _write(self.root, "config.yml", """\
+ingress:
+  - hostname: "*"
+    service: http://localhost:1
+  - hostname: after.example.com
+    service: http://localhost:2
+""")
+        sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+        self.assertNotIn("*", sites)
+        self.assertEqual(sites["after.example.com"]["status"], "warn")
+
+    def test_path_only_rule_is_not_a_catch_all(self):
+        path = _write(self.root, "config.yml", """\
+ingress:
+  - path: ^/static/
+    service: http://localhost:3000
+  - hostname: kept.example.com
+    service: http://localhost:4000
+  - service: http_status:404
+""")
+        sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+        self.assertEqual(sites["kept.example.com"]["_probe"][1], 4000)
+
+
+class CloudflaredServiceKindTests(_TmpTree):
+    """Origin kinds a real ingress uses besides http(s)://host:port."""
+
+    def _sites(self, body):
+        path = _write(self.root, "config.yml", "ingress:\n" + body + "  - service: http_status:404\n")
+        return {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+
+    def test_portless_ssh_rdp_smb_use_their_default_ports(self):
+        sites = self._sites(
+            "  - hostname: ssh.example.com\n    service: ssh://localhost\n"
+            "  - hostname: rdp.example.com\n    service: rdp://192.168.1.30\n"
+            "  - hostname: smb.example.com\n    service: smb://192.168.1.31\n"
+        )
+        self.assertEqual(sites["ssh.example.com"]["_probe"][:2], ("127.0.0.1", 22))
+        self.assertEqual(sites["rdp.example.com"]["_probe"][:2], ("192.168.1.30", 3389))
+        self.assertEqual(sites["smb.example.com"]["_probe"][:2], ("192.168.1.31", 445))
+
+    def test_built_in_services_are_not_flagged(self):
+        sites = self._sites(
+            "  - hostname: hello.example.com\n    service: hello_world\n"
+            "  - hostname: jump.example.com\n    service: bastion\n"
+        )
+        for host in ("hello.example.com", "jump.example.com"):
+            self.assertEqual(sites[host]["status"], "ok", host)
+            self.assertIsNone(sites[host]["_probe"])
+
+    def test_unix_socket_origin_is_checked_on_disk(self):
+        sock_path = self.root / "app.sock"
+        import socket as _socket
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        try:
+            srv.bind(str(sock_path))
+        except OSError:
+            srv.close()
+            self.skipTest("cannot bind a unix socket here")
+        self.addCleanup(srv.close)
+        sites = self._sites(
+            f"  - hostname: up.example.com\n    service: unix:{sock_path}\n"
+            f"  - hostname: gone.example.com\n    service: unix:{self.root / 'none.sock'}\n"
+        )
+        self.assertEqual(sites["up.example.com"]["status"], "ok")
+        self.assertEqual(sites["gone.example.com"]["status"], "warn")
+        self.assertIsNone(sites["up.example.com"]["_probe"])
+
+    def test_wildcard_hostname_is_listed_without_an_open_link(self):
+        sites = self._sites("  - hostname: \"*.wild.example.com\"\n    service: http://localhost:9000\n")
+        site = sites["*.wild.example.com"]
+        self.assertNotIn("open", site["actions"])
+        self.assertFalse(site["url"])  # the Sites page links on url
+        self.assertEqual(site["_probe"][1], 9000)
+        self.assertIn("wildcard", site["detail"])

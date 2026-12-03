@@ -349,6 +349,11 @@ CODES: dict[str, tuple[int, str]] = {
     # the whole repair — a dependency problem, not an input one, hence 503.
     "wg.write_failed": (503, "could not write {path}; remove whatever occupies that path and retry"),
     "wg.confirm_required": (400, "revoking a peer requires confirm=true"),
+    # NAT remediation refusals: nothing privileged ran, so these are not
+    # admin.failed; the fix is a setting or the content of /etc/pf.conf.
+    "wg.no_egress": (409, "no WAN interface to NAT through; set one in WireGuard settings or connect to a network"),
+    "wg.pf_conf_unreadable": (503, "could not read /etc/pf.conf"),
+    "wg.pf_conf_invalid": (409, "the edited /etc/pf.conf would not load, nothing was changed: {message}"),
     "wg.bad_format": (400, "unsupported export format: {format}"),
     # ── containers / compose ────────────────────────────────────────────────
     "container.job_running": (409, "another container job is already running"),
@@ -462,6 +467,7 @@ CODES: dict[str, tuple[int, str]] = {
     "cloudflared.start_unconfirmed": (503, 'launchd did not confirm the tunnel started; it was left loaded: {error}'),
     "cloudflared.plist_write_failed": (503, 'could not write the tunnel LaunchAgent plist: {error}'),
     "cloudflared.no_token": (400, 'no tunnel token saved yet'),
+    "cloudflared.token_write_failed": (503, 'could not write the tunnel token file {path}; remove whatever occupies that path and retry'),
     "cloudflared.invalid_name": (400, 'invalid tunnel name (letters, digits, . _ - only)'),
     "cloudflared.login_required": (400, 'sign in to Cloudflare first'),
     "cloudflared.route_args_required": (400, 'tunnel and hostname are required'),
