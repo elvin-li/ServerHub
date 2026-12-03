@@ -140,18 +140,40 @@ def _json_object(text: str) -> dict | None:
     return payload if _isinst(payload, dict) else None
 
 
+def _usable_shell(path: str) -> bool:
+    """An absolute path to an executable regular file (never cwd-relative)."""
+    if not path or not os.path.isabs(path):
+        return False
+    try:
+        return Path(path).is_file() and os.access(path, os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
+def _host_shell(requested: str) -> str:
+    """Pick the host PTY shell by the rules ``terminal_svc.run_host`` uses.
+
+    ``settings.terminal.shell`` wins when set (the browser cannot override the
+    operator's choice), otherwise the client's request, otherwise ``$SHELL``.
+    Only absolute paths are accepted: a relative name would resolve against the
+    panel's working directory.  An unusable pick falls back to the default
+    shell, and to ``/bin/sh`` when even that is not an absolute path.
+    """
+    configured = terminal_svc._config_text(
+        terminal_svc._cfg_value(terminal_svc._terminal_cfg(), "shell")
+    )
+    for candidate in (configured, "" if configured else requested):
+        if candidate and _usable_shell(candidate):
+            return candidate
+    default = terminal_svc._default_shell()
+    return default if _usable_shell(default) else "/bin/sh"
+
+
 def _argv(target: str, container: str, shell: str) -> tuple[list[str], str | None]:
     if target == "host":
         if not terminal_svc.host_enabled():
             raise PermissionError("terminal.host_disabled")
-        host_shell = shell or terminal_svc._default_shell()
-        try:
-            ok = Path(host_shell).is_file()
-        except (OSError, ValueError):
-            ok = False
-        if not ok:
-            host_shell = terminal_svc._default_shell()
-        return [host_shell, "-l"], terminal_svc._resolve_cwd(None)
+        return [_host_shell(shell), "-l"], terminal_svc._resolve_cwd(None)
     if target == "container":
         if not container:
             raise ValueError("terminal.no_container")
@@ -350,6 +372,9 @@ async def terminal_websocket(websocket: WebSocket) -> None:
                 "ts": terminal_svc._now(), "event": "pty_start",
                 "session": session.session_id, "target": target,
                 "container": container, "who": user,
+                # The program actually started (the host shell, or the shell
+                # run inside the container), so the trail names what ran.
+                "shell": argv[0] if target == "host" else argv[-1],
             },
         ))
         try:
