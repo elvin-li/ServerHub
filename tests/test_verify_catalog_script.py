@@ -9,9 +9,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
-import json
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
