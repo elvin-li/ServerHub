@@ -1,3 +1,4 @@
+import { dockerStatusLabel } from './dockerStatus'
 import { asRecord, recGet } from './finite'
 
 /**
@@ -21,5 +22,25 @@ export function backendText(t, errText = (v) => v) {
       if (text !== key) return text
     }
     return errText(recGet(row, field))
+  }
+}
+
+/**
+ * Same for a health row (Health page, Dashboard's failed checks). The detail
+ * of an Immich container row is docker's own Status line, which has no key
+ * (it is not our wording) and goes through dockerStatus.js instead.
+ *
+ * @param {(key: string, params?: object) => string} t
+ * @param {(value: unknown) => unknown} [errText]
+ */
+export function healthRowText(t, errText = (v) => v) {
+  const text = backendText(t, errText)
+  const docker = dockerStatusLabel(t)
+  return (row, field) => {
+    const out = text(row, field)
+    if (field === 'detail' && !recGet(row, 'detail_key') && String(recGet(row, 'id')).startsWith('immich_ct_')) {
+      return docker(out)
+    }
+    return out
   }
 }

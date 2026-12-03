@@ -2817,7 +2817,9 @@ describe('leftover Infinity interpolations', () => {
     expect(dash).toMatch(/finiteN\(status\.adaptive\.orphan_count, 0\)/)
     expect(dash).not.toMatch(/status\.adaptive\.auto_labeled \|\| 0/)
     expect(dash).toMatch(/finiteN\(cpu\.value\.user, 0\)/)
-    expect(dash).toMatch(/finiteText\(errText\(c\.detail\)\)/)
+    // rowText() = healthRowText(t, errText): dictionary key first, then the English text through errText.
+    expect(dash).toMatch(/finiteText\(rowText\(c, 'detail'\)\)/)
+    expect(dash).toMatch(/const rowText = healthRowText\(t, errText\)/)
     expect(dash).not.toMatch(/class="detail"[^>]*>\{\{ errText\(c\.detail\) \}\}/)
     expect(dash).not.toMatch(/if \(d\?\.size\) return d\.size/)
     expect(dash).toMatch(/function formatDiskSize\([\s\S]*finiteText\(d\?\.size/)
@@ -3329,7 +3331,7 @@ describe('leftover Infinity interpolations', () => {
     // cell() reads the backend text (key first, English as fallback) and runs
     // the bare error codes through errText; the template still wraps it.
     expect(health).toMatch(/finiteText\(cell\(c, 'detail'\)\)/)
-    expect(health).toMatch(/const rowText = backendText\(t, errText\)/)
+    expect(health).toMatch(/const cell = healthRowText\(t, errText\)/)
     expect(health).not.toMatch(/\{\{\s*errText\(c\.detail\)\s*\}\}/)
     expect(health).not.toMatch(/\{\{\s*c\.name\s*\}\}/)
     expect(health).toMatch(/finiteText\(cell\(c, 'name'\)\)/)

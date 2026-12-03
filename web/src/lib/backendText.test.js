@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backendText } from './backendText'
+import { backendText, healthRowText } from './backendText'
 
 const DICT = {
   'healthchk.disk_root_used': 'used {pct}% ({used}/{total} GB)',
@@ -47,5 +47,29 @@ describe('backendText', () => {
   it('survives a non-object row', () => {
     expect(text(null, 'name')).toBeUndefined()
     expect(text('row', 'name')).toBeUndefined()
+  })
+})
+
+describe('healthRowText', () => {
+  const dict = { 'docker.st_up': 'Up {d}', 'docker.dur_hours': '{n} hours' }
+  const tt = (key, params) => {
+    const raw = dict[key]
+    if (raw == null) return key
+    return raw.replace(/\{(\w+)\}/g, (_, k) => (params?.[k] == null ? `{${k}}` : String(params[k])))
+  }
+  const text = healthRowText(tt)
+
+  it('passes docker\'s Status line of an Immich container row through dockerStatus', () => {
+    const row = { id: 'immich_ct_immich_server', detail: 'Up 3 hours' }
+    expect(text(row, 'detail')).toBe('Up 3 hours')
+    const zh = healthRowText((k, p) => ({ 'docker.st_up': '已运行 {d}', 'docker.dur_hours': '{n} 小时' }[k] ?? k)
+      .replace('{d}', p?.d).replace('{n}', p?.n))
+    expect(zh(row, 'detail')).toBe('已运行 3 小时')
+  })
+
+  it('leaves other rows and keyed details alone', () => {
+    expect(text({ id: 'brew_grafana', detail: 'Up 3 hours' }, 'detail')).toBe('Up 3 hours')
+    expect(text({ id: 'immich_ct_x', detail: 'container not found', detail_key: 'healthchk.immich_ct_missing' }, 'detail'))
+      .toBe('container not found')
   })
 })

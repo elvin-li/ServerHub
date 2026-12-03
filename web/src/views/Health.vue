@@ -106,8 +106,7 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { getHealthChecks } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, recGet, finiteN, finiteText } from '../lib/finite'
-import { backendText } from '../lib/backendText'
-import { dockerStatusLabel } from '../lib/dockerStatus'
+import { healthRowText } from '../lib/backendText'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
@@ -122,17 +121,8 @@ let pageAlive = true
 let loadGeneration = 0
 
 // name / detail / fix come with a dictionary key beside the English text
-// (hub/health_i18n.py); the English text is the fallback. A container row's
-// detail is docker's own Status line, which dockerStatus.js translates.
-const rowText = backendText(t, errText)
-const dockerStatus = dockerStatusLabel(t)
-function cell(c, field) {
-  const text = rowText(c, field)
-  if (field === 'detail' && !recGet(c, 'detail_key') && String(recGet(c, 'id')).startsWith('immich_ct_')) {
-    return dockerStatus(text)
-  }
-  return text
-}
+// (hub/health_i18n.py); the English text is the fallback.
+const cell = healthRowText(t, errText)
 
 const filtered = computed(() => {
   const list = asArray(recGet(data.value, 'checks')).map((row) => asRecord(row))
