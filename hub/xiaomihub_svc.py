@@ -22,9 +22,14 @@ _DEFAULT_ROOT = _default_root()
 _TEXT_CAP = 64 * 1024
 _SECRET_LINE_RE = re.compile(
     r"token|miot_key|bind_key|hmac_seed|partner_id|password|passwd|secret"
-    r"|api[_-]?key|authorization|bearer|cookie|credential|private[_-]?key",
+    r"|api[\s_-]?key|access[\s_-]?key|authorization|bearer|cookie|credential"
+    r"|private[\s_-]?key",
     re.IGNORECASE,
 )
+# A PEM private key: only its BEGIN/END lines name it, the base64 body
+# between them matches nothing above.
+_PEM_KEY_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
+_PEM_KEY_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
 _ACTION_SCRIPTS = {
     "start": ("up", 90),
     "stop": ("down", 60),
@@ -52,10 +57,21 @@ def is_installed() -> bool:
 def _redact_lines(text: str) -> str:
     if not text:
         return ""
-    kept = [
-        line for line in text.splitlines()
-        if not _SECRET_LINE_RE.search(line)
-    ]
+    kept = []
+    in_key = False
+    for line in text.splitlines():
+        if in_key:
+            # Inside a PEM private key: drop the body up to and including END
+            # (an unterminated block drops the rest of the text).
+            if _PEM_KEY_END_RE.search(line):
+                in_key = False
+            continue
+        begin = _PEM_KEY_BEGIN_RE.search(line)
+        if begin is not None:
+            in_key = _PEM_KEY_END_RE.search(line, begin.end()) is None
+            continue
+        if not _SECRET_LINE_RE.search(line):
+            kept.append(line)
     return "\n".join(kept)
 
 

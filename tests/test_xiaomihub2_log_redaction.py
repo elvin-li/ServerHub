@@ -41,6 +41,40 @@ class RedactionCoversCommonSecretSpellings(unittest.TestCase):
         text = "keyboard attached\nmonkey patch loaded\nkeepalive ok"
         self.assertEqual(xiaomihub_svc._redact_lines(text), text)
 
+    def test_spaced_spellings_are_dropped(self):
+        text = "\n".join((
+            "boot ok",
+            "API key: AKIAEXAMPLE10",
+            "using access key AKIAEXAMPLE11",
+            "aws_access_key_id=AKIAEXAMPLE12",
+            "primary negotiated",
+        ))
+        out = xiaomihub_svc._redact_lines(text)
+        self.assertIn("boot ok", out)
+        self.assertIn("primary negotiated", out)
+        self.assertNotIn("AKIAEXAMPLE", out)
+
+    def test_a_pem_private_key_block_is_dropped_whole(self):
+        # Only the BEGIN/END lines name the key; the base64 body between
+        # them used to pass the line filter.
+        text = "\n".join((
+            "generating tls key",
+            "-----BEGIN PRIVATE KEY-----",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+            "AKIAEXAMPLEBODY0123456789abcdef",
+            "-----END PRIVATE KEY-----",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAEXAMPLEBODY",
+            "-----END OPENSSH PRIVATE KEY-----",
+            "tls ready",
+        ))
+        out = xiaomihub_svc._redact_lines(text)
+        self.assertEqual(out, "generating tls key\ntls ready")
+
+    def test_an_unterminated_pem_block_drops_the_rest(self):
+        text = "start\n-----BEGIN EC PRIVATE KEY-----\nAKIAEXAMPLEBODY\nmore"
+        self.assertEqual(xiaomihub_svc._redact_lines(text), "start")
+
 
 if __name__ == "__main__":
     unittest.main()
