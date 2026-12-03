@@ -138,3 +138,27 @@ describe('Tools actions survive a tab reload', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 })
+
+describe('Tools syslog filter reads', () => {
+  it('shows the reply for the last selected level, not a slower older one', async () => {
+    const wrapper = mountTools(vi.fn())
+    await flushPromises()
+    const first = deferred()
+    api.getToolsSyslog.mockResolvedValueOnce({ lines: ['initial'] })
+    await tabButton(wrapper, 'syslog').trigger('click')
+    await flushPromises()
+
+    const second = deferred()
+    api.getToolsSyslog.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const level = wrapper.findAll('select')[0]
+    await level.setValue('fault')
+    await level.setValue('all')
+    second.resolve({ lines: ['info line'] })
+    await flushPromises()
+    first.resolve({ lines: ['warning line'] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('info line')
+    expect(wrapper.text()).not.toContain('warning line')
+    wrapper.unmount()
+  })
+})

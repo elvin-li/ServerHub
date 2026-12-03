@@ -815,19 +815,23 @@ function genDiag() {
   })
 }
 
+// The level/range selects fire loadSyslog on every change and stay enabled
+// while a read runs, so only the newest read may land.
+let syslogSeq = 0
 async function loadSyslog() {
   const generation = reloadGeneration
+  const seq = ++syslogSeq
   loading.value = true
   try {
     const next = await getToolsSyslog(syslogMinutes.value, syslogLevel.value, 100)
-    if (generation !== reloadGeneration || !pageAlive) return
+    if (generation !== reloadGeneration || seq !== syslogSeq || !pageAlive) return
     syslog.value = next
     clearTabError('syslog')
   } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
+    if (generation !== reloadGeneration || seq !== syslogSeq || !pageAlive) return
     noteTabError('syslog', e)
   }
-  finally { if (pageAlive) loading.value = false }
+  finally { if (pageAlive && seq === syslogSeq) loading.value = false }
 }
 
 async function loadProc() {
