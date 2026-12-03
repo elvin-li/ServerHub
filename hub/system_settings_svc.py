@@ -12,8 +12,10 @@ from __future__ import annotations
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 import json
+import os
 import platform
 import re
+import stat
 import time
 from hub import __version__, power_svc
 from hub.config import cfg, settings_section
@@ -1470,17 +1472,40 @@ def collect_diagnostics() -> dict:
     return cleaned
 
 
+def _persisted_identically(path, data: bytes) -> bool:
+    """True when *path* is a regular file whose bytes already equal *data*.
+
+    ``lstat`` first so a symlink or a differently sized file never costs a read,
+    and a read error just means "write it".
+    """
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != len(data):
+            return False
+        with open(path, "rb") as fh:
+            return fh.read(len(data) + 1) == data
+    except OSError:
+        return False
+
+
 def _persist_diagnostics(bundle: dict) -> tuple[str | None, str | None]:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         path = DATA_DIR / "diagnostics-latest.json"
         payload = _json_tree(bundle)
-        replace_bytes(
-            path,
-            json.dumps(
-                payload, ensure_ascii=False, indent=2, default=str, allow_nan=False,
-            ).encode("utf-8"),
-        )
+        data = json.dumps(
+            payload, ensure_ascii=False, indent=2, default=str, allow_nan=False,
+        ).encode("utf-8")
+        if _persisted_identically(path, data):
+            # The file already holds exactly these bytes (two generations in the
+            # same second: the Settings page's "generate" followed by its
+            # "download" link).  Nothing to rewrite or flush; the answer is the
+            # one a fresh write gives.
+            return str(path), None
+        # ``fsync=False``: the file is a regenerable convenience copy that the
+        # next call replaces, the rename is still atomic, and a barrier flush on
+        # every GET only wears the SSD.
+        replace_bytes(path, data, fsync=False)
         return str(path), None
     except _CONTROL_FLOW:
         raise
