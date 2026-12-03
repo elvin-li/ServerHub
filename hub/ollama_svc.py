@@ -48,6 +48,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from hub.config import cfg
 from hub.errors import CODES, api_error, exc_detail
+from hub.health_i18n import keys as _health_keys
 from hub.http_guard import (
     RedirectRefused,
     _ip_from_host,
@@ -1901,6 +1902,9 @@ def health_checks() -> list[dict]:
                 f"Stop the unused agent (typically homebrew.mxcl.ollama) so "
                 f"Start/Stop target {label or candidates[0]}"
             ),
+            **_health_keys(None, "ollama_dup_detail", "ollama_dup_fix",
+                           n=len(candidates), names=", ".join(candidates),
+                           target=label or candidates[0]),
         })
     port = urlsplit(base_url()).port or 11434
     row_name = f"Ollama local LLM API :{port}"
@@ -1910,14 +1914,17 @@ def health_checks() -> list[dict]:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
+        err = exc_detail(e, 100)
         rows.append({
             "id": "ollama_api",
             "name": row_name,
             "level": "warn",
             "ok": False,
-            "detail": f"API unreachable ({exc_detail(e, 100)})",
+            "detail": f"API unreachable ({err})",
             "fix": f"launchctl kickstart -k gui/$(id -u)/{label}" if label
                    else "brew services start ollama",
+            **_health_keys("ollama_api_name", "ollama_unreachable", None,
+                           port=port, error=err),
         })
         return rows
     names = ", ".join(m["name"] for m in resident) or "none resident"
@@ -1928,6 +1935,9 @@ def health_checks() -> list[dict]:
         "ok": True,
         "detail": f"v{version} · {len(resident)} model(s) loaded ({names})",
         "fix": "",
+        **_health_keys("ollama_api_name",
+                       "ollama_loaded" if resident else "ollama_loaded_none",
+                       None, port=port, version=version, n=len(resident), names=names),
     })
     origins = _agent_origins(label)
     if not origins_allow_lan(origins) and not _lan_cors_answers():
@@ -1944,6 +1954,9 @@ def health_checks() -> list[dict]:
                 "Add * (keep chrome-extension://* for translation add-ons) to "
                 f"OLLAMA_ORIGINS on {label or 'the Ollama LaunchAgent'} and kickstart it"
             ),
+            **_health_keys(None, "ollama_lan_detail",
+                           "ollama_lan_fix" if label else "ollama_lan_fix_agent",
+                           label=label),
         })
     return rows
 

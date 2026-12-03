@@ -79,15 +79,15 @@
                  text in colour only (same as the Users admin LED). -->
             <td><span class="led" :class="led(c)" aria-hidden="true"></span></td>
             <td>
-              <strong>{{ finiteText(recGet(c, 'name')) }}</strong>
-              <div v-if="finiteText(errText(recGet(c, 'detail')), '')" class="show-m sub">{{ finiteText(errText(recGet(c, 'detail'))) }}</div>
-              <div v-if="recGet(c, 'fix') && !recGet(c, 'ok')" class="show-m sub">{{ finiteText(errText(recGet(c, 'fix'))) }}</div>
+              <strong>{{ finiteText(cell(c, 'name')) }}</strong>
+              <div v-if="finiteText(cell(c, 'detail'), '')" class="show-m sub">{{ finiteText(cell(c, 'detail')) }}</div>
+              <div v-if="recGet(c, 'fix') && !recGet(c, 'ok')" class="show-m sub">{{ finiteText(cell(c, 'fix')) }}</div>
             </td>
             <td>
               <span class="badge" :class="levelBadge(c)">{{ levelLabel(c) }}</span>
             </td>
-            <td class="mono col-hide-m" style="max-width:320px;font-size:11px">{{ finiteText(errText(recGet(c, 'detail'))) }}</td>
-            <td class="col-hide-m" style="font-size:11px;color:var(--sub);max-width:280px">{{ recGet(c, 'fix') ? finiteText(errText(recGet(c, 'fix'))) : (recGet(c, 'ok') ? '—' : '') }}</td>
+            <td class="mono col-hide-m" style="max-width:320px;font-size:11px">{{ finiteText(cell(c, 'detail')) }}</td>
+            <td class="col-hide-m" style="font-size:11px;color:var(--sub);max-width:280px">{{ recGet(c, 'fix') ? finiteText(cell(c, 'fix')) : (recGet(c, 'ok') ? '—' : '') }}</td>
           </tr>
           <tr v-if="!asArray(filtered).length && !loadError">
             <!-- A level tab that misses and a scan that produced no checks
@@ -106,6 +106,7 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { getHealthChecks } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, recGet, finiteN, finiteText } from '../lib/finite'
+import { healthRowText } from '../lib/backendText'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
@@ -118,6 +119,10 @@ const loadError = ref('')
 const filter = ref('all')
 let pageAlive = true
 let loadGeneration = 0
+
+// name / detail / fix come with a dictionary key beside the English text
+// (hub/health_i18n.py); the English text is the fallback.
+const cell = healthRowText(t, errText)
 
 const filtered = computed(() => {
   const list = asArray(recGet(data.value, 'checks')).map((row) => asRecord(row))

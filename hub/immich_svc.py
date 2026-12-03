@@ -34,6 +34,7 @@ from pathlib import Path
 from hub import apple_container
 from hub.config import cfg
 from hub.docker_cli import cli_on_disk, engine_up
+from hub.health_i18n import keys as _keys
 from hub.http_guard import RedirectRefused, no_redirect_opener
 from hub.launchd_cache import loaded_labels
 from hub.paths import user_home
@@ -232,8 +233,11 @@ def _path_is_exec(path: Path) -> bool:
         return False
 
 
-def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = "") -> dict:
-    return {
+def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = "",
+           i18n: dict | None = None) -> dict:
+    """One row; *i18n* is ``hub.health_i18n.keys(...)`` (keys beside the English
+    text, which stays as the fallback).  No fix key on a passing row."""
+    row = {
         "id": id_,
         "name": name,
         "level": "ok" if ok else level,
@@ -241,6 +245,11 @@ def _check(id_: str, name: str, level: str, ok: bool, detail: str, fix: str = ""
         "detail": _as_text(detail),
         "fix": "" if ok else _as_text(fix),
     }
+    if i18n:
+        row.update(i18n)
+        if not row["fix"]:
+            row.pop("fix_key", None)
+    return row
 
 
 def _http(url: str, timeout: float = 3.0):
@@ -350,23 +359,27 @@ def _worker_check(pid: int | None, quarantined: bool) -> dict:
         return _check(
             "immich_worker", WORKER_LABEL, "error", True,
             f"pid={pid} up {_worker_uptime(pid)}",
+            i18n=_keys("immich_worker_name"),
         )
     if pid:
         return _check(
             "immich_worker", WORKER_LABEL, "error", False,
             "immich.worker_running_while_quarantined",
             "immich.worker_lift_quarantine",
+            _keys("immich_worker_name"),
         )
     if quarantined:
         return _check(
             "immich_worker", WORKER_LABEL, "warn", False,
             "immich.worker_quarantined",
             "immich.worker_lift_quarantine",
+            _keys("immich_worker_name"),
         )
     return _check(
         "immich_worker", WORKER_LABEL, "error", False,
         "immich.worker_down",
         "~/Services/immich/start-worker-native.sh",
+        _keys("immich_worker_name"),
     )
 
 
@@ -441,19 +454,24 @@ def run_checks(force: bool = False) -> dict:
         # when its inventory holds no Immich containers.
         native_only = not ready and not cli_on_disk()
     if ready and not native_only:
-        for cname, label in (("immich_server", "Immich Server container"),
-                             ("immich_redis", "Immich Valkey container")):
+        for cname, label, name_key in (
+                ("immich_server", "Immich Server container", "immich_server_name"),
+                ("immich_redis", "Immich Valkey container", "immich_valkey_name")):
             ok, detail = _container_state(cname, states)
             checks.append(_check(
                 f"immich_ct_{cname}", label, "error", ok, detail,
                 f"container start {cname}" if apple
                 else f"cd ~/Services/immich && docker compose up -d {cname}",
+                # Docker's own Status line is translated in the SPA
+                # (lib/dockerStatus.js); only our wording gets a key.
+                _keys(name_key, "immich_ct_missing" if detail == "container not found" else None),
             ))
     elif not ready and not native_only:
         checks.append(_check(
             "immich_engine", "Container engine", "error", False,
             "Apple container is unavailable" if apple else "OrbStack is not running",
             "container system status" if apple else "open -a OrbStack",
+            _keys("immich_engine_name", "immich_engine_apple" if apple else "immich_engine_orb"),
         ))
 
     # --- web UI ---
@@ -465,6 +483,7 @@ def run_checks(force: bool = False) -> dict:
         "ping ok" if pong else f"no response ({status or body[:60]})",
         "~/Services/immich/start-worker-native.sh" if native_only
         else ("container logs -n 100 immich_server" if apple else "docker compose restart immich-server"),
+        _keys(None, "ping_ok" if pong else "no_response", status=status or body[:60]),
     ))
 
     # --- native worker ---
@@ -481,6 +500,8 @@ def run_checks(force: bool = False) -> dict:
         "immich_ml", f"Native ML service :{ML_PORT} (CLIP/faces/OCR)", "error", ml_ok,
         "ping ok" if ml_ok else f"no response ({status or body[:60]})",
         "~/Services/immich/start-ml-native.sh",
+        _keys("immich_ml_name", "ping_ok" if ml_ok else "no_response",
+              port=ML_PORT, status=status or body[:60]),
     ))
 
     # --- valkey / queue broker ---
@@ -490,6 +511,7 @@ def run_checks(force: bool = False) -> dict:
         "port reachable" if redis_ok else "port unreachable — queue jobs cannot be dispatched",
         "launchctl kickstart -k gui/$(id -u)/local.immich-redis" if native_only
         else ("container logs -n 100 immich_redis" if apple else "docker compose restart redis"),
+        _keys("immich_redis_name", "port_up" if redis_ok else "immich_redis_down", port=REDIS_PORT),
     ))
 
     # --- PostgreSQL 18 (Immich cluster, distinct from PG17/TeslaMate) ---
@@ -498,6 +520,7 @@ def run_checks(force: bool = False) -> dict:
         "immich_pg18", f"PostgreSQL 18 :{PG_PORT} (Immich database)", "error", pg_ok,
         "port reachable" if pg_ok else "port unreachable",
         "brew services start postgresql@18",
+        _keys("immich_pg_name", "port_up" if pg_ok else "port_unreachable", port=PG_PORT),
     ))
 
     # --- VideoToolbox ffmpeg shim ---
@@ -506,6 +529,7 @@ def run_checks(force: bool = False) -> dict:
         "immich_ffmpeg_shim", "VideoToolbox ffmpeg wrapper", "warn", shim_ok,
         str(FFMPEG_SHIM) if shim_ok else "missing or not executable — transcoding falls back to CPU software encoding",
         "~/Services/immich/patch-ffmpeg-shim.sh",
+        _keys("immich_ffmpeg_name", None if shim_ok else "immich_ffmpeg_missing"),
     ))
 
     # --- ML URL contamination guard ---
@@ -529,6 +553,7 @@ def run_checks(force: bool = False) -> dict:
         "loaded (saving settings will not break ML)" if guard_ok
         else "not active: ML fails silently after any settings save",
         "verify hooks/ml_url_shim.js exists and is --require'd in start-worker-native.sh",
+        _keys("immich_shim_name", "immich_shim_ok" if guard_ok else "immich_shim_off", "immich_shim_fix"),
     ))
 
     # --- keepalive agent ---
@@ -544,6 +569,7 @@ def run_checks(force: bool = False) -> dict:
         "immich_keepalive", "Worker keepalive LaunchAgent", "warn", ka,
         "loaded (checks every 120s)" if ka else "not loaded — the worker will not recover automatically after a crash",
         "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.immich-keepalive.plist",
+        _keys("immich_keepalive_name", "immich_keepalive_ok" if ka else "immich_keepalive_off"),
     ))
 
     errors = sum(1 for c in checks if not c["ok"] and c["level"] == "error")

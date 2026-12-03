@@ -26,6 +26,7 @@ from hub.service_signatures import (
     remove_from,
     suggest_id,
     unescape_proc_name,
+    with_category_key,
     yaml_signature,
 )
 from hub.status import _jsonable, full_status, invalidate_status
@@ -1148,7 +1149,7 @@ def forget_script(sid: str) -> dict:
 def list_signatures() -> dict:
     """Operator-defined recognition rules, plus how many builtins exist."""
     cleaned = _jsonable({
-        "signatures": [yaml_signature(s) for s in configured_signatures()],
+        "signatures": [with_category_key(yaml_signature(s)) for s in configured_signatures()],
         "builtin_count": builtin_count(),
     })
     return cleaned if _isinst(cleaned, dict) else {"signatures": [], "builtin_count": 0}

@@ -283,6 +283,7 @@ import { groupI18nKey } from '../i18n/groupLabels'
 import { authState } from '../lib/authState'
 import { asArray, finiteN, finiteText, hrefText } from '../lib/finite'
 import { canLogs, ledOf, portOf, serviceLabels, signatureOf } from '../lib/serviceActions'
+import { backendText } from '../lib/backendText'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -292,6 +293,7 @@ import ServiceLogsModal from '../components/ServiceLogsModal.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const rowText = backendText(t)
 const { actLabel, kindLabel } = serviceLabels(t)
 
 function displayGroup(name) {
@@ -396,6 +398,8 @@ const filtered = computed(() => {
       || (s.url || '').toLowerCase().includes(qq)
       || (signatureOf(s)?.name || '').toLowerCase().includes(qq)
       || (signatureOf(s)?.category || '').toLowerCase().includes(qq)
+      // the category as the page shows it in the panel language
+      || String(rowText(signatureOf(s), 'category') || '').toLowerCase().includes(qq)
     )
   }
   const sb = sortBy.value

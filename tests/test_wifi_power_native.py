@@ -34,8 +34,11 @@ class WifiPowerNativeTests(unittest.TestCase):
         with _native_on(), mock.patch.object(wifi_native, "airport_power", lambda d: True):
             out = ns.wifi_power_status()
         self.assertEqual(self.spawns, [])
+        # Every field it always had, plus the dictionary key of the message.
         self.assertEqual(
-            out, {"ok": True, "on": True, "device": "en0", "message": "Wi-Fi Power (en0): On"},
+            out,
+            {"ok": True, "on": True, "device": "en0", "message": "Wi-Fi Power (en0): On",
+             "message_key": "netmsg.wifi_power_on", "params": {"device": "en0"}},
         )
 
     def test_native_off_has_networksetup_text(self):

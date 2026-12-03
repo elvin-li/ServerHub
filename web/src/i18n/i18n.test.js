@@ -246,6 +246,105 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
     }
   })
 
+  /**
+   * Keys the backend builds through `hub.health_i18n.keys("suffix", ...)`.
+   * The helper prefixes `healthchk.`, so the dictionary key is not a literal in
+   * the Python source and the scan above cannot see it. Read the first three
+   * positional string literals of every `_keys(` / `_health_keys(` call (the
+   * name, detail and fix suffixes, stopping at the first keyword argument),
+   * plus the values of the `_*_KEYS = {…}` lookup tables beside them.
+   * Suffixes that a variable carries (the Immich container names, the backup
+   * directory detail) are covered by tests/test_health_i18n_keys.py, which
+   * renders real rows.
+   */
+  function callKeySuffixes(text, callPattern) {
+    const out = new Set()
+    for (const call of text.matchAll(callPattern)) {
+      let depth = 1
+      let i = call.index + call[0].length
+      let quote = ''
+      let literal = ''
+      while (i < text.length && depth > 0) {
+        const ch = text[i]
+        if (quote) {
+          if (ch === quote) {
+            if (depth === 1 && /^[a-z][a-z0-9_]*$/.test(literal)) out.add(literal)
+            quote = ''
+            literal = ''
+          } else {
+            literal += ch
+          }
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '(' || ch === '[' || ch === '{') {
+          depth += 1
+        } else if (ch === ')' || ch === ']' || ch === '}') {
+          depth -= 1
+        } else if (depth === 1 && /[A-Za-z_]/.test(ch) && /^\s*\w+\s*=[^=]/.test(text.slice(i, i + 80))) {
+          break // first keyword argument: only parameters follow
+        }
+        i += 1
+      }
+    }
+    return out
+  }
+
+  function healthKeySuffixes(text) {
+    const out = callKeySuffixes(text, /\b_(?:health_)?keys\(/g)
+    for (const table of text.matchAll(/^_[A-Z_]*KEYS = \{([\s\S]*?)^\}/gm)) {
+      for (const m of table[1].matchAll(/:\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1])
+    }
+    return out
+  }
+
+  it('every healthchk key the backend ships resolves in every locale', () => {
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const suffixes = new Set()
+    for (const name of ['health_svc.py', 'immich_svc.py', 'ollama_svc.py', 'stale_runtime.py']) {
+      for (const k of healthKeySuffixes(readFileSync(join(hubDir, name), 'utf8'))) suffixes.add(k)
+    }
+    // The scan must have found the call sites, or the check below is vacuous.
+    expect(suffixes.size).toBeGreaterThan(60)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...suffixes].filter((k) => !have.has(`healthchk.${k}`)).sort()
+      expect(missing, `healthchk keys the backend ships but ${name}.js lacks`).toEqual([])
+    }
+  })
+
+  it('every netmsg key the backend ships resolves in every locale', () => {
+    // hub.msg_i18n.message_keys("suffix", ...), the `label_key="suffix"` of a
+    // profile step and the ok-key argument of network_svc._write_result.
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const suffixes = new Set()
+    for (const name of readdirSync(hubDir)) {
+      if (!name.endsWith('.py') || name === 'msg_i18n.py') continue
+      const text = readFileSync(join(hubDir, name), 'utf8')
+      for (const k of callKeySuffixes(text, /\bmessage_keys\(/g)) suffixes.add(k)
+      for (const k of callKeySuffixes(text, /\b_write_result\(/g)) suffixes.add(k)
+      for (const m of text.matchAll(/\blabel_key="([a-z][a-z0-9_]*)"/g)) suffixes.add(m[1])
+    }
+    expect(suffixes.size).toBeGreaterThan(15)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...suffixes].filter((k) => !have.has(`netmsg.${k}`)).sort()
+      expect(missing, `netmsg keys the backend ships but ${name}.js lacks`).toEqual([])
+    }
+  })
+
+  it('every category key the signature library ships resolves in every locale', () => {
+    // hub/service_signatures.py maps each built-in category name to a
+    // `svcsig.cat_*` dictionary key (`category_key` in the rows it returns).
+    const text = readFileSync(join(HERE, '..', '..', '..', 'hub', 'service_signatures.py'), 'utf8')
+    const keys = new Set([...text.matchAll(/"(svcsig\.cat_[a-z_]+)"/g)].map((m) => m[1]))
+    expect(keys.size).toBeGreaterThan(10)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...keys].filter((k) => !have.has(k)).sort()
+      expect(missing, `category keys missing from ${name}.js`).toEqual([])
+    }
+  })
+
   it('every t(`prefix${…}`) family has members in every locale', () => {
     const prefixes = new Map()
     for (const file of SOURCES) {
@@ -361,7 +460,7 @@ describe('zh-CN and ja translations', () => {
     'nginx nord ntfy ollama orbstack pid sqlite photos serverhub shadowrocket shell slack smart ' +
     'telegram top tunnel utm vite vram vue webhook wireguard wstunnel zero trust time machine url ' +
     'hdd gb fi wi s vm english chat example index catalog tools pool shared quiet upgrade error fault ' +
-    'delete machine'
+    'delete machine ai'
   ).split(' '))
 
   it('only repeat the English text for product and protocol words', () => {

@@ -655,7 +655,8 @@ import {
   updateAliasAuto,
 } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, finiteN, finiteText, jsonDump, jsonLoad, jsonText } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, jsonDump, jsonLoad, jsonText, recGet } from '../lib/finite'
+import { backendText } from '../lib/backendText'
 import { enumLabels } from '../lib/enumLabels'
 import { dockerStatusLabel } from '../lib/dockerStatus'
 import { useDismissable } from '../composables/useDismissable'
@@ -666,6 +667,21 @@ const toast = inject('toast')
 const { t } = injectI18n()
 const { ipMode, ifaceStatus } = enumLabels(t)
 const dockerStatus = dockerStatusLabel(t)
+// An action's result carries the English `message` plus `message_key` and
+// `params` (hub/msg_i18n.py); the key wins when the dictionary has it. Text a
+// tool printed has no key and is shown as it came.
+const rowText = backendText(t)
+const netText = (row) => rowText(row, 'message')
+// The profile switch answers one line, "step: message; step: message".
+// Rebuild it from the steps so each part can be translated.
+function profileText(j) {
+  const steps = asArray(j.steps)
+  if (!steps.some((s) => recGet(s, 'step_key') || recGet(s, 'message_key'))) return netText(j)
+  return steps
+    .map((s) => `${finiteText(rowText(s, 'step'), '')}: ${finiteText(rowText(s, 'message'), '')}`.trimEnd())
+    .filter(Boolean)
+    .join('; ')
+}
 const data = ref(null)
 const loading = ref(false)
 const loaded = ref(false)
@@ -907,8 +923,8 @@ async function runAutoBind() {
   try {
     const j = asRecord(await runAliasAutoBind())
     if (!stillOnNetwork(generation)) return
-    autoBindLog.value = jsonText(j.actions || j, finiteText(j.message, '') || t('network.failed'))
-    toast(j.ok ? `✅ ${finiteText(j.message, '') || t('network.aligned')}` : `❌ ${finiteText(j.message, '') || t('network.failed')}`)
+    autoBindLog.value = jsonText(j.actions || j, finiteText(netText(j), '') || t('network.failed'))
+    toast(j.ok ? `✅ ${finiteText(netText(j), '') || t('network.aligned')}` : `❌ ${finiteText(netText(j), '') || t('network.failed')}`)
     await refresh(true)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -983,8 +999,9 @@ async function applyProfile(profile) {
   try {
     const j = asRecord(await switchNetworkProfile(profile))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.switched')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    const text = profileText(j)
+    toast(j.ok ? `✅ ${t('network.switched')}` : `❌ ${finiteText(text)}`)
+    msg.value = finiteText(text, '')
     if (j.ok) scheduleRefresh(2000)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1005,8 +1022,8 @@ async function saveOrder() {
   try {
     const j = asRecord(await setNetworkServiceOrder(asArray(orderList.value).map(s => s.name)))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.order_saved')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.order_saved')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) scheduleRefresh(1500)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1024,7 +1041,7 @@ async function toggleService(s) {
   try {
     const j = asRecord(await setNetworkServiceEnabled(s.name, en))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? '✅ ' + t('common.ok') : `❌ ${finiteText(j.message)}`)
+    toast(j.ok ? '✅ ' + t('common.ok') : `❌ ${finiteText(netText(j))}`)
     if (j.ok) scheduleRefresh(1200)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1044,8 +1061,8 @@ async function addAlias() {
   try {
     const j = asRecord(await addNetworkAlias(aliasForm.value))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.ip_added')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.ip_added')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) scheduleRefresh(800)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1063,8 +1080,8 @@ async function removeAlias(device, ip) {
   try {
     const j = asRecord(await removeNetworkAlias({ device, ip, netmask: '255.255.255.255' }))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.alias_deleted')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.alias_deleted')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) scheduleRefresh(800)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1098,8 +1115,8 @@ async function setDhcp(s) {
   try {
     const j = asRecord(await setNetworkDhcp(s.name))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? '✅ ' + t('network.dhcp_applied') : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? '✅ ' + t('network.dhcp_applied') : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) scheduleRefresh(1500)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1127,8 +1144,8 @@ async function applyManual() {
   try {
     const j = asRecord(await setNetworkManual(manualSvc.value.name, manualForm.value))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.static_applied')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.static_applied')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) {
       manualSvc.value = null
       scheduleRefresh(2000)
@@ -1160,8 +1177,8 @@ async function applyDns() {
   try {
     const j = asRecord(await setNetworkDns(dnsSvc.value.name, servers))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.dns_updated')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.dns_updated')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) {
       dnsSvc.value = null
       scheduleRefresh(1000)
@@ -1183,7 +1200,7 @@ async function wifi(state) {
   try {
     const j = asRecord(await setWifiPower(state))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? '✅ ' + t('network.wifi_set', { state: label }) : `❌ ${finiteText(j.message)}`)
+    toast(j.ok ? '✅ ' + t('network.wifi_set', { state: label }) : `❌ ${finiteText(netText(j))}`)
     if (j.ok) scheduleRefresh(1500)
   } catch (e) {
     if (!stillOnNetwork(generation)) return
@@ -1236,8 +1253,8 @@ async function applyPorts() {
   try {
     const j = asRecord(await setContainerPorts(portEdit.value, ports))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.port_updated')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.port_updated')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) {
       portEdit.value = null
       scheduleRefresh(1200)
@@ -1277,8 +1294,8 @@ async function applyConnect() {
   try {
     const j = asRecord(await connectContainerNetwork(connectMode.value, connectNet.value.name, container))
     if (!stillOnNetwork(generation)) return
-    toast(j.ok ? `✅ ${t('network.done')}` : `❌ ${finiteText(j.message)}`)
-    msg.value = finiteText(j.message, '')
+    toast(j.ok ? `✅ ${t('network.done')}` : `❌ ${finiteText(netText(j))}`)
+    msg.value = finiteText(netText(j), '')
     if (j.ok) {
       connectNet.value = null
       scheduleRefresh(800)
