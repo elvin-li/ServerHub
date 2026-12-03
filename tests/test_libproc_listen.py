@@ -71,14 +71,19 @@ class SameRowsAsLsofTests(_NativeOn):
 
         attempts = []
         with mock.patch.object(adaptive, "sh", side_effect=recording_sh):
-            for _ in range(3):
-                native, reference = _snapshot_rows(), _lsof_rows()
-                attempts.append((native, reference))
-                # Two reads a moment apart: equal unless a listener came or went.
-                if native == reference:
+            for _ in range(8):
+                # lsof is bracketed by two native reads: a listener that came
+                # or went (other test lanes bind and close servers all the
+                # time, and under load lsof takes seconds) differs from one
+                # side, and lsof's rows must equal one of the two exactly.
+                before, reference, after = _snapshot_rows(), _lsof_rows(), _snapshot_rows()
+                attempts.append((before, reference, after))
+                if reference in (before, after):
+                    native = reference
                     break
-        native, reference = attempts[-1]
-        self.assertEqual(native, reference)
+            else:
+                native = attempts[-1][0]
+        self.assertEqual(native, attempts[-1][1])
         self.assertFalse(any("lsof" in argv[0] for argv in spawned), spawned)
         mine = [row for row in native if row[1] == str(os.getpid())]
         self.assertIn(f"127.0.0.1:{port}", [row[2] for row in mine])
@@ -97,18 +102,25 @@ class ReadersParseTheSameTextTests(_NativeOn):
             spawned.append(list(cmd))
             return real_sh(cmd, *args, **kwargs)
 
-        attempts = []
-        for _ in range(3):
+        def native_read():
             with mock.patch.object(tools_svc, "sh", side_effect=recording_sh), \
                     mock.patch.object(network_svc, "sh", side_effect=recording_sh):
-                native = read()
+                return read()
+
+        attempts = []
+        for _ in range(8):
+            # Real lsof between two native reads (see SameRowsAsLsofTests):
+            # equal to one of them unless it was torn by two listener changes.
+            before = native_read()
             self.assertFalse(any("lsof" in argv[0] for argv in spawned), spawned)
             with mock.patch.dict(os.environ, {"SERVERHUB_NO_NATIVE_LSOF": "1"}):
                 reference = read()
-            attempts.append((native, reference))
-            if native == reference:
+            after = native_read()
+            attempts.append((before, reference, after))
+            if reference in (before, after):
                 break
-        native, reference = attempts[-1]
+        before, reference, after = attempts[-1]
+        native = reference if reference in (before, after) else before
         self.assertEqual(native, reference)
         return native
 
