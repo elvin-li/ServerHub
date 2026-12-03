@@ -78,12 +78,16 @@ import {
 import { injectI18n } from '../i18n'
 import { asRecord, finiteText } from '../lib/finite'
 import LoadFailure from './LoadFailure.vue'
-import { useRetained } from '../composables/useRetained'
+import { useRetained, useSettingsAlive } from '../composables/useRetained'
 
 const toast = inject('toast')
 const { t } = injectI18n()
 
 let pageAlive = true
+// A write's reply lands while Settings is open, even after a switch to another tab
+// unmounted this card: its data is retained, and a one-time secret or a save result
+// must not be lost (they were not when this card lived in Settings.vue).
+const writeAlive = useSettingsAlive(() => pageAlive)
 
 // Data the card keeps while its tab is not showing (see useRetained).
 const {
@@ -170,7 +174,7 @@ async function runLauncher(action) {
     if (action === 'open') result = asRecord(await openLauncherApp())
     else if (action === 'login') result = asRecord(await setLauncherLogin(!asRecord(launcher.value).login_enabled))
     else result = asRecord(await controlPanelService(action))
-    if (!pageAlive) return
+    if (!writeAlive()) return
     if (!result.ok) throw new Error(softText(result))
     toast('✅ ' + (finiteText(result.message, '') || t('common.ok')))
     if (action === 'stop') {
@@ -204,7 +208,7 @@ async function runLauncher(action) {
       await loadLauncher()
     }
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endLauncherBusy(generation)

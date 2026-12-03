@@ -1693,8 +1693,9 @@ describe('operations polling and submission guards', () => {
       'regenTwofaRecovery', 'adminResetTwofa', 'createKey', 'revokeKey',
       'runDrill', 'testNotify', 'forceCheck', 'runLauncher',
     ]) {
+      // A card's write keys on the Settings page (writeAlive), not the card a tab switch unmounts.
       expect(settings, `${fn} must ignore a late response`).toMatch(
-        new RegExp(`async function ${fn}\\([\\s\\S]*if \\(!pageAlive\\) return`),
+        new RegExp(`async function ${fn}\\([\\s\\S]*if \\(!(?:pageAlive|writeAlive\\(\\))\\) return`),
       )
     }
     // `save` is the panel/notify writer; the name is a prefix of saveIdentity etc.

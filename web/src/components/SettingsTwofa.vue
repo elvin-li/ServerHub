@@ -108,12 +108,16 @@ import { injectI18n } from '../i18n'
 import { finiteN, finiteText } from '../lib/finite'
 import { copyToClipboard } from '../lib/clipboard'
 import { qrSvg } from '../lib/qrSvg'
-import { useRetained } from '../composables/useRetained'
+import { useRetained, useSettingsAlive } from '../composables/useRetained'
 
 const toast = inject('toast')
 const { t } = injectI18n()
 
 let pageAlive = true
+// A write's reply lands while Settings is open, even after a switch to another tab
+// unmounted this card: its data is retained, and a one-time secret or a save result
+// must not be lost (they were not when this card lived in Settings.vue).
+const writeAlive = useSettingsAlive(() => pageAlive)
 // Each loader sequences its own reads; leaving the page invalidates the one in flight.
 const readGenerations = Object.create(null)
 function beginRead(key) {
@@ -190,13 +194,13 @@ async function startTwofaEnroll() {
   const generation = beginTwofaBusy()
   try {
     const r = await enrollTotp()
-    if (!pageAlive) return
+    if (!writeAlive()) return
     const qr = await totpQrSvg(r.otpauth_uri)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     twofaEnroll.value = { ...r, qrSvg: qr }
     twofaCode.value = ''
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endTwofaBusy(generation)
@@ -212,7 +216,7 @@ async function confirmTwofaEnroll() {
   const generation = beginTwofaBusy()
   try {
     const r = await confirmTotp(twofaCode.value)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     recoveryCodes.value = r.recovery_codes || []
     copiedRecovery.value = false
     twofaEnroll.value = null
@@ -220,7 +224,7 @@ async function confirmTwofaEnroll() {
     toast('✅ ' + t('twofa.enabled_toast'))
     await loadTwofa()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endTwofaBusy(generation)
@@ -232,13 +236,13 @@ async function disableTwofa() {
   const generation = beginTwofaBusy()
   try {
     await disableTotp(twofaActionCode.value)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     twofaActionCode.value = ''
     recoveryCodes.value = []
     toast('✅ ' + t('twofa.disabled_toast'))
     await loadTwofa()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endTwofaBusy(generation)
@@ -250,13 +254,13 @@ async function regenTwofaRecovery() {
   const generation = beginTwofaBusy()
   try {
     const r = await regenerateTotpRecovery(twofaActionCode.value)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     recoveryCodes.value = r.recovery_codes || []
     copiedRecovery.value = false
     twofaActionCode.value = ''
     await loadTwofa()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endTwofaBusy(generation)
@@ -268,12 +272,12 @@ async function adminResetTwofa() {
   const generation = beginTwofaBusy()
   try {
     await adminDisableTotp(twofaResetUser.value)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('✅ ' + t('twofa.admin_reset_toast', { name: finiteText(twofaResetUser.value) }))
     twofaResetUser.value = ''
     await loadTwofa()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endTwofaBusy(generation)
