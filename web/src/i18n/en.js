@@ -1113,9 +1113,11 @@ export default {
     wg_wst_down: 'enabled but not running',
     wg_wst_fix: 'Apply the wstunnel daemon from the WireGuard page',
     wg_wst_restrict_fix: 'Stabilize to 127.0.0.1 from the WireGuard page',
+    workers_died: '{name}: thread died',
     workers_fix: 'Restart the ServerHub panel LaunchAgent (launchctl kickstart)',
     workers_name: 'Panel background workers',
     workers_ok: '{n} worker threads ticking',
+    workers_stale: '{name}: last tick {age}s ago (interval {interval}s)',
   },
   // Messages of network actions: the backend ships these keys beside its English text (hub/msg_i18n.py).
   netmsg: {

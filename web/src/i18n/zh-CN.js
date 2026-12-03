@@ -1109,9 +1109,11 @@ export default {
     wg_wst_down: '已启用但未运行',
     wg_wst_fix: '在 WireGuard 页应用 wstunnel 守护进程',
     wg_wst_restrict_fix: '在 WireGuard 页固定为 127.0.0.1',
+    workers_died: '{name}：线程已终止',
     workers_fix: '重启 ServerHub 面板的 LaunchAgent（launchctl kickstart）',
     workers_name: '面板后台 worker',
     workers_ok: '{n} 个 worker 线程运行正常',
+    workers_stale: '{name}：上次心跳 {age} 秒前（间隔 {interval} 秒）',
   },
   // Messages of network actions: the backend ships these keys beside its English text (hub/msg_i18n.py).
   netmsg: {

@@ -73,3 +73,51 @@ describe('healthRowText', () => {
       .toBe('container not found')
   })
 })
+
+describe('healthRowText detail_items', () => {
+  const dict = {
+    'healthchk.workers_died': '{name}: thread died',
+    'healthchk.workers_stale': '{name}: last tick {age}s ago (interval {interval}s)',
+  }
+  const tt = (key, params) => {
+    const raw = dict[key]
+    if (raw == null) return key
+    return raw.replace(/\{(\w+)\}/g, (_, k) => (params?.[k] == null ? `{${k}}` : String(params[k])))
+  }
+  const text = healthRowText(tt)
+  const ROW = {
+    id: 'workers',
+    detail: 'alerter: thread died; sampler: last tick 120s ago (interval 60s)',
+    detail_items: [
+      { detail_key: 'healthchk.workers_died', params: { name: 'alerter', age: '0', interval: '0' } },
+      { detail_key: 'healthchk.workers_stale', params: { name: 'sampler', age: '120', interval: '60' } },
+    ],
+  }
+
+  it('rebuilds the joined English detail word for word', () => {
+    expect(text(ROW, 'detail')).toBe(ROW.detail)
+  })
+
+  it('cuts the line at 160 characters like the backend', () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      detail_key: 'healthchk.workers_died', params: { name: `worker-number-${i}` },
+    }))
+    const out = text({ id: 'workers', detail: 'x', detail_items: items }, 'detail')
+    expect(out.length).toBe(160)
+    expect(out.startsWith('worker-number-0: thread died; worker-number-1')).toBe(true)
+  })
+
+  it('shows the English detail when an item key is unknown, the list is empty or the shape is wrong', () => {
+    const unknown = { ...ROW, detail_items: [{ detail_key: 'healthchk.nope', params: {} }] }
+    expect(text(unknown, 'detail')).toBe(ROW.detail)
+    expect(text({ ...ROW, detail_items: [] }, 'detail')).toBe(ROW.detail)
+    expect(text({ ...ROW, detail_items: 'x' }, 'detail')).toBe(ROW.detail)
+    expect(text({ ...ROW, detail_items: [{ params: {} }] }, 'detail')).toBe(ROW.detail)
+  })
+
+  it('leaves a row with its own detail_key alone', () => {
+    const keyed = { ...ROW, detail_key: 'healthchk.workers_died', params: { name: 'a' } }
+    expect(text(keyed, 'detail')).toBe('a: thread died')
+  })
+})
+

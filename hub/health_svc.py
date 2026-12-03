@@ -920,6 +920,37 @@ def _wireguard_checks() -> list[dict]:
         )]
 
 
+#: Dictionary suffix (``healthchk.``) of each kind of worker problem.
+_WORKER_KEYS = {"died": "workers_died", "stale": "workers_stale"}
+
+
+def _worker_problem_items(registered, dead) -> list[dict]:
+    """``detail_items`` for the workers row: one key + params per problem.
+
+    The English ``detail`` is those problems joined with "; " (and cut at 160
+    characters); the page rebuilds the same line from these entries in its own
+    language.  Returns [] unless the structured list says exactly what the
+    English lines say, so a key can never describe a different problem.
+    """
+    try:
+        from hub import worker_health
+
+        items = worker_health.problem_items(rows=registered)
+        if [worker_health.problem_text(i) for i in items] != list(dead):
+            return []
+        return [
+            {
+                "detail_key": "healthchk." + _WORKER_KEYS[i["kind"]],
+                "params": {"name": str(i["name"]), "age": str(i["age"]), "interval": str(i["interval"])},
+            }
+            for i in items
+        ]
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return []
+
+
 def _worker_checks() -> list[dict]:
     """Liveness of the long-lived worker threads (hub/worker_health.py).
 
@@ -938,6 +969,12 @@ def _worker_checks() -> list[dict]:
         if not registered:
             return []
         dead = worker_health.problems(rows=registered)
+        i18n = _keys("workers_name", None if dead else "workers_ok", "workers_fix",
+                     n=len(registered))
+        if dead:
+            items = _worker_problem_items(registered, dead)
+            if items:
+                i18n["detail_items"] = items
         return [_check(
             "workers", "Panel background workers",
             "error", not dead,
@@ -945,8 +982,7 @@ def _worker_checks() -> list[dict]:
             else "; ".join(dead)[:160],
             "Restart the ServerHub panel LaunchAgent (launchctl kickstart)"
             if dead else "",
-            _keys("workers_name", None if dead else "workers_ok", "workers_fix",
-                  n=len(registered)),
+            i18n,
         )]
     except _CONTROL_FLOW:
         raise

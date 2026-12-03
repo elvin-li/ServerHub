@@ -1107,9 +1107,11 @@ export default {
     wg_wst_down: '有効ですが実行されていません',
     wg_wst_fix: 'wstunnel デーモンを WireGuard ページから適用してください',
     wg_wst_restrict_fix: 'WireGuard ページから 127.0.0.1 に固定してください',
+    workers_died: '{name}: スレッドが終了しました',
     workers_fix: 'ServerHub パネルの LaunchAgent を再起動してください（launchctl kickstart）',
     workers_name: 'パネルのバックグラウンド worker',
     workers_ok: '{n} 個の worker スレッドが動作中',
+    workers_stale: '{name}: 最後のティックは {age} 秒前（間隔 {interval} 秒）',
   },
   // Messages of network actions: the backend ships these keys beside its English text (hub/msg_i18n.py).
   netmsg: {
