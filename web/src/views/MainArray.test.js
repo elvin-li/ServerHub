@@ -171,12 +171,25 @@ describe('MainArray sends the row identity with disk actions', () => {
   // Disk numbers are reused after a replug; the server refuses an action
   // whose diskN now means another disk, but only if the page says which
   // disk it meant.
-  it('sends name and size with a sleep, none with a wake', async () => {
+  it('sends name and size with a sleep', async () => {
     api.setDiskPower.mockResolvedValue({ ok: true })
     const { wrapper } = await mountPage()
     await button(wrapper, 'main.sleep').trigger('click')
     await flushPromises()
     expect(api.setDiskPower).toHaveBeenCalledWith('disk1', 'sleep', { name: 'Backup SSD', size_gb: 500 })
+  })
+
+  it('sends name and size with a wake too', async () => {
+    // Wake mounts the disk: after a replug the number can name a backup
+    // disk kept unmounted on purpose.
+    const data = payload()
+    Object.assign(data.power_disks[0], { power_state: 'spun_down', actions: ['wake'], volumes: [] })
+    api.getStorage.mockResolvedValue(data)
+    api.setDiskPower.mockResolvedValue({ ok: true })
+    const { wrapper } = await mountPage()
+    await button(wrapper, 'main.wake').trigger('click')
+    await flushPromises()
+    expect(api.setDiskPower).toHaveBeenCalledWith('disk1', 'wake', { name: 'Backup SSD', size_gb: 500 })
   })
 
   it('sends size and volume name with an erase', async () => {

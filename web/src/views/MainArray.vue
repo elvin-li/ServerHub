@@ -1131,7 +1131,7 @@ async function power(d, action) {
   busy.value = true
   lastMsg.value = t('main_extra.running')
   try {
-    const j = asRecord(await setDiskPower(row.id, action, action === 'wake' ? undefined : powerExpect(row)))
+    const j = asRecord(await setDiskPower(row.id, action, powerExpect(row)))
     if (generation !== pageGeneration || !pageAlive) return
     lastMsg.value = (finiteText(recGet(j, 'message'), '') || '') + (recGet(j, 'log') ? '\n' + asArray(recGet(j, 'log')).map(n => finiteText(n, '')).filter(Boolean).join('\n') : '')
     toast(recGet(j, 'ok') ? `✅ ${labels[action]} ${finiteText(recGet(row, 'id'))}` : `❌ ${finiteText(recGet(j, 'message'))}`)
