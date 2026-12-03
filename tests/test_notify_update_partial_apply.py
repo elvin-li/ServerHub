@@ -29,7 +29,7 @@ _BODY = {
 }
 
 
-class UpdateIsAtomicTests(_Sandbox):
+class UpdateIsAtomicTests(_Sandbox, unittest.TestCase):
     def setUp(self):
         super().setUp()
         from fastapi.testclient import TestClient
