@@ -82,7 +82,7 @@ def _brew_bin(name: str) -> str:
     return f"{_BREW_BIN_DIRS[0]}/{name}"
 
 
-WG = pinned_or("wg", "/opt/homebrew/bin/wg")
+WG = pinned_or("wg", _brew_bin("wg"))
 WG_QUICK = _brew_bin("wg-quick")
 RM = "/bin/rm"
 WIREGUARD_GO = _brew_bin("wireguard-go")

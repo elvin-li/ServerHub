@@ -176,5 +176,147 @@ class MacOSDistributionBuildTests(unittest.TestCase):
             self.assertEqual(list((base / "out").glob(".serverhub-distribution.*")), [])
 
 
+def _lift_publish_outputs() -> str:
+    text = SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r"^publish_outputs\(\) \{.*?^\}", text, re.M | re.S)
+    if not match:
+        raise AssertionError("publish_outputs not found in build_distribution.sh")
+    return match.group(0)
+
+
+class PublishOutputsTests(unittest.TestCase):
+    """The publish step, lifted out of the script and run on a scratch tree with
+    shim tools.  Nothing here builds, signs or downloads anything."""
+
+    DMG = "ServerHub-9.9.9-arm64-test.dmg"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name).resolve()
+        self.out = self.base / "out"
+        self.work = self.out / ".serverhub-distribution.TEST"
+        (self.work / "install" / "ServerHub.app" / "Contents").mkdir(parents=True)
+        (self.work / "install" / "ServerHub.app" / "Contents" / "marker").write_text("new")
+        (self.work / self.DMG).write_text("new-dmg")
+        (self.work / "INSTALL.txt").write_text("new-install")
+        self.shims = self.base / "shims"
+        self.shims.mkdir()
+        self._shim("ditto", 'while [ "${1#--}" != "$1" ]; do shift; done\ncp -R "$1" "$2"\n')
+        self._shim("shasum", 'printf "newsha  %s\\n" "$3"\n')
+
+    def _shim(self, name: str, body: str) -> Path:
+        path = self.shims / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def _old_output(self):
+        app = self.out / "ServerHub.app" / "Contents"
+        app.mkdir(parents=True)
+        (app / "marker").write_text("old")
+        (self.out / self.DMG).write_text("old-dmg")
+        (self.out / (self.DMG + ".sha256")).write_text("oldsha\n")
+        (self.out / "INSTALL.txt").write_text("old-install")
+
+    def _publish(self, *, ditto=None, extra_path=None):
+        script = "\n".join([
+            "set -euo pipefail",
+            f"OUTPUT_DIR={self.out}",
+            f"WORK={self.work}",
+            f"APP={self.work}/install/ServerHub.app",
+            f"INSTALL_TEXT={self.work}/INSTALL.txt",
+            f"DMG_NAME={self.DMG}",
+            f"DMG_STAGED={self.work}/{self.DMG}",
+            f'DITTO={ditto or self.shims / "ditto"}',
+            f'SHASUM={self.shims / "shasum"}',
+            'APP_NEW="$OUTPUT_DIR/.ServerHub.app.new"',
+            'APP_OLD="$OUTPUT_DIR/.ServerHub.app.old"',
+            'DMG_NEW="$OUTPUT_DIR/.$DMG_NAME.new"',
+            'SHA_NEW="$OUTPUT_DIR/.$DMG_NAME.sha256.new"',
+            'TXT_NEW="$OUTPUT_DIR/.INSTALL.txt.new"',
+            _lift_publish_outputs(),
+            "publish_outputs",
+        ])
+        env = {"PATH": f"{extra_path + ':' if extra_path else ''}/usr/bin:/bin"}
+        return subprocess.run(["/bin/bash", "-c", script], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def _names(self):
+        return sorted(p.name for p in self.out.iterdir() if p != self.work)
+
+    def _read(self, rel: str) -> str:
+        return (self.out / rel).read_text()
+
+    def test_script_publishes_through_staging_names_not_rm_then_copy(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn('rm -rf "$OUTPUT_DIR/ServerHub.app"', text)
+        self.assertNotIn('rm -f "$OUTPUT_DIR/$DMG_NAME"', text)
+        self.assertIn("publish_outputs\nprintf 'Built", text)
+
+    def test_first_build_publishes_all_four_files_and_leaves_no_staging(self):
+        result = self._publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._read("ServerHub.app/Contents/marker"), "new")
+        self.assertEqual(self._read(self.DMG), "new-dmg")
+        self.assertEqual(self._read(self.DMG + ".sha256"), f"newsha  {self.DMG}\n")
+        self.assertEqual(self._read("INSTALL.txt"), "new-install")
+        self.assertEqual(
+            self._names(),
+            sorted(["INSTALL.txt", "ServerHub.app", self.DMG, self.DMG + ".sha256"]),
+        )
+
+    def test_rebuild_replaces_the_old_output_and_drops_the_aside_copy(self):
+        self._old_output()
+        result = self._publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._read("ServerHub.app/Contents/marker"), "new")
+        self.assertEqual(self._read(self.DMG), "new-dmg")
+        self.assertEqual(self._read("INSTALL.txt"), "new-install")
+        self.assertEqual(
+            self._names(),
+            sorted(["INSTALL.txt", "ServerHub.app", self.DMG, self.DMG + ".sha256"]),
+        )
+
+    def test_a_failed_copy_leaves_the_previous_output_untouched(self):
+        self._old_output()
+        failing = self._shim("ditto-fails", "exit 1\n")
+        result = self._publish(ditto=failing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._read("ServerHub.app/Contents/marker"), "old")
+        self.assertEqual(self._read(self.DMG), "old-dmg")
+        self.assertEqual(self._read(self.DMG + ".sha256"), "oldsha\n")
+        self.assertEqual(self._read("INSTALL.txt"), "old-install")
+
+    def test_a_failed_move_into_place_puts_the_old_app_back(self):
+        self._old_output()
+        # Refuse only the rename of the staged app onto its final name.
+        self._shim(
+            "mv",
+            'case "$1" in *.ServerHub.app.new) exit 1;; esac\nexec /bin/mv "$@"\n',
+        )
+        result = self._publish(extra_path=str(self.shims))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not move the new ServerHub.app into place", result.stderr)
+        self.assertEqual(self._read("ServerHub.app/Contents/marker"), "old")
+        self.assertEqual(self._read(self.DMG), "old-dmg")
+
+    def test_a_kill_between_the_two_renames_is_recovered_by_the_next_run(self):
+        self._old_output()
+        (self.out / "ServerHub.app").rename(self.out / ".ServerHub.app.old")
+        failing = self._shim("ditto-fails", "exit 1\n")
+        result = self._publish(ditto=failing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._read("ServerHub.app/Contents/marker"), "old")
+        self.assertFalse((self.out / ".ServerHub.app.old").exists())
+
+    def test_cleanup_removes_staging_but_not_the_aside_copy(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        cleanup = re.search(r"^cleanup\(\) \{.*\}$", text, re.M).group(0)
+        for staged in ("$APP_NEW", "$DMG_NEW", "$SHA_NEW", "$TXT_NEW"):
+            self.assertIn(staged, cleanup)
+        self.assertNotIn("APP_OLD", cleanup)
+
+
 if __name__ == "__main__":
     unittest.main()

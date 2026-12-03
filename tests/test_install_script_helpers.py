@@ -256,5 +256,59 @@ class UninstallRunTests(ScratchCase):
         self.assertTrue(keep.exists())
 
 
+    def _run_uninstall(self, fallback: Path):
+        shims = self.root / "bin"
+        shims.mkdir(exist_ok=True)
+        for name, code in (("launchctl", 113), ("sudo", 0)):
+            (shims / name).write_text(f"#!/bin/bash\nexit {code}\n")
+            (shims / name).chmod(0o755)
+        tmp = self.root / "tmp"
+        tmp.mkdir(exist_ok=True)
+        return subprocess.run(
+            ["/bin/bash", str(BASE / "uninstall.sh")],
+            env={"PATH": f"{shims}:/usr/bin:/bin", "HOME": str(self.root),
+                 "TMPDIR": str(tmp), "SERVERHUB_WATCHDOG_FALLBACK_DIR": str(fallback)},
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_uninstall_removes_the_no_tmpdir_watchdog_fallback_dir_for_this_uid_only(self):
+        fallback = self.root / "fallback"
+        fallback.mkdir()
+        uid = os.getuid()
+        mine = fallback / f"serverhub-watchdog-{uid}"
+        mine.mkdir()
+        (mine / "serverhub-watchdog.8086.state").write_text("2")
+        (mine / "serverhub-watchdog.8086.state.lck").mkdir()
+        other_uid = fallback / f"serverhub-watchdog-{uid + 1}"
+        other_uid.mkdir()
+        lookalike = fallback / f"serverhub-watchdog-{uid}-x"
+        lookalike.mkdir()
+        plain = fallback / "serverhub-watchdog-"
+        plain.mkdir()
+        proc = self._run_uninstall(fallback)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(mine.exists())
+        self.assertTrue(other_uid.is_dir())
+        self.assertTrue(lookalike.is_dir())
+        self.assertTrue(plain.is_dir())
+
+    def test_uninstall_leaves_a_symlinked_watchdog_fallback_alone(self):
+        fallback = self.root / "fallback"
+        fallback.mkdir()
+        target = self.root / "precious"
+        target.mkdir()
+        (target / "keep.txt").write_text("x")
+        link = fallback / f"serverhub-watchdog-{os.getuid()}"
+        link.symlink_to(target)
+        proc = self._run_uninstall(fallback)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertTrue((target / "keep.txt").exists())
+
+    def test_uninstall_without_a_fallback_dir_is_fine(self):
+        proc = self._run_uninstall(self.root / "no-such-dir")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

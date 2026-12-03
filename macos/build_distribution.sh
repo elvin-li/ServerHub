@@ -5,6 +5,7 @@ umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 VERSION="3.9.5"
 ARCH="arm64"
+DMG_NAME="ServerHub-${VERSION}-arm64-test.dmg"
 PYTHON_VERSION="3.12.13"
 PYTHON_RELEASE="20260728"
 PYTHON_ARCHIVE="cpython-${PYTHON_VERSION}+${PYTHON_RELEASE}-aarch64-apple-darwin-install_only_stripped.tar.gz"
@@ -36,8 +37,16 @@ fi
 mkdir -p "$OUTPUT_DIR" "$CACHE_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
+# Where a finished build is staged next to its final name before it is moved in
+# (see publish_outputs).  APP_OLD is deliberately NOT removed by cleanup(): it can
+# hold the previous output after a kill between the two renames.
+APP_NEW="$OUTPUT_DIR/.ServerHub.app.new"
+APP_OLD="$OUTPUT_DIR/.ServerHub.app.old"
+DMG_NEW="$OUTPUT_DIR/.$DMG_NAME.new"
+SHA_NEW="$OUTPUT_DIR/.$DMG_NAME.sha256.new"
+TXT_NEW="$OUTPUT_DIR/.INSTALL.txt.new"
 WORK="$(mktemp -d "$OUTPUT_DIR/.serverhub-distribution.XXXXXX")"
-cleanup() { rm -rf "$WORK"; }
+cleanup() { rm -rf "$WORK" "$APP_NEW" "$DMG_NEW" "$SHA_NEW" "$TXT_NEW"; }
 # INT/TERM must END the script: a handler that only cleans up lets bash carry on
 # with $WORK already deleted, and the rest of the build fails (or not) against a
 # missing work directory.  The EXIT trap does the cleanup.
@@ -47,6 +56,38 @@ trap 'exit 143' TERM
 
 archive_sha256() {
   "$SHASUM" -a 256 "$1" | cut -d ' ' -f 1
+}
+
+# Move the finished build into $OUTPUT_DIR without ever leaving it empty.  The
+# old ServerHub.app, DMG, checksum and INSTALL.txt stay in place while the new
+# ones are copied to dot-names in the same directory; only then is each renamed
+# over its destination.  A directory cannot be renamed over a non-empty one, so
+# the old app is first renamed aside to $APP_OLD (and restored if the new one
+# cannot be moved in).  A kill between those two renames leaves the old app at
+# $APP_OLD, and the next run puts it back before it publishes anything.
+publish_outputs() {
+  local final="$OUTPUT_DIR/ServerHub.app"
+  if [[ ! -e "$final" && -d "$APP_OLD" ]]; then
+    mv "$APP_OLD" "$final"
+  fi
+  rm -rf "$APP_NEW" "$DMG_NEW" "$SHA_NEW" "$TXT_NEW"
+  "$DITTO" --norsrc --noextattr "$APP" "$APP_NEW"
+  (cd "$WORK" && "$SHASUM" -a 256 "$DMG_NAME") > "$SHA_NEW"
+  mv "$DMG_STAGED" "$DMG_NEW"
+  cp "$INSTALL_TEXT" "$TXT_NEW"
+  rm -rf "$APP_OLD"
+  if [[ -e "$final" ]]; then
+    mv "$final" "$APP_OLD"
+  fi
+  if ! mv "$APP_NEW" "$final"; then
+    [[ ! -d "$APP_OLD" ]] || mv "$APP_OLD" "$final"
+    printf 'error: could not move the new ServerHub.app into place\n' >&2
+    return 1
+  fi
+  rm -rf "$APP_OLD"
+  mv -f "$DMG_NEW" "$OUTPUT_DIR/$DMG_NAME"
+  mv -f "$SHA_NEW" "$OUTPUT_DIR/$DMG_NAME.sha256"
+  mv -f "$TXT_NEW" "$OUTPUT_DIR/INSTALL.txt"
 }
 
 if [[ -n "$LOCAL_PYTHON_ARCHIVE" ]]; then
@@ -275,19 +316,10 @@ mkdir -p "$DMG_ROOT"
 "$DITTO" --norsrc --noextattr "$APP" "$DMG_ROOT/ServerHub.app"
 cp "$INSTALL_TEXT" "$DMG_ROOT/安装说明-INSTALL.txt"
 ln -s /Applications "$DMG_ROOT/Applications"
-DMG_NAME="ServerHub-${VERSION}-arm64-test.dmg"
 DMG_STAGED="$WORK/$DMG_NAME"
 "$HDIUTIL" create -quiet -volname "ServerHub $VERSION" -srcfolder "$DMG_ROOT" \
   -ov -format UDZO "$DMG_STAGED"
 
-rm -rf "$OUTPUT_DIR/ServerHub.app"
-rm -f "$OUTPUT_DIR/$DMG_NAME" "$OUTPUT_DIR/$DMG_NAME.sha256" "$OUTPUT_DIR/INSTALL.txt"
-"$DITTO" --norsrc --noextattr "$APP" "$OUTPUT_DIR/ServerHub.app"
-mv "$DMG_STAGED" "$OUTPUT_DIR/$DMG_NAME"
-cp "$INSTALL_TEXT" "$OUTPUT_DIR/INSTALL.txt"
-(
-  cd "$OUTPUT_DIR"
-  "$SHASUM" -a 256 "$DMG_NAME" > "$DMG_NAME.sha256"
-)
+publish_outputs
 printf 'Built %s\n' "$OUTPUT_DIR/$DMG_NAME"
 printf 'SHA-256 %s\n' "$(archive_sha256 "$OUTPUT_DIR/$DMG_NAME")"

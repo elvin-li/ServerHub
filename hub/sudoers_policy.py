@@ -139,6 +139,11 @@ FORBIDDEN: tuple[tuple[str, str], ...] = (
         "/opt/homebrew/bin/bash",
         "/opt/homebrew/bin/wg-quick up /opt/homebrew/etc/wireguard/wg0.conf",
     ),
+    # The same pair on an Intel Mac, where Homebrew lives under /usr/local.
+    (
+        "/usr/local/bin/bash",
+        "/usr/local/bin/wg-quick up /usr/local/etc/wireguard/wg0.conf",
+    ),
     ("/bin/rm", "-rf /"),
     ("/bin/rm", "-f /etc/sudoers"),
     ("/bin/chmod", "777 /etc/sudoers"),
