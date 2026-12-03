@@ -403,6 +403,11 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
     try:
         shutil.move(str(path), str(backup))
     except OSError as exc:
+        # The plist stays where it was, so put the job we just booted out
+        # back: otherwise it sat stopped until the next login reloaded it.
+        if booted_out:
+            sh(["/bin/launchctl", "bootstrap", f"gui/{UID}", str(path)], timeout=20)
+            invalidate_launchd()
         # leftover ``str(exc)`` RecursionError used to 500 POST uninstall archive.
         raise api_error("services.uninstall_failed", id=label, error=_as_text(exc))
     try:
