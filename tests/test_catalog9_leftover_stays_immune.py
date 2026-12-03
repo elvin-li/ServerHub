@@ -492,6 +492,12 @@ class NativeSpawnZooTests(_CatalogSandbox):
         self.stack.enter_context(
             mock.patch.object(native_catalog, "_brew_list_installed", lambda: set())
         )
+        # Nothing installed on this host as far as these tests know: the
+        # ``bin:`` checks resolve real CLIs (rclone appeared in /opt/homebrew
+        # on 12-03 and every install here answered "already installed").
+        self.stack.enter_context(
+            mock.patch.object(native_catalog, "_which", lambda name: None)
+        )
         self.addCleanup(native_catalog.list_native_apps.invalidate)
 
     def test_spawn_zoo_never_500s(self):
