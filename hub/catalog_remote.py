@@ -58,6 +58,7 @@ import json
 import re
 import shutil
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -559,6 +560,15 @@ def _capped_json_int(text):
         return None
 
 
+#: Serialises every state.json read-modify-write (a sync, a restore).  Without
+#: it two admin actions in flight both loaded the old state and the last save
+#: won: a lost entry dropped the remembered elevated-access ``warnings`` the
+#: install dialog shows, and a restore during a sync came back as a version
+#: row with no file behind it.  Held across a sync's fetches: a second sync
+#: waits and then finds the first one's templates unchanged.
+_STATE_LOCK = threading.Lock()
+
+
 def _load_state() -> dict:
     try:
         data = safe_json_loads(
@@ -873,6 +883,16 @@ def _entry_url(index_url: str, entry: dict) -> str:
 def check_updates(url: str | None = None, operator: str = "", client: str = "") -> dict:
     """Fetch the manifest and swap in every template that passes validation.
 
+    One sync or restore at a time (:data:`_STATE_LOCK`); see
+    :func:`_check_updates_locked`.
+    """
+    with _STATE_LOCK:
+        return _check_updates_locked(url, operator, client)
+
+
+def _check_updates_locked(url: str | None, operator: str, client: str) -> dict:
+    """The body of :func:`check_updates`, run under :data:`_STATE_LOCK`.
+
     Explicit admin action only — there is deliberately no background poll.
     Partial success is expected and reported: one bad entry lands in
     ``rejected`` with a machine-readable reason and never blocks its
@@ -1052,6 +1072,17 @@ def restore_builtin(template_id: str, operator: str = "", client: str = "") -> d
     tid = str(template_id or "")
     if not _ID_RE.match(tid):
         raise api_error("catalog_remote.bad_id", id=tid)
+    with _STATE_LOCK:
+        _restore_locked(tid, operator, client)
+    from hub import catalog
+
+    builtin = any(
+        _exists(catalog.TEMPLATES / f"{tid}{suffix}") for suffix in (".yml", ".yaml")
+    )
+    return {"ok": True, "id": tid, "builtin_available": builtin}
+
+
+def _restore_locked(tid: str, operator: str, client: str) -> None:
     path = REMOTE_DIR / f"{tid}.yml"
     try:
         # unlink() decides existence and removal in one step; a separate
@@ -1070,12 +1101,6 @@ def restore_builtin(template_id: str, operator: str = "", client: str = "") -> d
         _save_state(state)
     _invalidate_catalog_cache()
     audit.record(EVENT_RESTORED, username=operator, client=client, template=tid)
-    from hub import catalog
-
-    builtin = any(
-        _exists(catalog.TEMPLATES / f"{tid}{suffix}") for suffix in (".yml", ".yaml")
-    )
-    return {"ok": True, "id": tid, "builtin_available": builtin}
 
 
 def _now() -> str:
