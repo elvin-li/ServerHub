@@ -1005,7 +1005,7 @@ function watchUpdateJob(id) {
       if (!j.running) {
         stopUpdateJob()
         updateJobId.value = ''
-        toast(j.rc === 0 ? '✅ ' + t('tools.apply_started') : '❌ rc ' + finiteN(j.rc))
+        toast(j.rc === 0 ? '✅ ' + t('tools.apply_finished') : '❌ rc ' + finiteN(j.rc))
         void loadUpdates(true)
         return
       }

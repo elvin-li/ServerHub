@@ -48,9 +48,18 @@ const openStack = []
  *
  * `isOpen` is a ref/getter for visibility, `close` is called to dismiss, and
  * `panel` is a ref to the dialog element (the box, not the backdrop).
+ *
+ * `options.focusKey` (optional getter) names what the dialog is showing, for
+ * dialogs whose `isOpen` is a data object that is replaced by every re-read
+ * (a detail drawer polled after each action).  Focus then moves in only when
+ * the dialog opens or the key changes; a re-read of the same thing leaves the
+ * caret where the user put it, and only rescues focus that fell out of the
+ * dialog (the clicked control was disabled or removed by the re-render).
  */
-export function useDismissable(isOpen, close, panel) {
+export function useDismissable(isOpen, close, panel, options = {}) {
+  const focusKey = typeof options.focusKey === 'function' ? options.focusKey : null
   let lastFocused = null
+  let shownKey
   let pageAlive = true
   let loadGeneration = 0
   const stackToken = {}
@@ -108,11 +117,29 @@ export function useDismissable(isOpen, close, panel) {
     async (open) => {
       const generation = ++loadGeneration
       if (open) {
-        lastFocused = document.activeElement
+        const wasOpen = openStack.includes(stackToken)
+        const key = focusKey ? focusKey() : undefined
+        const sameThing = Boolean(focusKey) && wasOpen && key === shownKey
+        shownKey = key
+        if (sameThing) {
+          // Same dialog, same subject, fresh data: do not steal the caret.
+          const active = document.activeElement
+          if (active && active !== document.body && panel?.value?.contains(active)) return
+          await Promise.resolve()
+          if (!stillOn(generation)) return
+          if (document.activeElement && document.activeElement !== document.body
+            && panel?.value?.contains(document.activeElement)) return
+          const items = focusableWithin(panel?.value)
+          ;(items[0] || panel?.value)?.focus?.()
+          return
+        }
         // Truthy-to-truthy transitions re-run this branch (ServiceLogsModal
         // watches the entry object so a refresh re-focuses the pane); the
-        // stack must not hold the same dialog twice.
-        if (!openStack.includes(stackToken)) openStack.push(stackToken)
+        // stack must not hold the same dialog twice, and the trigger to
+        // return focus to is the element focused before the FIRST open, not
+        // a control inside the dialog.
+        if (!wasOpen) lastFocused = document.activeElement
+        if (!wasOpen) openStack.push(stackToken)
         document.addEventListener('keydown', onKeydown, true)
         document.body.style.overflow = 'hidden'
         await Promise.resolve()
@@ -120,6 +147,7 @@ export function useDismissable(isOpen, close, panel) {
         const items = focusableWithin(panel?.value)
         ;(items[0] || panel?.value)?.focus?.()
       } else {
+        shownKey = undefined
         teardown()
       }
     },

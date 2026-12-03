@@ -344,9 +344,13 @@ const {
 const detailPanel = ref(null)
 
 // Same contract as the dialogs: Escape closes, focus moves in and returns to the
-// row that opened it. Watching `detail` itself re-runs the open branch when an
-// action replaces the record, as it did before the drawer was split out.
-useDismissable(detail, closeDetail, detailPanel)
+// row that opened it. An action or a Cloudflare refresh replaces the `detail`
+// record while the drawer stays open; keying on the record's id moves focus in
+// only when the drawer opens or switches to another app, so the switch the user
+// just toggled (or a field they are typing in) keeps focus.
+useDismissable(detail, closeDetail, detailPanel, {
+  focusKey: () => recGet(detail.value, 'id'),
+})
 </script>
 
 <style scoped>

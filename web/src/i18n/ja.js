@@ -1320,6 +1320,7 @@ export default {
     apply_update: '更新をインストール',
     confirm_apply: 'GitHub から ServerHub {v} をインストールしますか？パネルは短時間再起動します。',
     apply_started: '更新ジョブを開始しました',
+    apply_finished: '更新ジョブが完了しました',
     stash_and_update: 'ローカル変更を stash してインストール',
     confirm_stash_apply: '未コミットの変更は serverhub-pre-update として stash し、GitHub から ServerHub {v} を入れます。パネルは再起動します。あとで git stash pop で戻せます。',
     dirty_hint: '作業ツリーに未コミットの変更があります。リリースを入れるにはクリーンな状態か、先に stash が必要です。',
