@@ -113,6 +113,27 @@ describe('Tools docker tab with the engine down', () => {
     wrapper.unmount()
   })
 
+  it('names the docker df rows through the dictionary and keeps unknown rows verbatim', async () => {
+    api.getDockerDiskUsage.mockResolvedValue({
+      engine_up: true,
+      raw: '',
+      lines: [
+        { type: 'Images', total: '1', active: '1', size: '10MB', reclaimable: '5MB' },
+        { type: 'Containers', total: '2', active: '1', size: '1MB', reclaimable: '0B' },
+        { type: 'Local Volumes', total: '3', active: '1', size: '2MB', reclaimable: '0B' },
+        { type: 'Build Cache', total: '4', active: '0', size: '3MB', reclaimable: '3MB' },
+        { type: 'Future Kind', total: '0', active: '0', size: '0B', reclaimable: '0B' },
+      ],
+    })
+    const wrapper = await mountOnTab('tools.tab_docker')
+    const rows = wrapper.findAll('tbody tr').map((r) => r.find('td')?.text() ?? '')
+    const first = rows.filter((x) => x.startsWith('tools.df_') || x.startsWith('Future'))
+    expect(first.map((x) => x.split(' ')[0])).toEqual([
+      'tools.df_images', 'tools.df_containers', 'tools.df_volumes', 'tools.df_build_cache', 'Future',
+    ])
+    wrapper.unmount()
+  })
+
   it('announces a coded prune refusal instead of the raw sentinel', async () => {
     vi.stubGlobal('confirm', () => true)
     api.pruneDocker.mockResolvedValue({

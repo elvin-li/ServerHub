@@ -460,7 +460,7 @@
           </div>
           <div class="ns">
             <div class="k">{{ t('dashboard.process') }}</div>
-            <div class="v2">{{ finiteN(cpu.proc_total) }} <small class="sub">run {{ finiteN(cpu.proc_running) }}</small></div>
+            <div class="v2">{{ finiteN(cpu.proc_total) }} <small class="sub">{{ t('dashboard.proc_running', { n: finiteN(cpu.proc_running) }) }}</small></div>
           </div>
         </div>
         <h3 class="section-title top-cpu-head">

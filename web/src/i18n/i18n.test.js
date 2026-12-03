@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 // Rollup ships vite's own parser, so this import can never drift from the
 // syntax the build actually accepts.
 import { parseAst } from 'rollup/parseAst'
+// Public entry of the SFC compiler, so the template AST matches what the build sees.
+import { parse as parseSfc } from 'vue/compiler-sfc'
 
 import en from './en.js'
 import ja from './ja.js'
@@ -232,6 +234,95 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
       const empty = [...prefixes].filter(([p]) => !keys.some((k) => k.startsWith(p)))
       expect(empty, `computed key prefixes with no member in ${name}.js`).toEqual([])
     }
+  })
+})
+
+describe('static template text a user can read', () => {
+  // `title=""`, `aria-label=""`, `placeholder=""` and `alt=""` written as plain
+  // attributes never pass through t(). The values below are the only literals
+  // allowed: product and protocol words, example input and shell commands that
+  // are the same in every language. Anything else must be a `:title="t('…')"`.
+  const LITERALS = new Set([
+    'URL', 'WoL', 'auto', 'peer', 'ComputerName', 'My App', 'my-app', 'my-nginx', 'nginx:alpine',
+    'example.com', 'ha.example.com', 'vpn.example.com:51820', 'ws://0.0.0.0:8444',
+    'ws://vpn.example.com:8444', 'base64=', 'http://…', 'YYYY-MM', 'notify.notify',
+    'KEY=val, FOO=bar', '/host/path:/container', '/Users/me/Services/photos',
+    '/Volumes/Backup/photos', 'brew services start …', 'brew services stop …',
+    'redis-server, redis-ser', 'xiaomihub, music-assistant', 'miot, esphome',
+    'com.homeassistant, local.esphome', 'you@example.com, family@example.com',
+    'Zero Trust → Tunnels → Install token',
+  ])
+  const ATTRS = new Set(['title', 'aria-label', 'placeholder', 'alt', 'label'])
+  const ELEMENT = 1
+  const ATTRIBUTE = 6
+
+  it('hold only product words, examples and commands', () => {
+    const stray = []
+    for (const file of SOURCES.filter((p) => p.endsWith('.vue'))) {
+      const { descriptor } = parseSfc(readFileSync(file, 'utf8'))
+      const visit = (node) => {
+        if (node.type === ELEMENT) {
+          for (const prop of node.props) {
+            if (prop.type !== ATTRIBUTE || !ATTRS.has(prop.name) || !prop.value) continue
+            const text = prop.value.content
+            if (/[A-Za-z]{2,}/.test(text) && !LITERALS.has(text)) {
+              stray.push(`${relative(SRC, file)}:${prop.loc.start.line} ${prop.name}="${text}"`)
+            }
+          }
+        }
+        for (const child of node.children ?? []) if (typeof child === 'object') visit(child)
+      }
+      if (descriptor.template?.ast) visit(descriptor.template.ast)
+    }
+    expect(stray, 'move these into the dictionaries (or list a language-neutral literal)').toEqual([])
+  })
+
+  // Bare text nodes in the templates (outside {{ }}): product names, protocol
+  // and file-format words, units, shell commands and field names of third-party
+  // JSON that are shown as written. Sentences and labels belong in t().
+  const TEXT = new Set([
+    '(PID', '/bin/ash', '/bin/bash', '/bin/sh', '/docker-compose.yml', '2FA', '<alias-ip>/32',
+    '> alias <IP> netmask 255.255.255.255', 'Apple container', 'BASE:', 'CPU', 'CPU / RAM', 'CPU%',
+    'Cgroup', 'Compose', 'DATA:', 'DNS', 'DNS ·', 'Docker', 'FS', 'GB', 'GitHub', 'Homebrew', 'ID',
+    'IP', 'IPv4', 'IPv6', 'Immich', 'KeepAlive', 'LocalHostName', 'MAC', 'MEM%', 'MTU', 'NTP',
+    'Nginx HTTPS', 'OS', 'OS / Arch', 'OrbStack', 'PID', 'PSK', 'Ping', 'Python', 'RAM', 'RSS',
+    'RunAtLoad', 'SMART', 'SSD', 'SSL/TLS', 'STARTTLS', 'ServerHub', 'StartCalendarInterval',
+    'StartInterval', 'TB', 'TIME', 'UID', 'URL', 'UTM', 'Unix', 'WoL', 'YAML:', 'admin / wheel / root',
+    'always', 'backend', 'brew install wireguard-tools wireguard-go', 'brew:', 'compose', 'disksleep',
+    'docker', 'docker / orb', 'docker CLI', 'docker system df', 'haltafter', 'haltlevel', 'haltremain',
+    'id', 'id:', 'launchctl', 'macOS', 'ms', 'networksetup', 'no', 'on-failure', 'orb', 'orb CLI',
+    'package', 'path', 'pause', 'pid', 'plist', 'ports:', 'server_name', 'services.yaml → maintenance:',
+    'smbd', 'sudo ifconfig <', 'unless-stopped', 'uuid', '· DID', '· Docker', '· LaunchAgent', '· VM',
+    '· brew', '· images', '· rc=', '↑ TX', '→ ~/Services/', '↓ RX',
+  ])
+  const TEXT_NODE = 2
+
+  it('keeps bare template text to product words, units and commands', () => {
+    const stray = []
+    for (const file of SOURCES.filter((p) => p.endsWith('.vue'))) {
+      const { descriptor } = parseSfc(readFileSync(file, 'utf8'))
+      const visit = (node) => {
+        if (node.type === TEXT_NODE) {
+          const text = node.content.replace(/\s+/g, ' ').trim()
+          if (/[A-Za-z]{2,}/.test(text) && !TEXT.has(text)) stray.push(`${relative(SRC, file)}:${node.loc.start.line} ${text}`)
+        }
+        for (const child of node.children ?? []) if (typeof child === 'object') visit(child)
+      }
+      if (descriptor.template?.ast) visit(descriptor.template.ast)
+    }
+    expect(stray, 'move these into the dictionaries (or list a language-neutral literal)').toEqual([])
+  })
+
+  it('scans a template at all', () => {
+    // A parser that silently returned no nodes would make the test above vacuous.
+    const { descriptor } = parseSfc('<template><i title="Hello there" /></template>')
+    const attrs = []
+    const visit = (n) => {
+      if (n.type === ELEMENT) for (const p of n.props) if (p.type === ATTRIBUTE) attrs.push(p.name)
+      for (const c of n.children ?? []) if (typeof c === 'object') visit(c)
+    }
+    visit(descriptor.template.ast)
+    expect(attrs).toContain('title')
   })
 })
 

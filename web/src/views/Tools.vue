@@ -193,7 +193,7 @@
           <tbody>
             <tr v-for="(l,i) in asArray(df.lines)" :key="i">
               <td>
-                {{ finiteText(l.type) }}
+                {{ dfTypeLabel(l.type) }}
                 <div class="show-m sub">{{ t('tools.col_active') }} {{ finiteText(l.active) }}</div>
               </td>
               <td>{{ finiteText(l.total) }}</td>
@@ -618,6 +618,17 @@ const toast = inject('toast')
 const route = useRoute()
 const router = useRouter()
 const { t } = injectI18n()
+
+// `docker system df` row names; anything Docker adds later is shown as-is.
+function dfTypeLabel(type) {
+  const names = {
+    Images: t('tools.df_images'),
+    Containers: t('tools.df_containers'),
+    'Local Volumes': t('tools.df_volumes'),
+    'Build Cache': t('tools.df_build_cache'),
+  }
+  return typeof type === 'string' && Object.hasOwn(names, type) ? names[type] : finiteText(type)
+}
 
 const tab = ref('home')
 const loading = ref(false)

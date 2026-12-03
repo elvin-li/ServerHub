@@ -275,7 +275,7 @@ describe('Dashboard GPU density', () => {
     wrapper.unmount()
   })
 
-  it('writes the load average label in the active locale', async () => {
+  it('writes the load average label and the process count in the active locale', async () => {
     locale.t = (key, params = {}) => {
       const text = key.split('.').reduce((o, k) => (o == null ? o : o[k]), zhCN)
       return Object.entries(params).reduce(
@@ -293,6 +293,8 @@ describe('Dashboard GPU density', () => {
     const line = wrapper.get('.cpu-loadline').text()
     expect(line).toContain('负载')
     expect(line).not.toMatch(/\bLoad\b/)
+    expect(wrapper.text()).toContain('运行 ')
+    expect(wrapper.text()).not.toMatch(/\brun \d/)
     wrapper.unmount()
   })
 })

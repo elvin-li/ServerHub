@@ -248,7 +248,7 @@ async function openTerminal() {
     term.loadAddon(fitAddon)
     term.open(terminalEl.value)
     fitTerminal()
-    term.writeln('\x1b[90mServerHub · connecting…\x1b[0m')
+    term.writeln(`\x1b[90mServerHub · ${t('terminal.connecting')}\x1b[0m`)
     // useDismissable focuses the first chrome control one microtask after open.
     await Promise.resolve()
     if (!pageAlive || !dialogOpen.value) return
@@ -267,13 +267,13 @@ async function openTerminal() {
       if (!pageAlive || isStale(event)) return
       clearConnectTimer()
       opening.value = false
-      term?.writeln('\r\n\x1b[31mWebSocket connection failed.\x1b[0m')
+      term?.writeln(`\r\n\x1b[31m${t('terminal.ws_failed')}\x1b[0m`)
     })
     clearConnectTimer()
     connectTimer = setTimeout(() => {
       if (!pageAlive || !opening.value) return
       opening.value = false
-      term?.writeln('\r\n\x1b[31mWebSocket connection timed out.\x1b[0m')
+      term?.writeln(`\r\n\x1b[31m${t('terminal.ws_timeout')}\x1b[0m`)
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close(4000, 'terminal handshake timeout')
     }, 10000)
 
@@ -333,9 +333,9 @@ function onSocketMessage(event) {
     } else if (message.type === 'error') {
       clearConnectTimer()
       opening.value = false
-      const code = message.code || 'terminal error'
+      const code = message.code || ''
       const key = `err.${code}`
-      const localized = t(key)
+      const localized = code ? t(key) : t('terminal.error_generic')
       term?.writeln(`\r\n\x1b[31m${localized === key ? code : localized}\x1b[0m`)
     }
   } catch {
@@ -350,7 +350,7 @@ function onSocketClose(event) {
   connected.value = false
   opening.value = false
   sessionId.value = ''
-  if (!intentionalClose) term?.writeln('\r\n\x1b[90m[disconnected]\x1b[0m')
+  if (!intentionalClose) term?.writeln(`\r\n\x1b[90m[${t('terminal.disconnected')}]\x1b[0m`)
 }
 
 function fitTerminal() {
