@@ -201,18 +201,25 @@ function retry() {
 }
 
 async function copyLog() {
-  const generation = loadGeneration
+  // Not keyed on loadGeneration: the 6s tail poll bumps it, and a copy that
+  // waited on a clipboard permission prompt lost its toast.
   const ok = await copyToClipboard(displayText.value)
-  if (generation !== loadGeneration || !pageAlive) return
+  if (!pageAlive) return
   toast(ok ? t('common.copied') : '❌ ' + t('common.copy_failed'))
 }
 function downloadLog() {
   const blob = new Blob([displayText.value || ''], { type: 'text/plain' })
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
+  const url = URL.createObjectURL(blob)
+  a.href = url
   a.download = `${sourceId.value || 'log'}.txt`
+  // Attached for the click (Files.vue download pattern), and the blob URL
+  // outlives it: WebKit cancels a download whose URL is revoked in the same
+  // task as the click.
+  document.body.appendChild(a)
   a.click()
-  URL.revokeObjectURL(a.href)
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function stopAutoRefresh() {

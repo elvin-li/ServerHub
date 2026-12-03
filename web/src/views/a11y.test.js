@@ -1836,7 +1836,8 @@ describe('operations polling and submission guards', () => {
     expect(pool).toMatch(/async function doClear\(\)[\s\S]*if \(generation !== loadGeneration \|\| !pageAlive\) return/)
     expect(pool).toMatch(/async function doClear\([\s\S]*finally \{[\s\S]*if \(pageAlive\) busy\.value = false/)
     expect(maintenance).toMatch(/async function run\([\s\S]*if \(!pageAlive\) return/)
-    expect(logs).toMatch(/async function copyLog\(\)[\s\S]*if \(generation !== loadGeneration \|\| !pageAlive\) return/)
+    // copyLog keys on unmount only: the 6s tail poll bumps loadGeneration.
+    expect(logs).toMatch(/async function copyLog\(\)[\s\S]*?await copyToClipboard[\s\S]*?if \(!pageAlive\) return/)
     expect(dashboard).toMatch(/async function act\([\s\S]*if \(!dashAlive\) return/)
     expect(dashboard).toMatch(/async function copyVnc\(\)[\s\S]*if \(!dashAlive\) return/)
     expect(dashboard).toMatch(/async function copyOllamaApi\(\)[\s\S]*if \(!dashAlive\) return/)
