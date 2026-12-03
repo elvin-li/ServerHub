@@ -70,6 +70,24 @@ async def reject_websocket(websocket: WebSocket, close_code: int, error: str) ->
             pass
 
 
+def session_still_valid(token: str | None, user: str) -> bool:
+    """Re-check, mid-session, what :func:`authenticate_websocket` checked at connect.
+
+    A terminal or console socket lives up to an hour.  Logout-everywhere (the
+    session epoch bump), a password change, deleting the account or demoting
+    it to member all invalidate the cookie for new requests; an open socket
+    must stop honouring it too.  Fail-closed: any error reads as revoked.
+    """
+    try:
+        if setup_required() or not verify_session(token):
+            return False
+        return session_username(token) == user and bool(is_admin(user))
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+
+
 async def authenticate_websocket(websocket: WebSocket) -> tuple[str, str] | None:
     """Authenticate a browser WebSocket and return ``(cookie, username)``.
 

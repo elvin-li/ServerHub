@@ -54,6 +54,9 @@ MAX_CLIENT_FRAME_BYTES = 256 * 1024
 #: bridge, so it is rate limited per administrator independently of session caps.
 TICKET_RATE_LIMIT = 10
 TICKET_RATE_WINDOW = 60.0
+#: Watchdog tick: idle / max-duration checks and the mid-session re-check of
+#: the browser session (logout, password change, revoke, demotion).
+WATCHDOG_SECONDS = 5
 
 _CONSOLE_ID_RE = re.compile(r"^utm:[0-9A-Fa-f-]{36}$")
 
@@ -531,8 +534,12 @@ def release_session(session_id: str) -> None:
         _sessions.pop(session_id, None)
 
 
-async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> tuple[str, int, int]:
+async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                 still_valid=None) -> tuple[str, int, int]:
     """Pump bytes both ways until either side ends.
+
+    *still_valid* is a blocking ``() -> bool`` run in a worker thread on every
+    watchdog tick; ``False`` ends the bridge as ``session_revoked``.
 
     Returns ``(reason, bytes_from_client, bytes_to_client)``.  Every transfer is
     awaited, so a slow consumer throttles the producer instead of buffering an
@@ -576,13 +583,16 @@ async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.Stream
     async def watchdog() -> None:
         started = time.monotonic()
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(WATCHDOG_SECONDS)
             now = time.monotonic()
             if now - started >= MAX_SESSION_SECONDS:
                 state["reason"] = "max_duration"
                 return
             if now - state["last"] >= IDLE_TIMEOUT_SECONDS:
                 state["reason"] = "idle_timeout"
+                return
+            if still_valid is not None and not await asyncio.to_thread(still_valid):
+                state["reason"] = "session_revoked"
                 return
 
     tasks = [
@@ -621,7 +631,9 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
     config.
     """
     from hub import terminal_svc, vms_svc
-    from hub.websocket_security import authenticate_websocket, reject_websocket
+    from hub.websocket_security import (
+        authenticate_websocket, reject_websocket, session_still_valid,
+    )
 
     authenticated = await authenticate_websocket(websocket)
     if authenticated is None:
@@ -678,7 +690,10 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             "session": session.session_id, "console": target.console_id,
             "who": user, "view_only": bool(ticket.view_only),
         })
-        reason, sent, received = await bridge(websocket, reader, writer)
+        reason, sent, received = await bridge(
+            websocket, reader, writer,
+            still_valid=lambda: session_still_valid(session_token, user),
+        )
     finally:
         # Release and audit *before* any await: a cancellation landing in
         # this teardown (server shutdown/reload tearing the handler task
@@ -717,7 +732,10 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             except BaseException:
                 pass
         try:
-            await websocket.close(code=1000 if reason == "console_closed" else 1001)
+            await websocket.close(code=(
+                1000 if reason == "console_closed"
+                else 4401 if reason == "session_revoked" else 1001
+            ))
         except _CONTROL_FLOW:
             raise
         except BaseException:
