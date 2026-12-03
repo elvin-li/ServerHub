@@ -266,11 +266,32 @@ def update_channel(cid: str, body: ChannelBody, request: Request):
     # and *then* 400 on the after-write check — the "rejected" edit left the
     # channel secretless, and every later alert dispatch on it failed
     # silently.  The after-write check stays as the dying-disk backstop.
+    previous = notify_channels.channel_secrets(cid)
     notify_channels.set_channel_secrets(
         cid, secrets_patch, require=_spec_for(body.type)["secret_required"]
     )
-    _require_secrets(cid, body.type)
-    notify_channels.save_channel(record)
+    try:
+        _require_secrets(cid, body.type)
+        # Replace-only: a delete that won the race keeps its channel gone.
+        saved = notify_channels.save_channel(record, must_exist=True)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        # The row write failed (an unreadable services.yaml is a coded 503)
+        # after the secrets had landed: put the old credential back so a
+        # refused edit changes nothing.  Best-effort, like create's cleanup.
+        try:
+            notify_channels.restore_channel_secrets(cid, previous)
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
+        raise
+    if saved is None:
+        # Deleted while this edit ran: drop what the edit just wrote rather
+        # than leave a credential no channel row references.
+        notify_channels.drop_channel_secrets(cid)
+        raise api_error("notify.not_found", id=cid)
     audit.record(audit.NOTIFY_CHANNEL_UPDATED,
                  username=request_username(request),
                  client=request_client_id(request), **_audit_fields(record))

@@ -578,8 +578,15 @@ def get_channel(cid: str) -> dict | None:
     return None
 
 
-def save_channel(ch: dict) -> dict:
-    """Upsert one channel into settings.notify.channels (cross-process safe)."""
+def save_channel(ch: dict, *, must_exist: bool = False) -> dict | None:
+    """Upsert one channel into settings.notify.channels (cross-process safe).
+
+    ``must_exist`` makes it replace-only under the write lock and answer
+    None when the row is gone: an edit that raced a delete used to append
+    the channel straight back (the scheduler's replace-only rule).
+    """
+    found = {"row": False}
+
     def apply(data: dict) -> None:
         settings = data.get("settings")
         if not _isa(settings, dict):
@@ -598,10 +605,14 @@ def save_channel(ch: dict) -> dict:
             # the str "123" here and the upsert appended a duplicate row.
             if _isa(existing, dict) and _id_text(existing.get("id")) == ch["id"]:
                 chans[i] = ch
+                found["row"] = True
                 return
-        chans.append(ch)
+        if not must_exist:
+            chans.append(ch)
 
     config.mutate(apply)
+    if must_exist and not found["row"]:
+        return None
     return ch
 
 
@@ -926,6 +937,24 @@ def set_channel_secrets(cid: str, values: dict, *, require: tuple = ()) -> None:
             payload = ""
         if len(payload) + 1 > _SECRETS_CAP:
             raise api_error("notify.secrets_too_large")
+        _write_secrets(data)
+
+
+def restore_channel_secrets(cid: str, previous: dict) -> None:
+    """Put one channel's secret map back exactly as *previous* held it.
+
+    The undo for an edit whose secrets landed but whose services.yaml row
+    did not: without it the channel kept the new credential beside the old
+    settings while the API answered an error.
+    """
+    with _secrets_lock, secure_io.file_lock(SECRETS_FILE):
+        data = _load_secrets()
+        if previous:
+            data[cid] = dict(previous)
+        elif cid in data:
+            del data[cid]
+        else:
+            return
         _write_secrets(data)
 
 
