@@ -200,7 +200,7 @@
 
     <!-- create / edit modal -->
     <div ref="formPanel" v-if="editorOpen" class="modal-bg" @click.self="closeEditor" role="presentation">
-      <div class="modal" style="max-width:560px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="sched-form-title">
+      <div class="modal" style="max-width:560px" role="dialog" aria-modal="true" aria-labelledby="sched-form-title">
         <div class="row" style="margin-bottom:10px">
           <span id="sched-form-title" class="name">{{ editing ? t('sched.edit_job') : t('sched.new_job') }}</span>
           <button class="tiny" @click="closeEditor">{{ t('common.close') }}</button>
@@ -211,7 +211,7 @@
 
     <!-- run history modal -->
     <div ref="runsPanel" v-if="runsFor" class="modal-bg" @click.self="runsFor = null" role="presentation">
-      <div class="modal" style="max-width:640px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="sched-runs-title">
+      <div class="modal" style="max-width:640px" role="dialog" aria-modal="true" aria-labelledby="sched-runs-title">
         <div class="row" style="margin-bottom:10px">
           <span id="sched-runs-title" class="name">{{ t('sched.runs_title', { name: finiteText(asRecord(runsFor).name) }) }}</span>
           <button class="tiny" @click="runsFor = null">{{ t('common.close') }}</button>
