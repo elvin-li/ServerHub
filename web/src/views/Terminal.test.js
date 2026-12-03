@@ -143,8 +143,43 @@ describe('Terminal reopen', () => {
     await flushPromises()
     expect(document.querySelector('.status-dot').classList.contains('live')).toBe(true)
     expect(document.querySelector('.session-id').textContent).toBe('s2')
-    expect(written.join('')).not.toContain('disconnected')
+    expect(written.join('')).not.toContain('terminal.disconnected')
     expect(written).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('writes its own status lines through the dictionary', async () => {
+    const xterm = await import('@xterm/xterm')
+    const fit = await import('@xterm/addon-fit')
+    const written = []
+    xterm.Terminal.prototype.open = () => {}
+    xterm.Terminal.prototype.writeln = (s) => { written.push(s) }
+    xterm.Terminal.prototype.write = (s) => { written.push(s) }
+    xterm.Terminal.prototype.focus = () => {}
+    xterm.Terminal.prototype.dispose = () => {}
+    xterm.Terminal.prototype.loadAddon = () => {}
+    xterm.Terminal.prototype.onData = () => {}
+    fit.FitAddon.prototype.fit = () => {}
+    const wrapper = mount(Terminal, {
+      attachTo: document.body,
+      global: {
+        provide: { toast: vi.fn() },
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+    await wrapper.find('button.primary').trigger('click')
+    await flushPromises()
+    const socket = FakeSocket.all[0]
+    expect(written.join('')).toContain('terminal.connecting')
+    socket.emit('error')
+    expect(written.join('')).toContain('terminal.ws_failed')
+    socket.readyState = 1
+    socket.emit('message', { data: JSON.stringify({ type: 'error' }) })
+    expect(written.join('')).toContain('terminal.error_generic')
+    socket.emit('close')
+    expect(written.join('')).toContain('[terminal.disconnected]')
+    expect(written.join('')).not.toMatch(/WebSocket connection|connecting…|\[disconnected\]/)
     wrapper.unmount()
   })
 })

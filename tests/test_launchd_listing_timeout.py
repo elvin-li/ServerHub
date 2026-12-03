@@ -80,6 +80,44 @@ class ListingTimeoutTests(unittest.TestCase):
         self.assertEqual([a["event"] for a in emitted], ["problem"])
         self.assertEqual(len(sent), 1)
 
+    def _events(self, start: str, states):
+        sid = "com.example.tunnel"
+        emitted = []
+        with (
+            patch.object(alerts, "_append_alert", lambda a: None),
+            patch.object(alerts, "notify_settings", return_value={"enabled": False}),
+        ):
+            prev = {sid: start}
+            for state in states:
+                new = {"_service_pending": dict(prev.get("_service_pending") or {})}
+                emitted += alerts._service_transition_alerts(
+                    prev, new,
+                    {sid: {"id": sid, "name": "Tunnel", "state": state,
+                           "detail": "", "kind": "launchd"}},
+                    0,
+                )
+                prev = new
+        return [a["event"] for a in emitted], prev[sid]
+
+    def test_an_unknown_sweep_does_not_re_announce_a_service_already_down(self):
+        # Before cc05d209 the failed listing read "down" for a down job, so
+        # nothing changed.  Recording "unknown" made the next real "down" a
+        # fresh fault: a second "changed to down" page per listing timeout.
+        events, last = self._events("down", ("unknown", "down", "down", "down"))
+        self.assertEqual(events, [])
+        self.assertEqual(last, "down")
+
+    def test_a_down_service_that_recovers_after_an_unknown_sweep_resolves(self):
+        # ... and "unknown -> ok" was not a recovery, so the journal's last
+        # line for the job stayed "problem" (the red Recent alerts LED).
+        events, last = self._events("down", ("unknown", "ok"))
+        self.assertEqual(events, ["resolved"])
+        self.assertEqual(last, "ok")
+
+    def test_a_fault_pending_across_an_unknown_sweep_still_alerts_once(self):
+        events, _ = self._events("ok", ("down", "unknown", "down", "down"))
+        self.assertEqual(events, ["problem"])
+
 
 if __name__ == "__main__":
     unittest.main()

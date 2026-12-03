@@ -70,7 +70,7 @@
       <section class="drawer-sec" v-if="asArray(recGet(service, 'mounts')).length">
         <h3>{{ t('services.sec_mounts') }}</h3>
         <ul class="plain-list mono">
-          <li v-for="(m, i) in asArray(recGet(service, 'mounts')).slice(0, 12)" :key="i">{{ finiteText(recGet(m, 'source')) }} → {{ finiteText(recGet(m, 'destination')) }} {{ recGet(m, 'rw') === false ? '(ro)' : '' }}</li>
+          <li v-for="(m, i) in asArray(recGet(service, 'mounts')).slice(0, 12)" :key="i">{{ finiteText(recGet(m, 'source')) }} → {{ finiteText(recGet(m, 'destination')) }} {{ recGet(m, 'rw') === false ? t('docker.mount_ro') : '' }}</li>
         </ul>
       </section>
 

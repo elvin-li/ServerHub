@@ -93,12 +93,13 @@ describe('bootstrap with every dictionary failed', () => {
 })
 
 describe('the shipped shell', () => {
-  it('carries the hidden bilingual notice main.js reveals', () => {
+  it('carries the hidden zh-CN / ja / en notice main.js reveals', () => {
     const html = readFileSync(join(HERE, '..', 'index.html'), 'utf8')
     expect(html).toContain('id="i18n-failure"')
     expect(html).toMatch(/<div id="i18n-failure" hidden/)
-    // Bilingual, with a reload button — and no inline handler (CSP).
+    // Three-language, with a reload button — and no inline handler (CSP).
     expect(html).toContain('lang="zh-CN"')
+    expect(html).toContain('lang="ja"')
     expect(html).toContain('lang="en"')
     expect(html).not.toMatch(/i18n-failure[\s\S]{0,600}onclick=/)
   })

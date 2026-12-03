@@ -928,6 +928,7 @@ def nginx_sites() -> list[dict]:
                 text = text.decode("utf-8", "replace")
             elif not _isinst(text, str):
                 continue
+            uncommented = _NGINX_COMMENT_RE.sub(r"\1", text)
             sites.append({
                 "file": _utf8_text(f.name),
                 "path": _utf8_text(f),
@@ -936,11 +937,12 @@ def nginx_sites() -> list[dict]:
                     _utf8_text(s.strip())
                     # Commented-out ``# server_name old.example;`` lines and
                     # trailing comments are not names the site answers to.
-                    for s in re.findall(r"server_name\s+([^;]+);", _NGINX_COMMENT_RE.sub(r"\1", text))
+                    for s in re.findall(r"server_name\s+([^;]+);", uncommented)
                 ],
                 "upstreams": [
                     _utf8_text(p.strip())
-                    for p in re.findall(r"proxy_pass\s+([^;]+);", text)[:8]
+                    # Same for a commented-out ``# proxy_pass http://old:3000;``.
+                    for p in re.findall(r"proxy_pass\s+([^;]+);", uncommented)[:8]
                 ],
             })
         except (OSError, ValueError, TypeError, MemoryError, UnicodeError):

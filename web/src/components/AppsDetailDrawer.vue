@@ -265,7 +265,7 @@
             <tr v-for="(c,i) in asArray(recGet(detail, 'containers'))" :key="finiteText(recGet(c, 'name')) + ':' + i">
               <td class="mono">{{ finiteText(recGet(c, 'name')) }}</td>
               <td class="mono path-cell">{{ finiteText(recGet(c, 'image')) }}</td>
-              <td>{{ finiteText(recGet(c, 'state')) }}</td>
+              <td>{{ stateLabel(recGet(c, 'state')) }}</td>
               <td class="mono path-cell">{{ finiteText(recGet(c, 'ports')) }}</td>
             </tr>
           </tbody>
@@ -287,7 +287,7 @@
         <p class="notes">{{ finiteText(recGet(detail, 'notes')) }}</p>
       </section>
   
-      <p class="sub-line" v-if="recGet(detail, 'host_ip')">Host IP: {{ finiteText(recGet(detail, 'host_ip')) }}</p>
+      <p class="sub-line" v-if="recGet(detail, 'host_ip')">{{ t('apps.host_ip_line', { ip: finiteText(recGet(detail, 'host_ip')) }) }}</p>
     </aside>
   </div>
 </template>

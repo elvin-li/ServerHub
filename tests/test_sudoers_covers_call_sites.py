@@ -458,6 +458,19 @@ class SudoersCoverageTests(unittest.TestCase):
             "path or the WireGuard page cannot start the tunnel at all",
         )
 
+    def test_the_wg_quick_refusal_covers_both_homebrew_prefixes(self):
+        """An Intel Mac's wg-quick is refused exactly like the Apple silicon one."""
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            shape = (
+                f"{prefix}/bin/bash",
+                f"{prefix}/bin/wg-quick up {prefix}/etc/wireguard/wg0.conf",
+            )
+            self.assertIn(shape, FORBIDDEN)
+            self.assertIsNone(authorised(*shape, self.rules))
+        granted = {p for rule in self.rules for p in executed_paths(rule)}
+        self.assertNotIn("/usr/local/bin/wg-quick", granted)
+        self.assertNotIn("/usr/local/bin/bash", granted)
+
     def test_device_patterns_cannot_escape_dev(self):
         """`/dev/*` would also match `/dev/../etc/shadow`; the regexes must not."""
         for rule in self.rules:

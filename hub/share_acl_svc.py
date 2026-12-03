@@ -802,6 +802,28 @@ def _recover_failed_grant(resolved: Path, username: str, level: str,
     return {"ok": False, "restored": restored}
 
 
+def _timed_out_answer(resolved: Path, username: str, level: str, result: dict) -> dict:
+    """The failure answer after a timed-out admin sequence: no write, one read.
+
+    The answer stays a failure whatever the read shows, because the edit may
+    still be in flight; the read only tells the operator what is there now.
+    """
+    try:
+        now = read_acl(str(resolved))
+        present = _grant_verified(now["entries"], username, level)
+    except ShareAclError:
+        present = None
+    if present:
+        note = ("state unknown: the requested access is present now, but the "
+                "edit may still be running; check the folder's ACL")
+    else:
+        note = "state unknown: the edit may still be running; check the folder's ACL"
+    raw_message = result.get("message")
+    message = _as_text(raw_message).strip() if _isa(raw_message, str) else ""
+    return {**result, "state_unknown": True,
+            "message": f"{message}; {note}" if message else note}
+
+
 def _run_unprivileged(commands: list[list[str]]) -> dict:
     for command in commands:
         # ``capture_output=True`` used to keep chmod chatter in RAM for the
@@ -889,7 +911,13 @@ def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
             run = _run_unprivileged
     else:
         result = _admin_sequence(commands)
-    if not result.get("ok") and level != "none" and _direct_entries(before["entries"], username) \
+    if not result.get("ok") and run is _admin_sequence and _truthy(result.get("timed_out")):
+        # The sudo wait timed out but the root shell it started may still be
+        # editing this ACL.  The index-based recovery would interleave a
+        # second root ``chmod -a#/+a#`` sequence with it (RSEC2 T4): read
+        # only, and say the state is unknown.
+        result = _timed_out_answer(resolved, username, level, result)
+    elif not result.get("ok") and level != "none" and _direct_entries(before["entries"], username) \
             and _error_code(result) not in _NOTHING_RAN:
         # The removals may have landed and the grant not (a timeout, a
         # dying mount): the user would be left with no entry at all.

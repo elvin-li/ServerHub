@@ -1439,7 +1439,7 @@ describe('storage state semantics', () => {
   it('does not present a missing array status as started', () => {
     expect(main).not.toContain("data?.array?.status || 'started'")
     expect(main).not.toContain("data?.array?.status || t('network.unknown')")
-    expect(main).toContain("finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
+    expect(main).toContain("arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
   })
 
   it('preserves the saved pool free-space floor when editing other fields', () => {
@@ -2861,7 +2861,8 @@ describe('leftover Infinity interpolations', () => {
     expect(dash).not.toMatch(/\{\{\s*p\.address\s*\}\}/)
     expect(dash).toMatch(/finiteText\(p\.address\)/)
     expect(dash).not.toMatch(/\{\{\s*v\.kind\s*\}\}/)
-    expect(dash).toMatch(/finiteText\(v\.kind\)/)
+    // The kind badge reads through enumLabels.volumeKind, which finiteText's the token itself.
+    expect(dash).toMatch(/volumeKind\(v\.kind\)/)
     expect(dash).toMatch(/const mount = finiteText\(v\.mount, ''\)/)
   })
 
@@ -3071,7 +3072,8 @@ describe('leftover Infinity interpolations', () => {
     expect(array).not.toMatch(/d\.protocol \|\| '—'/)
     expect(array).toMatch(/finiteText\(recGet\(d, 'protocol'\)\)/)
     expect(array).not.toMatch(/\{\{\s*data\.array\.status\s*\}\}/)
-    expect(array).toMatch(/finiteText\(recGet\(recGet\(data, 'array'\), 'status'\)\)/)
+    expect(array).toMatch(/arrayStatus\(recGet\(recGet\(data, 'array'\), 'status'\)\)/)
+    expect(array).toMatch(/function arrayStatus\(status, fallback = '—'\)[\s\S]*finiteText\(status, fallback\)/)
     expect(array).not.toMatch(/\{\{\s*d\.label\s*\}\}/)
     expect(array).toMatch(/finiteText\(recGet\(d, 'label'\)\)/)
     expect(array).not.toMatch(/m\.smart\?\.model \|\| m\.smart\?\.serial \|\| '—'/)
@@ -3160,7 +3162,7 @@ describe('leftover Infinity interpolations', () => {
     expect(wg).toMatch(/finiteN\(recGet\(data, 'peer_count'\)\)/)
     expect(wg).toMatch(/finiteN\(recGet\(data, 'keepalive_missing'\)\)/)
     expect(wg).not.toMatch(/\{\{\s*data\.active_count \}\}/)
-    expect(wg).toMatch(/finiteText\(recGet\(p, 'keepalive'\), 'off'\)/)
+    expect(wg).toMatch(/finiteText\(recGet\(p, 'keepalive'\), ''\) \|\| t\('common\.off'\)/)
     expect(wg).not.toMatch(/\{\{\s*p\.keepalive \|\| 'off'\s*\}\}/)
     expect(wg).toMatch(/finiteN\(recGet\(recGet\(readiness, 'peer_origin'\), 'foreign'/)
     expect(wg).toMatch(/finiteN\(recGet\(recGet\(readiness, 'peer_origin'\), 'total'/)
@@ -3651,7 +3653,7 @@ describe('leftover Infinity interpolations', () => {
     expect(audit).not.toMatch(/e\.client \|\| '—'/)
     expect(audit).toMatch(/finiteText\(recGet\(e, 'client'\)\)/)
     expect(audit).not.toMatch(/e\.outcome \|\| '—'/)
-    expect(audit).toMatch(/finiteText\(recGet\(e, 'outcome'\)\)/)
+    expect(audit).toMatch(/auditOutcome\(recGet\(e, 'outcome'\)\)/)
     expect(audit).not.toMatch(/\{\{\s*e\.client\s*\}\}/)
     expect(audit).toMatch(/`\$\{finiteText\(k\)\}=\$\{fieldText\(v\)\}`/)
     expect(audit).toMatch(/n: finiteN\(asArray\(entries\)\.length\)/)
@@ -3890,7 +3892,8 @@ describe('leftover Infinity interpolations', () => {
     expect(compose).not.toMatch(/\{\{\s*s\.name\s*\}\}/)
     expect(compose).toMatch(/finiteText\(recGet\(s, 'name'\)\)/)
     expect(compose).not.toMatch(/\{\{\s*s\.status\s*\}\}/)
-    expect(compose).toMatch(/finiteText\(recGet\(s, 'status'\)\)/)
+    expect(compose).toMatch(/stackStatus\(recGet\(s, 'status'\)\)/)
+    expect(compose).toMatch(/return finiteText\(status\)/)
     expect(compose).not.toMatch(/s\.path \|\| '—'/)
     expect(compose).toMatch(/finiteText\(recGet\(s, 'path'\)\)/)
     expect(compose).not.toMatch(/\{\{\s*msg\s*\}\}/)
@@ -3917,7 +3920,8 @@ describe('leftover Infinity interpolations', () => {
     expect(brew).not.toMatch(/s\.user \|\| '—'/)
     expect(brew).toMatch(/finiteText\(asRecord\(s\)\.user\)/)
     expect(brew).not.toMatch(/\{\{\s*s\.status\s*\}\}/)
-    expect(brew).toMatch(/finiteText\(asRecord\(s\)\.status\)/)
+    // The status badge reads through enumLabels.brewStatus, which finiteText's the token itself.
+    expect(brew).toMatch(/brewStatus\(asRecord\(s\)\.status\)/)
     expect(brew).not.toMatch(/\{\{\s*labels\[a\] \|\| a\s*\}\}/)
     expect(brew).toMatch(/finiteText\(labels\[a\], ''\) \|\| finiteText\(a\)/)
     expect(brew).toMatch(/v-for="s in asArray\(filtered\)"/)
@@ -4163,7 +4167,7 @@ describe('leftover Infinity interpolations', () => {
 
   it('keeps MainArray unknown-status leftover composition', () => {
     const main = readFileSync(resolve(SRC, 'views/MainArray.vue'), 'utf8')
-    expect(main).toContain("finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
+    expect(main).toContain("arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
   })
 })
 
