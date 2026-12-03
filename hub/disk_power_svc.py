@@ -486,6 +486,17 @@ def _is_system_disk(info: dict, disk_id: str, volumes: list) -> bool:
     return disk_id in _root_whole_disks()
 
 
+def _smartctl_body(text: str) -> str:
+    """*text* without smartctl's version banner and copyright lines."""
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("smartctl ") or stripped.startswith("Copyright"):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines)
+
+
 def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) -> str:
     """active | idle | spun_down | offline
 
@@ -513,7 +524,12 @@ def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) ->
         return "spun_down"
     if "SLEEP" in text.upper():
         return "spun_down"
-    if rc == 2 or "STANDBY" in text:
+    # Exit 2 is smartctl's "skipped: device in standby" for ``-n standby``,
+    # but bit 1 also means "device open failed" (a USB bridge without SAT
+    # passthrough), which prints an open error and no STANDBY line.  Only a
+    # silent rc 2 keeps the parked reading; an open failure on an unmounted
+    # disk is "present, spin state unknown" (idle below), not asleep.
+    if rc == 2 and not _smartctl_body(text):
         return "spun_down"
     if rc == -1 and text.strip().lower() != "not found":
         # The probe timed out: the device is present but refuses to answer,
