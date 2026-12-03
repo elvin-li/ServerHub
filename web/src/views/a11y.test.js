@@ -1439,7 +1439,7 @@ describe('storage state semantics', () => {
   it('does not present a missing array status as started', () => {
     expect(main).not.toContain("data?.array?.status || 'started'")
     expect(main).not.toContain("data?.array?.status || t('network.unknown')")
-    expect(main).toContain("finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
+    expect(main).toContain("arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
   })
 
   it('preserves the saved pool free-space floor when editing other fields', () => {
@@ -3073,7 +3073,7 @@ describe('leftover Infinity interpolations', () => {
     expect(array).toMatch(/finiteText\(recGet\(d, 'protocol'\)\)/)
     expect(array).not.toMatch(/\{\{\s*data\.array\.status\s*\}\}/)
     expect(array).toMatch(/arrayStatus\(recGet\(recGet\(data, 'array'\), 'status'\)\)/)
-    expect(array).toMatch(/function arrayStatus\(status\)[\s\S]*finiteText\(status\)/)
+    expect(array).toMatch(/function arrayStatus\(status, fallback = '—'\)[\s\S]*finiteText\(status, fallback\)/)
     expect(array).not.toMatch(/\{\{\s*d\.label\s*\}\}/)
     expect(array).toMatch(/finiteText\(recGet\(d, 'label'\)\)/)
     expect(array).not.toMatch(/m\.smart\?\.model \|\| m\.smart\?\.serial \|\| '—'/)
@@ -3920,7 +3920,8 @@ describe('leftover Infinity interpolations', () => {
     expect(brew).not.toMatch(/s\.user \|\| '—'/)
     expect(brew).toMatch(/finiteText\(asRecord\(s\)\.user\)/)
     expect(brew).not.toMatch(/\{\{\s*s\.status\s*\}\}/)
-    expect(brew).toMatch(/finiteText\(asRecord\(s\)\.status\)/)
+    // The status badge reads through enumLabels.brewStatus, which finiteText's the token itself.
+    expect(brew).toMatch(/brewStatus\(asRecord\(s\)\.status\)/)
     expect(brew).not.toMatch(/\{\{\s*labels\[a\] \|\| a\s*\}\}/)
     expect(brew).toMatch(/finiteText\(labels\[a\], ''\) \|\| finiteText\(a\)/)
     expect(brew).toMatch(/v-for="s in asArray\(filtered\)"/)
@@ -4166,7 +4167,7 @@ describe('leftover Infinity interpolations', () => {
 
   it('keeps MainArray unknown-status leftover composition', () => {
     const main = readFileSync(resolve(SRC, 'views/MainArray.vue'), 'utf8')
-    expect(main).toContain("finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
+    expect(main).toContain("arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown')")
   })
 })
 

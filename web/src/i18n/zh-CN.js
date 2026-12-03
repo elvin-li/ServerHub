@@ -1858,6 +1858,11 @@ export default {
     action_running: '正在执行：{action} · {name}',
     confirm_stop: '停止「{name}」？这也会关闭其登录自启。',
     confirm_restart: '重启「{name}」？服务会短暂不可用。',
+    st_started: '已启动',
+    st_stopped: '已停止',
+    st_none: '未加载',
+    st_error: '错误',
+    st_scheduled: '已计划',
   },
   files: {
     title: '文件管理',

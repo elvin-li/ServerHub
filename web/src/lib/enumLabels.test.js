@@ -16,6 +16,7 @@ describe('enumLabels', () => {
       ipMode: ['dhcp', 'manual', 'off', 'unknown'],
       ifaceStatus: ['active', 'inactive', 'up', 'down'],
       volumeKind: ['system', 'external', 'orbstack', 'other'],
+      brewStatus: ['started', 'stopped', 'none', 'error', 'scheduled', 'unknown'],
     }
     for (const [name, dict] of [['en', en], ['zh-CN', zhCN], ['ja', ja]]) {
       const labels = enumLabels(lookup(dict))
@@ -38,6 +39,7 @@ describe('enumLabels', () => {
       expect(labels.ipMode('manual')).not.toBe('manual')
       expect(labels.ifaceStatus('inactive')).not.toBe('inactive')
       expect(labels.volumeKind('external')).not.toBe('external')
+      expect(labels.brewStatus('started')).not.toBe('started')
     }
   })
 

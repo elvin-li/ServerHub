@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   testNotify: vi.fn(),
   getAuthAudit: vi.fn(),
   getStacks: vi.fn(),
+  getBrewServices: vi.fn(),
+  brewAction: vi.fn(),
   getCompose: vi.fn(),
   getStackJob: vi.fn(),
   runStack: vi.fn(),
@@ -30,6 +32,7 @@ vi.mock('../i18n', () => ({
 
 import Alerts from './Alerts.vue'
 import Audit from './Audit.vue'
+import Brew from './Brew.vue'
 import Compose from './Compose.vue'
 
 const STUBS = { SkeletonLoader: true, LoadFailure: true, RouterLink: true }
@@ -88,6 +91,20 @@ describe('translated enum tokens', () => {
     const w = await mountPage(Compose)
     const badges = w.findAll('tbody .badge').map((b) => b.text())
     expect(badges).toEqual(['common.running', 'common.stopped', 'compose.status_idle'])
+    w.unmount()
+  })
+
+  it('Brew names the service status tokens and keeps an unknown one', async () => {
+    api.getBrewServices.mockResolvedValue({
+      services: [
+        { name: 'redis', status: 'started', state: 'ok' },
+        { name: 'nginx', status: 'none', state: 'stopped' },
+        { name: 'odd', status: 'frozen', state: 'warn' },
+      ],
+    })
+    const w = await mountPage(Brew)
+    const badges = w.findAll('tbody .badge').map((b) => b.text())
+    expect(badges).toEqual(['brew.st_started', 'brew.st_none', 'frozen'])
     w.unmount()
   })
 })

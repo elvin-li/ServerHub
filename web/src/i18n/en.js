@@ -1862,6 +1862,11 @@ export default {
     action_running: 'Running: {action} · {name}',
     confirm_stop: 'Stop “{name}”? This also disables its login autostart.',
     confirm_restart: 'Restart “{name}”? The service will be briefly unavailable.',
+    st_started: 'started',
+    st_stopped: 'stopped',
+    st_none: 'none',
+    st_error: 'error',
+    st_scheduled: 'scheduled',
   },
   files: {
     title: 'Files',

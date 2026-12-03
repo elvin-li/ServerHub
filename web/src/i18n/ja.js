@@ -1856,6 +1856,11 @@ export default {
     action_running: '実行中: {action} · {name}',
     confirm_stop: '「{name}」を停止しますか？ログイン時の自動起動も無効になります。',
     confirm_restart: '「{name}」を再起動しますか？サービスは一時的に利用できなくなります。',
+    st_started: '起動中',
+    st_stopped: '停止中',
+    st_none: '未ロード',
+    st_error: 'エラー',
+    st_scheduled: 'スケジュール済み',
   },
   files: {
     title: 'ファイル',

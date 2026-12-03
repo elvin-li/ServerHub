@@ -38,6 +38,14 @@ const TABLES = {
     up: 'network.iface_up',
     down: 'network.iface_down',
   },
+  brewStatus: {
+    started: 'brew.st_started',
+    stopped: 'brew.st_stopped',
+    none: 'brew.st_none',
+    error: 'brew.st_error',
+    scheduled: 'brew.st_scheduled',
+    unknown: 'network.unknown',
+  },
   volumeKind: {
     system: 'main_extra.vol_system',
     external: 'main_extra.vol_external',
@@ -60,5 +68,6 @@ export function enumLabels(t) {
     ipMode: label('ipMode'),
     ifaceStatus: label('ifaceStatus'),
     volumeKind: label('volumeKind'),
+    brewStatus: label('brewStatus'),
   }
 }

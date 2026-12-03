@@ -33,7 +33,7 @@
         <div
           class="v"
           :style="{ fontSize: '16px', color: recGet(recGet(data, 'array'), 'status') === 'started' ? 'var(--ok-text)' : 'var(--warn-text)' }"
-        >{{ finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown') }}</div>
+        >{{ arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown') }}</div>
         <div class="sub">{{ finiteN(recGet(recGet(data, 'array'), 'system_count'), 0) }} + {{ finiteN(recGet(recGet(data, 'array'), 'data_count'), 0) }}</div>
       </div>
       <div class="tile span-3">
@@ -1339,8 +1339,8 @@ function toggleSmartDetail(diskId) {
 }
 
 // The array status is a fixed token (`started`); keep an unknown one verbatim.
-function arrayStatus(status) {
-  return status === 'started' ? t('main_extra.array_started') : finiteText(status)
+function arrayStatus(status, fallback = '—') {
+  return status === 'started' ? t('main_extra.array_started') : finiteText(status, fallback)
 }
 function smartKindName(kind) {
   const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
