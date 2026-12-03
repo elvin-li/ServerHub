@@ -163,13 +163,17 @@ import {
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteN, finiteText, fmtTs, withUnit } from '../lib/finite'
 import LoadFailure from './LoadFailure.vue'
-import { useRetained } from '../composables/useRetained'
+import { useRetained, useSettingsAlive } from '../composables/useRetained'
 
 const toast = inject('toast')
 const { t } = injectI18n()
 const { saving, beginSaving, endSaving } = inject('settingsSaving')
 
 let pageAlive = true
+// A write's reply lands while Settings is open, even after a switch to another tab
+// unmounted this card: its data is retained, and a one-time secret or a save result
+// must not be lost (they were not when this card lived in Settings.vue).
+const writeAlive = useSettingsAlive(() => pageAlive)
 // Each loader sequences its own reads; leaving the page invalidates the one in flight.
 const readGenerations = Object.create(null)
 function beginRead(key) {
@@ -345,12 +349,12 @@ async function saveUps() {
       low_battery_pct: f.low_battery_pct,
       shutdown,
     }))
-    if (!pageAlive) return
+    if (!writeAlive()) return
     if (r.ups) upsInfo.value = asRecord(r.ups)
     buildStackRows()
     toast('✅ ' + t('common.save'))
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endSaving(generation)
@@ -361,13 +365,13 @@ async function runDrill() {
   const generation = beginDrillBusy()
   try {
     const next = asRecord(await runUpsShutdownDrill())
-    if (!pageAlive) return
+    if (!writeAlive()) return
     upsDrill.value = {
       ...next,
       steps: asArray(next.steps).map((s) => asRecord(s)),
     }
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endDrillBusy(generation)
@@ -379,11 +383,11 @@ async function saveHalt() {
   const generation = beginSaving()
   try {
     const r = asRecord(await putUpsHalt({ haltlevel: Number(haltLevel.value) }))
-    if (!pageAlive) return
+    if (!writeAlive()) return
     if (r.ups) upsInfo.value = asRecord(r.ups)
     toast('✅ ' + t('settings.ups_halt_set'))
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endSaving(generation)
