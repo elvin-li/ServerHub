@@ -771,8 +771,9 @@ def _clean_cmd(value) -> str | None:
     return text
 
 
-def _taken_service_ids() -> set[str]:
-    data = cfg()
+def _taken_service_ids(data: dict | None = None) -> set[str]:
+    if data is None:
+        data = cfg()
     taken = set()
     for key in ("apps", "scripts", "stacks"):
         entries = data.get(key)
@@ -860,6 +861,10 @@ def adopt_defaults(svc: dict) -> dict:
     }
 
 
+class _AdoptUnchanged(Exception):
+    """The auto row is already adopted: nothing to write."""
+
+
 def adopt_service(sid: str, patch: dict | None = None) -> dict:
     """Promote an auto-discovered listener into a managed services.yaml script.
 
@@ -886,10 +891,8 @@ def adopt_service(sid: str, patch: dict | None = None) -> dict:
     if not ports:
         raise api_error("services.adopt_no_port", id=sid)
 
-    new_id = suggest_id(
-        str(patch.get("id") or "").strip() or defaults["id"],
-        taken=_taken_service_ids(),
-    )
+    id_candidate = str(patch.get("id") or "").strip() or defaults["id"]
+    new_id = suggest_id(id_candidate, taken=_taken_service_ids())
     # _utf8_clean: a JSON ``"\ud800"`` name/group/url used to be stored
     # verbatim and 500 the echoed entry on Starlette's UTF-8 response encode.
     entry: dict = {
@@ -930,34 +933,47 @@ def adopt_service(sid: str, patch: dict | None = None) -> dict:
     remember = patch.get("remember")
     if remember is None:
         remember = defaults.get("remember")
-    learned = None
-    if remember:
-        learned = _signature_from_adopt(
-            slug=new_id,
-            name=entry["name"],
-            category=entry["group"],
-            process=defaults.get("process"),
-            ports=ports,
-            url=entry.get("url"),
-            formula=defaults.get("formula"),
+    live_http = None
+    if remember and not entry.get("url"):
+        live = identify(
+            defaults.get("process") or "",
+            ports[0] if ports else None,
+            extras=configured_signatures(),
         )
-        if learned is not None and not entry.get("url"):
-            live = identify(
-                defaults.get("process") or "",
-                ports[0] if ports else None,
-                extras=configured_signatures(),
-            )
-            if live and live.get("http") is False:
-                learned["http"] = False
+        if live and live.get("http") is False:
+            live_http = False
 
     stored_sig = None
+    already = None
 
     def apply(data: dict) -> None:
-        nonlocal stored_sig
+        nonlocal stored_sig, already
         scripts = data.get("scripts")
         if not _isinst(scripts, list):
             scripts = []
             data["scripts"] = scripts
+        # Decided against the file under the write lock, not the cfg()
+        # snapshot: two adopts in flight both read the same snapshot and
+        # wrote the same id twice, or the same auto row twice.
+        for existing in scripts:
+            origin = existing.get("adopted_from") if _isinst(existing, dict) else None
+            if _isinst(origin, dict) and origin.get("auto_id") == sid:
+                already = existing
+                raise _AdoptUnchanged
+        entry["id"] = suggest_id(id_candidate, taken=_taken_service_ids(data))
+        learned = None
+        if remember:
+            learned = _signature_from_adopt(
+                slug=entry["id"],
+                name=entry["name"],
+                category=entry["group"],
+                process=defaults.get("process"),
+                ports=ports,
+                url=entry.get("url"),
+                formula=defaults.get("formula"),
+            )
+            if learned is not None and live_http is False:
+                learned["http"] = False
         scripts.append(entry)
         # The auto row disappears on its own once the port is claimed, but a
         # stale hide/override for it would silently apply to nothing forever.
@@ -967,8 +983,13 @@ def adopt_service(sid: str, patch: dict | None = None) -> dict:
         if learned:
             stored_sig = remember_into(data, learned)
 
-    config.mutate(apply)
+    try:
+        config.mutate(apply)
+    except _AdoptUnchanged:
+        cleaned = _jsonable({"ok": True, "id": _as_text(already.get("id")), "entry": already})
+        return cleaned if _isinst(cleaned, dict) else {"ok": True}
     invalidate_status()
+    new_id = entry["id"]
     result = {"ok": True, "id": new_id, "entry": entry}
     if stored_sig:
         result["signature"] = stored_sig
