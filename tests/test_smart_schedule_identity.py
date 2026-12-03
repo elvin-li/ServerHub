@@ -132,3 +132,32 @@ class ScheduleSave(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScheduleSaveKeepsUnlistedScheduledDisks(unittest.TestCase):
+    """A save while ``diskutil list`` fails must not drop the scheduled disks.
+
+    ``_device_nodes`` falls back to ``["/dev/disk0"]`` when the listing fails,
+    and ``set_schedule`` silently dropped every requested node not in that
+    list: changing only the interval during a diskutil hiccup (or with the
+    disk briefly unplugged) unscheduled every external disk and answered ok.
+    """
+
+    def _save(self, nodes, current, devices):
+        with mock.patch.object(smart_test_svc, "_device_nodes", return_value=nodes), \
+                mock.patch.object(smart_test_svc, "_schedule_cfg", return_value=current), \
+                mock.patch.object(smart_test_svc, "_media_identity", return_value=None), \
+                mock.patch.object(smart_test_svc, "invalidate"), \
+                mock.patch.object(smart_test_svc, "update_settings") as upd:
+            out = smart_test_svc.set_schedule(interval="weekly", kind="short", devices=devices)
+        self.assertTrue(out["ok"])
+        return upd.call_args.args[0]["smart_schedule"]["devices"]
+
+    def test_already_scheduled_node_survives_a_listing_failure(self):
+        current = {"devices": ["/dev/disk4", "/dev/disk5"]}
+        saved = self._save(["/dev/disk0"], current, ["/dev/disk4", "/dev/disk5"])
+        self.assertEqual(saved, ["/dev/disk4", "/dev/disk5"])
+
+    def test_new_unknown_node_is_still_dropped(self):
+        saved = self._save(["/dev/disk0"], {"devices": []}, ["/dev/disk0", "/dev/disk7"])
+        self.assertEqual(saved, ["/dev/disk0"])

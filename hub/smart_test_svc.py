@@ -1333,12 +1333,25 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
         raise
     except BaseException:
         device_rows = []
-    cleaned = [
-        node
-        for node in (_schedule_text(d) for d in device_rows)
-        if node and _DEV_RE.match(node) and node in known
-    ]
     current = _schedule_cfg()
+    # A node already on the schedule stays when the listing does not name
+    # it: ``_device_nodes`` falls back to disk0 alone when diskutil fails,
+    # and a save that only changed the interval used to unschedule every
+    # external disk (or one briefly unplugged) while answering ok.  The run
+    # checks each node's pinned identity before testing it.
+    try:
+        stored_rows = current.get("devices")
+        stored_rows = list(list.__iter__(stored_rows)) if _isa(stored_rows, list) else []
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        stored_rows = []
+    scheduled = {d for d in stored_rows if type(d) is str}
+    cleaned = []
+    for node in (_schedule_text(d) for d in device_rows):
+        if node and _DEV_RE.match(node) and (node in known or node in scheduled) \
+                and node not in cleaned:
+            cleaned.append(node)
     # Pin which disk each node means *now*.  A read that does not answer
     # keeps the identity saved before for the same node, if any; with none
     # the node runs unchecked, as every schedule saved before this did.
