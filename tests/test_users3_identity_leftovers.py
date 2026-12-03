@@ -169,13 +169,18 @@ class SetIdentityScrubbedPersistenceTests(unittest.TestCase):
         """The raw ``\\ud800`` used to land in services.yaml, where the patch
         dict itself could never be JSON-encoded again and every host_ip
         consumer re-scrubbed it forever."""
-        seen = self._patched(comment=SUR, host_ip="10.0.0.5\ud800")
+        seen = self._patched(comment=SUR, host_ip="10.0.0.5")
         _starlette_json(seen)
         self.assertNotIn("\ud800", seen["server_comment"])
-        self.assertNotIn("\ud800", seen["host_ip"])
         self.assertTrue(seen["server_comment"].startswith("Lab"))
-        self.assertTrue(seen["host_ip"].startswith("10.0.0.5"))
+        self.assertEqual(seen["host_ip"], "10.0.0.5")
         yaml.safe_dump(seen, allow_unicode=True)
+        # A surrogate host_ip is not a hostname: the scrubbed text is refused
+        # with the host gate's coded 400 (test_host_ip_gate), never a 500.
+        with self.assertRaises(HTTPException) as ctx:
+            self._patched(host_ip="10.0.0.5\ud800")
+        self.assertEqual(_code(ctx.exception), "settings.invalid_host_ip")
+        _starlette_json(ctx.exception.detail)
 
     def test_over_cap_int_comment_degrades_instead_of_valueerror(self):
         """An already-int past the digit cap blows bare ``str()``; the scrub

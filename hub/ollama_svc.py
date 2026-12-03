@@ -42,7 +42,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from hub.config import cfg
 from hub.errors import CODES, api_error, exc_detail
@@ -579,7 +579,22 @@ def validate_settings_url(url: str) -> str:
         return DEFAULT_URL
     if not is_local_http_origin(text):
         raise api_error("ollama.bad_url")
-    return text
+    # Userinfo is dropped, not refused: it is never sent (urllib builds no
+    # Authorization header from it) and GET /api/settings echoed the stored
+    # password.  The Settings form always sends ``ollama.url``, so a refusal
+    # would block every save while such a URL is stored.
+    return without_userinfo(text)
+
+
+def without_userinfo(url: str) -> str:
+    """*url* with any ``user:pw@`` removed from its authority."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if "@" not in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
 def validate_settings_label(label: str) -> str:
