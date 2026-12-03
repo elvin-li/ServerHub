@@ -26,7 +26,7 @@ from tests.test_catalog_remote import (
 INDEX2 = "https://catalog.example.com/dir/second-index.json"
 
 
-class ConcurrentStateWrites(RemoteCatalogCase):
+class ConcurrentStateWrites(RemoteCatalogCase, unittest.TestCase):
     def _gate_fetch(self, gate_urls, wait):
         """Wrap the fake fetch so a call for one of *gate_urls* runs *wait()* first."""
         inner = catalog_remote._fetch
