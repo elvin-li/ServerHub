@@ -2752,6 +2752,9 @@ export default {
       write_failed: '无法写入 {path} — 该路径被其他内容占用，请移除后重试',
       bad_format: '不支持的导出格式：{format}',
       confirm_required: '吊销客户端需要明确确认',
+      no_egress: '没有可用于 NAT 的外网接口——请在 WireGuard 设置里指定，或先连上网络',
+      pf_conf_unreadable: '无法读取 /etc/pf.conf',
+      pf_conf_invalid: '修改后的 /etc/pf.conf 无法加载，未做任何改动：{message}',
     },
     launcher: {
       browser_session_required: '请先在浏览器登录后管理 macOS 应用',

@@ -2756,6 +2756,9 @@ export default {
       write_failed: 'Could not write {path} — something else occupies that path; remove it and retry',
       bad_format: 'Unsupported export format: {format}',
       confirm_required: 'Revoking a peer requires explicit confirmation',
+      no_egress: 'No WAN interface to NAT through — set one in WireGuard settings or connect to a network',
+      pf_conf_unreadable: 'Could not read /etc/pf.conf',
+      pf_conf_invalid: 'The edited /etc/pf.conf would not load, so nothing was changed: {message}',
     },
     launcher: {
       browser_session_required: 'Sign in from a browser to manage the macOS app',

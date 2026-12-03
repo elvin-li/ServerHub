@@ -11,6 +11,7 @@ No wg or sudo runs: ``sh``, ``run_admin`` and the device lookup are stubbed.
 """
 from __future__ import annotations
 
+import unittest
 import shutil
 import tempfile
 from pathlib import Path
@@ -20,7 +21,7 @@ from hub import wireguard_svc
 from tests.test_wg12_leftover_write_path_answer_shape_500s import _MountedRouteTests
 
 
-class SyncPasswordRouteTests(_MountedRouteTests):
+class SyncPasswordRouteTests(_MountedRouteTests, unittest.TestCase):
     def _sync(self, run_admin_answer):
         root = tempfile.mkdtemp(prefix="wg-sync-pw-")
         self.addCleanup(shutil.rmtree, root, True)

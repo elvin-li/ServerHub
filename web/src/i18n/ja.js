@@ -2750,6 +2750,9 @@ export default {
       write_failed: '{path} に書き込めませんでした — 別のものがそのパスを占有しています。取り除いてから再試行してください',
       bad_format: 'サポートされていない書き出し形式: {format}',
       confirm_required: 'ピアの失効には明示的な確認が必要です',
+      no_egress: 'NAT に使う WAN インターフェースがありません。WireGuard 設定で指定するか、ネットワークに接続してください',
+      pf_conf_unreadable: '/etc/pf.conf を読み取れませんでした',
+      pf_conf_invalid: '編集後の /etc/pf.conf を読み込めないため、何も変更していません: {message}',
     },
     launcher: {
       browser_session_required: 'macOS アプリを管理するにはブラウザでログインしてください',

@@ -460,4 +460,9 @@ def api_wireguard_remediate(body: WgRemediateBody, request: Request):
         # A leftover node occupying a staging file under data/ is a coded
         # 503 naming the path, not a raw IsADirectoryError 500.
         "stage_write_failed": "wg.write_failed",
+        # Refusals from install_nat/remove_nat before any privileged step ran;
+        # they used to fall through to admin.failed (500).
+        "no_egress": "wg.no_egress",
+        "pf_conf_unreadable": "wg.pf_conf_unreadable",
+        "pf_conf_invalid": "wg.pf_conf_invalid",
     })
