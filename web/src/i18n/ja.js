@@ -3119,6 +3119,7 @@ export default {
       unload_failed: 'モデルをアンロードできませんでした: {error}',
       generate_failed: 'テスト生成に失敗しました: {error}',
       chat_failed: 'チャット要求に失敗しました: {error}',
+      stream_cut: 'チャットの応答が打ち切られました: サイズまたは時間の上限を超えました',
       prompt_too_long: 'プロンプトが {max} 文字を超えています',
       prompt_required: 'プロンプトを入力してください',
       messages_required: '少なくとも 1 件のチャットメッセージが必要です',

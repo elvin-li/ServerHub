@@ -3125,6 +3125,7 @@ export default {
       unload_failed: 'the model could not be unloaded: {error}',
       generate_failed: 'the test generation failed: {error}',
       chat_failed: 'the chat request failed: {error}',
+      stream_cut: 'the chat reply was cut off: it went past its size or time limit',
       prompt_too_long: 'the prompt exceeds {max} characters',
       prompt_required: 'a prompt is required',
       messages_required: 'at least one chat message is required',

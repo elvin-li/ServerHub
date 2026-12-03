@@ -124,5 +124,16 @@ class StreamDeadlineInsideRead(unittest.TestCase):
         self.assertEqual(out, lines)
 
 
+class StreamCutIsCoded(unittest.TestCase):
+    """The cut line carries a code the SPA translates (en / zh-CN / ja)."""
+
+    def test_cut_line_has_the_code_and_the_english_text(self):
+        line = json.loads(ollama_svc._STREAM_CUT)
+        self.assertEqual(line["code"], "ollama.stream_cut")
+        self.assertTrue(line["done"])
+        self.assertEqual(line["error"], ollama_svc.CODES["ollama.stream_cut"][1])
+        self.assertTrue(ollama_svc._STREAM_CUT.endswith(b"\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

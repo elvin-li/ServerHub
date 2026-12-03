@@ -3121,6 +3121,7 @@ export default {
       unload_failed: '模型卸载失败：{error}',
       generate_failed: '测试生成失败：{error}',
       chat_failed: '对话请求失败：{error}',
+      stream_cut: '对话回复已被截断：超出了大小或时间限制',
       prompt_too_long: '提示词超过 {max} 字符',
       prompt_required: '需要填写提示词',
       messages_required: '至少需要一条对话消息',

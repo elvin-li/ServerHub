@@ -90,7 +90,14 @@ MAX_NDJSON_LINE = 64 * 1024
 #: a few KB and well under a minute even on a cold model load.
 MAX_STREAM_BYTES = 4 * 1024 * 1024
 STREAM_DEADLINE = 2 * GENERATE_TIMEOUT
-_STREAM_CUT = b'{"error":"the chat stream exceeded its size or time limit","done":true}\n'
+#: The line that ends a cut stream.  ``code`` lets the SPA show it in the
+#: reader's language (``err.ollama.stream_cut``); ``error`` stays English for
+#: any other consumer, the shape Ollama's own error lines have.
+_STREAM_CUT_TEXT = "the chat stream exceeded its size or time limit"
+_STREAM_CUT = (json.dumps(
+    {"error": _STREAM_CUT_TEXT, "code": "ollama.stream_cut", "done": True},
+    separators=(",", ":"),
+) + "\n").encode("ascii")
 #: One stream read: ``read1`` does at most one ``recv`` of up to this many bytes.
 _STREAM_READ = 16 * 1024
 
@@ -140,6 +147,7 @@ CODES.setdefault("ollama.rm_failed", (500, "could not remove the model: {error}"
 CODES.setdefault("ollama.unload_failed", (502, "the model could not be unloaded: {error}"))
 CODES.setdefault("ollama.generate_failed", (502, "the test generation failed: {error}"))
 CODES.setdefault("ollama.chat_failed", (502, "the chat request failed: {error}"))
+CODES.setdefault("ollama.stream_cut", (502, "the chat stream exceeded its size or time limit"))
 CODES.setdefault("ollama.prompt_too_long", (400, "the prompt exceeds {max} characters"))
 CODES.setdefault("ollama.prompt_required", (400, "a prompt is required"))
 CODES.setdefault("ollama.messages_required", (400, "at least one chat message is required"))
