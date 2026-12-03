@@ -1596,9 +1596,10 @@ describe('operations polling and submission guards', () => {
     expect(tools).toContain("if (j.saved_path)")
     expect(tools).toContain("t('tools.diag_save_failed'")
     expect(tools).toContain('j.save_error')
-    expect(tools).toMatch(/async function genDiag\(\)[\s\S]*if \(generation !== reloadGeneration/)
-    expect(tools).toMatch(/async function doPrune\([\s\S]*if \(generation !== reloadGeneration/)
-    expect(tools).toMatch(/async function doFlushDns\(\)[\s\S]*if \(generation !== reloadGeneration/)
+    // Actions are guarded by unmount only (pageAlive), not the read generation a tab switch bumps.
+    expect(tools).toMatch(/function genDiag\(\) \{\n  return runAction\([\s\S]*?if \(!pageAlive\) return/)
+    expect(tools).toMatch(/async function doPrune\([\s\S]*?await runAction\([\s\S]*?if \(!pageAlive\) return/)
+    expect(tools).toMatch(/function doFlushDns\(\) \{\n  return runAction\([\s\S]*?if \(!pageAlive\) return/)
     expect(settings).toContain('const saved = Boolean(result.saved_path)')
     expect(settings).toContain("t('settings.diag_save_failed'")
     expect(settings).toContain('result.save_error')
@@ -1944,7 +1945,8 @@ describe('operations polling and submission guards', () => {
     const actions = readFileSync(resolve(SRC, 'components/ServiceActions.vue'), 'utf8')
     expect(tools).toContain('let pageAlive = true')
     expect(tools).toMatch(/onUnmounted\(\(\) => \{[\s\S]*pageAlive = false[\s\S]*reloadGeneration \+= 1/)
-    for (const fn of ['genDiag', 'doPrune', 'loadSyslog', 'loadHw', 'loadUpdates', 'doPing', 'doDns', 'doFlushDns']) {
+    expect(tools).toMatch(/async function runAction\(fn\) \{[\s\S]*?finally \{ acting\.value -= 1 \}/)
+    for (const fn of ['loadSyslog', 'loadHw', 'loadUpdates']) {
       expect(tools, `${fn} must drop loading with pageAlive after reload() bumps`).toMatch(
         new RegExp(`async function ${fn}[\\s\\S]*?finally \\{[\\s\\S]*?if \\(pageAlive\\) loading\\.value = false`),
       )

@@ -15,12 +15,12 @@
       </button>
     </div>
     <div class="toolbar">
-      <button type="button" class="primary" @click="reload" :disabled="loading">{{ t('common.refresh') }}</button>
+      <button type="button" class="primary" @click="reload" :disabled="busy">{{ t('common.refresh') }}</button>
     </div>
 
     <!-- Tools home tiles -->
     <template v-if="tab==='home'">
-      <LoadFailure v-if="catalogError" :detail="catalogError" :retry="reload" :busy="loading" />
+      <LoadFailure v-if="catalogError" :detail="catalogError" :retry="reload" :busy="busy" />
       <SkeletonLoader v-else-if="!tabLoaded.home" variant="cards" :rows="8" />
       <template v-else>
         <p v-if="catalog.hint_key || catalog.hint" class="hint" style="margin-top:0">
@@ -78,7 +78,7 @@
           <p class="hint" style="margin-top:0">{{ t('tools.diagnostics_hint') }}</p>
           <div class="btns" style="flex-direction:column;align-items:stretch">
             <a class="btn primary" href="/api/diagnostics/download">{{ t('tools.download_diag') }}</a>
-            <button @click="genDiag" :disabled="loading">{{ t('tools.gen_diag') }}</button>
+            <button @click="genDiag" :disabled="busy">{{ t('tools.gen_diag') }}</button>
             <router-link class="btn" to="/health">{{ t('tools.fcp') }}</router-link>
             <router-link class="btn" to="/settings">{{ t('nav.settings') }}</router-link>
             <router-link class="btn" to="/maintenance">{{ t('nav.maintenance') }}</router-link>
@@ -105,7 +105,7 @@
           <option :value="360">6h</option>
           <option :value="1440">24h</option>
         </select>
-        <button @click="loadSyslog" :disabled="loading">{{ t('common.refresh') }}</button>
+        <button @click="loadSyslog" :disabled="busy">{{ t('common.refresh') }}</button>
         <!-- role=status: the count is the answer to the level/range selects and
              the Refresh click, and it changed silently for a screen reader.
              Same pattern as the filter counts (filterCounts.test.js). -->
@@ -119,7 +119,7 @@
              re-load (level/range change, Refresh) rendered no banner at all —
              its only trace was a four-second toast. Stale lines still render
              below, which is the LoadFailure contract. -->
-        <LoadFailure v-if="tabError.syslog" :detail="tabError.syslog" :retry="reload" :busy="loading" />
+        <LoadFailure v-if="tabError.syslog" :detail="tabError.syslog" :retry="reload" :busy="busy" />
         <!-- tabindex=0: the box caps at 480px and scrolls; a scrollable region a
              keyboard cannot reach cannot be scrolled by one (WCAG 2.1.1). Same
              treatment as the Logs viewer. -->
@@ -146,7 +146,7 @@
         <span class="meta-count" role="status">{{ asArray(filteredProc).length }} / {{ asArray(processes).length }}</span>
       </div>
       <SkeletonLoader v-if="!tabLoaded.proc" :cols="6" :rows="8" />
-      <LoadFailure v-else-if="tabError.proc" :detail="tabError.proc" :retry="reload" :busy="loading" />
+      <LoadFailure v-else-if="tabError.proc" :detail="tabError.proc" :retry="reload" :busy="busy" />
       <div v-else class="table-wrap">
         <table class="dense fit-m">
           <thead>
@@ -178,7 +178,7 @@
     <template v-else-if="tab==='docker'">
       <h2 class="section-title">docker system df</h2>
       <SkeletonLoader v-if="!tabLoaded.docker" :cols="5" :rows="4" />
-      <LoadFailure v-else-if="tabError.docker" :detail="tabError.docker" :retry="reload" :busy="loading" />
+      <LoadFailure v-else-if="tabError.docker" :detail="tabError.docker" :retry="reload" :busy="busy" />
       <div v-else class="table-wrap" style="margin-bottom:12px">
         <table class="dense fit-m">
           <thead>
@@ -211,10 +211,10 @@
       <h2 class="section-title">{{ t('tools.docker_cleanup') }}</h2>
       <p class="hint" style="margin-top:0">{{ t('tools.docker_cleanup_hint') }}</p>
       <div class="btns" style="margin-bottom:14px;flex-wrap:wrap">
-        <button :disabled="loading" @click="doPrune('dangling')">{{ t('tools.prune_dangling') }}</button>
-        <button :disabled="loading" @click="doPrune('build')">{{ t('tools.prune_build') }}</button>
-        <button :disabled="loading" @click="doPrune('volumes')">{{ t('tools.prune_volumes') }}</button>
-        <button :disabled="loading" class="warn" @click="doPrune('all_unused')">{{ t('tools.prune_all') }}</button>
+        <button :disabled="busy" @click="doPrune('dangling')">{{ t('tools.prune_dangling') }}</button>
+        <button :disabled="busy" @click="doPrune('build')">{{ t('tools.prune_build') }}</button>
+        <button :disabled="busy" @click="doPrune('volumes')">{{ t('tools.prune_volumes') }}</button>
+        <button :disabled="busy" class="warn" @click="doPrune('all_unused')">{{ t('tools.prune_all') }}</button>
       </div>
       <!-- role=status: how much a prune reclaimed is the answer to the click,
            and it used to arrive silently for a screen reader. -->
@@ -258,7 +258,7 @@
       </div>
       <h2 class="section-title">{{ t('tools.timers') }}</h2>
       <SkeletonLoader v-if="!tabLoaded.sched" :cols="4" :rows="5" />
-      <LoadFailure v-else-if="tabError.sched" :detail="tabError.sched" :retry="reload" :busy="loading" />
+      <LoadFailure v-else-if="tabError.sched" :detail="tabError.sched" :retry="reload" :busy="busy" />
       <div v-else class="table-wrap" style="margin-bottom:14px">
         <table class="dense fit-m">
           <thead>
@@ -361,14 +361,14 @@
       </div>
       <!-- This branch used to be the only thing a failed hardware read produced,
            so the tab sat on "Loading…" forever. -->
-      <LoadFailure v-if="tabError.hw" :detail="tabError.hw" :retry="reload" :busy="loading" />
+      <LoadFailure v-if="tabError.hw" :detail="tabError.hw" :retry="reload" :busy="busy" />
       <div v-else-if="!hw" class="placeholder">{{ t('common.loading') }}</div>
     </template>
 
     <!-- Updates -->
     <template v-else-if="tab==='updates'">
       <SkeletonLoader v-if="!tabLoaded.updates" variant="tiles" :rows="2" :span="6" :tile-height="120" />
-      <LoadFailure v-else-if="tabError.updates" :detail="tabError.updates" :retry="reload" :busy="loading" />
+      <LoadFailure v-else-if="tabError.updates" :detail="tabError.updates" :retry="reload" :busy="busy" />
       <template v-else>
       <div class="card" style="margin-bottom:16px">
         <h2 class="section-title" style="margin-top:0">{{ t('tools.github_title') }}</h2>
@@ -398,19 +398,19 @@
             target="_blank"
             rel="noopener"
           >GitHub</a>
-          <button type="button" @click="checkGithub" :disabled="loading || !!updateJobId">{{ t('tools.check_github') }}</button>
+          <button type="button" @click="checkGithub" :disabled="busy || !!updateJobId">{{ t('tools.check_github') }}</button>
           <button
             v-if="updates.github?.update_available && updates.github?.dirty"
             type="button"
             class="primary"
-            :disabled="loading || !!updateJobId"
+            :disabled="busy || !!updateJobId"
             @click="applyGithub(true)"
           >{{ t('tools.stash_and_update') }}</button>
           <button
             v-else-if="updates.github?.update_available"
             type="button"
             class="primary"
-            :disabled="loading || !!updateJobId"
+            :disabled="busy || !!updateJobId"
             @click="applyGithub(false)"
           >{{ t('tools.apply_update') }}</button>
         </div>
@@ -434,7 +434,7 @@
           </ul>
           <div v-else class="sub">{{ t('tools.up_to_date') }}</div>
           <div class="btns" style="margin-top:10px" v-if="finiteN(updates.brew?.count, 0) > 0">
-            <button type="button" class="primary" :disabled="loading || !!updateJobId" @click="applyBrew">{{ t('tools.brew_upgrade') }}</button>
+            <button type="button" class="primary" :disabled="busy || !!updateJobId" @click="applyBrew">{{ t('tools.brew_upgrade') }}</button>
           </div>
         </div>
         <div class="card">
@@ -452,7 +452,7 @@
       <p class="hint">{{ finiteText(updates.hint, '') || t('tools.updates_hint') }}</p>
       <div class="btns">
         <router-link class="btn primary" to="/maintenance">{{ t('nav.maintenance') }}</router-link>
-        <button type="button" @click="loadUpdates(false)" :disabled="loading">{{ t('common.refresh') }}</button>
+        <button type="button" @click="loadUpdates(false)" :disabled="busy">{{ t('common.refresh') }}</button>
       </div>
       </template>
     </template>
@@ -464,7 +464,7 @@
           <h2 class="section-title" style="margin-top:0">Ping</h2>
           <div class="form-row">
             <input v-model="pingHost" type="text" :placeholder="t('tools.ping_host_ph')"  :aria-label="t('tools.ping_host_ph')"/>
-            <button class="primary" :disabled="loading" @click="doPing">Ping</button>
+            <button class="primary" :disabled="busy" @click="doPing">Ping</button>
           </div>
           <pre class="mono net-out" v-if="pingOut" role="log" aria-live="polite">{{ finiteText(pingOut) }}</pre>
         </div>
@@ -472,8 +472,8 @@
           <h2 class="section-title" style="margin-top:0">DNS</h2>
           <div class="form-row">
             <input v-model="dnsName" type="text" placeholder="example.com" :aria-label="t('tools.dns_name')"/>
-            <button class="primary" :disabled="loading" @click="doDns">{{ t('tools.lookup') }}</button>
-            <button :disabled="loading" @click="doFlushDns">{{ t('tools.flush_dns') }}</button>
+            <button class="primary" :disabled="busy" @click="doDns">{{ t('tools.lookup') }}</button>
+            <button :disabled="busy" @click="doFlushDns">{{ t('tools.flush_dns') }}</button>
           </div>
           <pre class="mono net-out" v-if="dnsOut" role="log" aria-live="polite">{{ finiteText(dnsOut) }}</pre>
         </div>
@@ -481,7 +481,7 @@
       <div class="card" style="margin-top:12px">
         <h2 class="section-title" style="margin-top:0">{{ t('tools.listen_ports') }}</h2>
         <div class="toolbar">
-          <button @click="loadPorts" :disabled="loading">{{ t('common.refresh') }}</button>
+          <button @click="loadPorts" :disabled="busy">{{ t('common.refresh') }}</button>
           <router-link class="btn" to="/network">{{ t('nav.network') }}</router-link>
           <!-- Labeled and live: this was a bare number ("12") that said nothing
                about what it counted, and Refresh updated it silently for a
@@ -489,7 +489,7 @@
           <span class="meta" role="status">{{ t('network.sum_ports_n', { n: finiteN(ports.count, 0) }) }}</span>
         </div>
         <SkeletonLoader v-if="!tabLoaded.net" :cols="4" :rows="5" />
-        <LoadFailure v-else-if="tabError.net" :detail="tabError.net" :retry="reload" :busy="loading" />
+        <LoadFailure v-else-if="tabError.net" :detail="tabError.net" :retry="reload" :busy="busy" />
         <div v-else class="table-wrap">
         <table class="dense fit-m">
           <thead>
@@ -521,7 +521,7 @@
 
     <!-- About -->
     <template v-else-if="tab==='about'">
-      <LoadFailure v-if="tabError.about" :detail="tabError.about" :retry="reload" :busy="loading" />
+      <LoadFailure v-if="tabError.about" :detail="tabError.about" :retry="reload" :busy="busy" />
       <SkeletonLoader v-else-if="!about" variant="tiles" :rows="2" :span="6" :tile-height="120" />
       <div class="two-col" v-else-if="about">
         <div class="card">
@@ -573,7 +573,7 @@
       >
         <div class="row">
           <span class="name">{{ t('tools.diag_load_failed') }}</span>
-          <button class="tiny" :disabled="loading" @click="reload">{{ t('common.retry') }}</button>
+          <button class="tiny" :disabled="busy" @click="reload">{{ t('common.retry') }}</button>
         </div>
         <div class="sub mono" style="margin-top:4px">{{ finiteText(diagError) }}</div>
       </div>
@@ -621,6 +621,16 @@ const { t } = injectI18n()
 
 const tab = ref('home')
 const loading = ref(false)
+// Running actions (prune, diagnostics bundle, ping, DNS, update apply). Kept
+// apart from `loading`: a tab switch runs reload(), whose finally clears
+// `loading` and bumps the read generation, and actions that shared either one
+// lost their result and had their buttons re-enabled mid-run.
+const acting = ref(0)
+const busy = computed(() => loading.value || acting.value > 0)
+async function runAction(fn) {
+  acting.value += 1
+  try { return await fn() } finally { acting.value -= 1 }
+}
 const catalog = ref({ tiles: [] })
 const catalogError = ref('')
 const diag = ref(null)
@@ -784,28 +794,25 @@ async function loadDiag() {
   }
 }
 
-async function genDiag() {
-  const generation = reloadGeneration
-  loading.value = true
-  try {
-    const j = await generateDiagnostics()
-    if (generation !== reloadGeneration || !pageAlive) return
-    if (j.saved_path) {
-      diagMsg.value = j.saved_path
-      toast('✅ ' + t('tools.diag_done'))
-    } else {
-      diagMsg.value = t('tools.diag_save_failed', { error: finiteText(j.save_error, '') || t('common.failed') })
-      toast('❌ ' + finiteText(diagMsg.value))
+// Actions check only pageAlive: reload() (Refresh, tab switch) bumps
+// reloadGeneration, and an action finishing after it must still report.
+function genDiag() {
+  return runAction(async () => {
+    try {
+      const j = await generateDiagnostics()
+      if (!pageAlive) return
+      if (j.saved_path) {
+        diagMsg.value = j.saved_path
+        toast('✅ ' + t('tools.diag_done'))
+      } else {
+        diagMsg.value = t('tools.diag_save_failed', { error: finiteText(j.save_error, '') || t('common.failed') })
+        toast('❌ ' + finiteText(diagMsg.value))
+      }
+    } catch (e) {
+      if (!pageAlive) return
+      toast('❌ ' + finiteText(e.message))
     }
-  } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  finally {
-    // reload() ++reloadGeneration; a generation match would leave Gen stuck
-    // after a successful write if Refresh ran in parallel.
-    if (pageAlive) loading.value = false
-  }
+  })
 }
 
 async function loadSyslog() {
@@ -859,21 +866,20 @@ async function doPrune(what) {
     all_unused: t('tools.prune_all'),
   }
   if (!confirm(t('tools.prune_confirm', { what: finiteText(labels[what], '') || finiteText(what) }))) return
-  const generation = reloadGeneration
-  loading.value = true
   pruneMsg.value = ''
-  try {
-    const j = await pruneDocker(what)
-    if (generation !== reloadGeneration || !pageAlive) return
-    pruneMsg.value = j.ok ? (finiteText(j.message, '') || '') : softText(j)
-    toast(j.ok ? '✅ ' + (finiteText(j.message, '') || t('common.ok')) : '❌ ' + softText(j))
-    if (j.df) df.value = j.df
-    await loadDocker()
-  } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  finally { if (pageAlive) loading.value = false }
+  await runAction(async () => {
+    try {
+      const j = await pruneDocker(what)
+      if (!pageAlive) return
+      pruneMsg.value = j.ok ? (finiteText(j.message, '') || '') : softText(j)
+      toast(j.ok ? '✅ ' + (finiteText(j.message, '') || t('common.ok')) : '❌ ' + softText(j))
+      if (j.df) df.value = j.df
+      await loadDocker()
+    } catch (e) {
+      if (!pageAlive) return
+      toast('❌ ' + finiteText(e.message))
+    }
+  })
 }
 
 async function loadSched() {
@@ -1013,30 +1019,30 @@ async function applyGithub(stash) {
   const latest = finiteText(updates.value?.github?.latest, '')
   const key = stash ? 'tools.confirm_stash_apply' : 'tools.confirm_apply'
   if (!confirm(t(key, { v: latest || '—' }))) return
-  loading.value = true
-  try {
-    const result = await applyServerHubUpdate(!!stash)
-    toast('🚀 ' + t('tools.apply_started'))
-    watchUpdateJob(result?.job_id)
-  } catch (e) {
-    toast('❌ ' + finiteText(e.message))
-  } finally {
-    loading.value = false
-  }
+  await runAction(async () => {
+    try {
+      const result = await applyServerHubUpdate(!!stash)
+      if (!pageAlive) return
+      toast('🚀 ' + t('tools.apply_started'))
+      watchUpdateJob(result?.job_id)
+    } catch (e) {
+      if (pageAlive) toast('❌ ' + finiteText(e.message))
+    }
+  })
 }
 
 async function applyBrew() {
   if (!confirm(t('tools.confirm_brew_upgrade'))) return
-  loading.value = true
-  try {
-    const result = await applyBrewUpgrade()
-    toast('🚀 ' + t('tools.apply_started'))
-    watchUpdateJob(result?.job_id)
-  } catch (e) {
-    toast('❌ ' + finiteText(e.message))
-  } finally {
-    loading.value = false
-  }
+  await runAction(async () => {
+    try {
+      const result = await applyBrewUpgrade()
+      if (!pageAlive) return
+      toast('🚀 ' + t('tools.apply_started'))
+      watchUpdateJob(result?.job_id)
+    } catch (e) {
+      if (pageAlive) toast('❌ ' + finiteText(e.message))
+    }
+  })
 }
 
 async function loadAbout() {
@@ -1073,55 +1079,52 @@ function softText(j, fallbackKey = 'common.fail') {
   return finiteText(j?.message, '') || t(fallbackKey)
 }
 
-async function doPing() {
-  const generation = reloadGeneration
-  loading.value = true
+function doPing() {
   pingOut.value = ''
-  try {
-    const j = await pingHostApi(pingHost.value, 3)
-    if (generation !== reloadGeneration || !pageAlive) return
-    pingOut.value = finiteText(j.output, '') || (j.ok ? '' : softText(j))
-    toast(j.ok ? '✅ ' + t('tools.ping_ok') : '❌ ' + (j.code ? softText(j) : t('tools.ping_fail')))
-  } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  finally { if (pageAlive) loading.value = false }
-}
-
-async function doDns() {
-  const generation = reloadGeneration
-  loading.value = true
-  dnsOut.value = ''
-  try {
-    const j = await lookupDns(dnsName.value)
-    if (generation !== reloadGeneration || !pageAlive) return
-    if (j.ok) {
-      dnsOut.value = asArray(j.results).map(x => `${finiteText(x.family, '')} ${finiteText(x.ip, '')}`).filter(s => s.trim()).join('\n')
-        + (finiteText(j.dig, '') ? `\n\ndig:\n${finiteText(j.dig)}` : '')
-    } else {
-      dnsOut.value = softText(j)
+  return runAction(async () => {
+    try {
+      const j = await pingHostApi(pingHost.value, 3)
+      if (!pageAlive) return
+      pingOut.value = finiteText(j.output, '') || (j.ok ? '' : softText(j))
+      toast(j.ok ? '✅ ' + t('tools.ping_ok') : '❌ ' + (j.code ? softText(j) : t('tools.ping_fail')))
+    } catch (e) {
+      if (!pageAlive) return
+      toast('❌ ' + finiteText(e.message))
     }
-  } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  finally { if (pageAlive) loading.value = false }
+  })
 }
 
-async function doFlushDns() {
-  const generation = reloadGeneration
-  loading.value = true
-  try {
-    const j = await flushDns()
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast(j.ok ? '✅ ' + t('tools.flush_ok') : '❌ ' + t('tools.flush_partial'))
-    dnsOut.value = asArray(j.detail).map(n => finiteText(n, '')).filter(Boolean).join('\n')
-  } catch (e) {
-    if (generation !== reloadGeneration || !pageAlive) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  finally { if (pageAlive) loading.value = false }
+function doDns() {
+  dnsOut.value = ''
+  return runAction(async () => {
+    try {
+      const j = await lookupDns(dnsName.value)
+      if (!pageAlive) return
+      if (j.ok) {
+        dnsOut.value = asArray(j.results).map(x => `${finiteText(x.family, '')} ${finiteText(x.ip, '')}`).filter(s => s.trim()).join('\n')
+          + (finiteText(j.dig, '') ? `\n\ndig:\n${finiteText(j.dig)}` : '')
+      } else {
+        dnsOut.value = softText(j)
+      }
+    } catch (e) {
+      if (!pageAlive) return
+      toast('❌ ' + finiteText(e.message))
+    }
+  })
+}
+
+function doFlushDns() {
+  return runAction(async () => {
+    try {
+      const j = await flushDns()
+      if (!pageAlive) return
+      toast(j.ok ? '✅ ' + t('tools.flush_ok') : '❌ ' + t('tools.flush_partial'))
+      dnsOut.value = asArray(j.detail).map(n => finiteText(n, '')).filter(Boolean).join('\n')
+    } catch (e) {
+      if (!pageAlive) return
+      toast('❌ ' + finiteText(e.message))
+    }
+  })
 }
 
 // Owns `loading` for every tab. Only loadSyslog/loadHw/loadUpdates set it
