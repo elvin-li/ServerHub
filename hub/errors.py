@@ -276,6 +276,9 @@ CODES: dict[str, tuple[int, str]] = {
     # (confirmed by a fresh disk probe).  503 like the other tool-absent
     # states (backup.tool_missing, files.fb_missing, photoshub.ctl_missing).
     "smart.smartctl_missing": (503, "smartctl is not installed on this host"),
+    # `diskutil list physical` did not answer, so the disk list is unknown;
+    # "unknown disk device" would blame a disk that may well be there.
+    "smart.list_failed": (503, "could not list the disks (diskutil did not answer); try again"),
     # ── usage explorer / Spotlight ──────────────────────────────────────────
     "usage.bad_volume": (400, "unknown volume"),
     # Confirmed-vanished mdutil (fresh disk probe on the failure path only).

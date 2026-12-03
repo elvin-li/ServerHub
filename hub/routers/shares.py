@@ -165,9 +165,15 @@ def _raise_service_error(result: dict, *, service: str = "") -> None:
         "password_required": "admin.password_required",
         "password_incorrect": "admin.password_incorrect",
     }.get(error, "shares.operation_failed")
-    if code == "shares.unknown_service":
-        raise api_error(code, service=service)
-    raise api_error(code)
+    # The command's own message (sharing's / chmod's stderr tail) rides along
+    # as ``detail``, the nas_common.raise_for_admin_result rule: the SPA
+    # appends it to the translated text, so a share failure says why.
+    raw_message = result.get("message")
+    detail = (_utf8_text(raw_message) if _truthy(raw_message) else "").strip()[:300]
+    params = {"service": service} if code == "shares.unknown_service" else {}
+    if detail:
+        params["detail"] = detail
+    raise api_error(code, **params)
 
 
 def _path_label(path: str) -> str:

@@ -486,6 +486,17 @@ def _is_system_disk(info: dict, disk_id: str, volumes: list) -> bool:
     return disk_id in _root_whole_disks()
 
 
+def _smartctl_body(text: str) -> str:
+    """*text* without smartctl's version banner and copyright lines."""
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("smartctl ") or stripped.startswith("Copyright"):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines)
+
+
 def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) -> str:
     """active | idle | spun_down | offline
 
@@ -513,7 +524,12 @@ def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) ->
         return "spun_down"
     if "SLEEP" in text.upper():
         return "spun_down"
-    if rc == 2 or "STANDBY" in text:
+    # Exit 2 is smartctl's "skipped: device in standby" for ``-n standby``,
+    # but bit 1 also means "device open failed" (a USB bridge without SAT
+    # passthrough), which prints an open error and no STANDBY line.  Only a
+    # silent rc 2 keeps the parked reading; an open failure on an unmounted
+    # disk is "present, spin state unknown" (idle below), not asleep.
+    if rc == 2 and not _smartctl_body(text):
         return "spun_down"
     if rc == -1 and text.strip().lower() != "not found":
         # The probe timed out: the device is present but refuses to answer,
@@ -890,16 +906,7 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
         raise api_error("disk_power.protected")
     wanted = _expected_identity(expect)
     if wanted:
-        failures_before = _READ_FAILURES
-        fresh = _describe_disk(disk_id)
-        if _identity_changed(fresh, wanted):
-            invalidate_power_disks()
-            if _READ_FAILURES != failures_before:
-                # diskutil never answered the fresh read (timeout under
-                # load, a wedged sleeping disk): the page's disk may still
-                # be there, so "another disk now" would mislead.
-                raise api_error("disk_power.reread_failed", disk=disk_id)
-            raise api_error("disk_power.identity_changed", disk=disk_id)
+        fresh = _refuse_changed_identity(disk_id, wanted)
         # The fresh row also re-decides protection: the cached one may
         # describe the disk that used to carry this name.
         try:
@@ -1013,7 +1020,33 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     }
 
 
-def wake_disk(disk_id: str) -> dict:
+def _refuse_changed_identity(disk_id: str, wanted: dict):
+    """Re-describe *disk_id* fresh and refuse a row that is not the page's.
+
+    Returns the fresh row.  A read diskutil never answered is a coded 503,
+    a disk that answers with another name/size a 409.
+    """
+    failures_before = _READ_FAILURES
+    fresh = _describe_disk(disk_id)
+    if _identity_changed(fresh, wanted):
+        invalidate_power_disks()
+        if _READ_FAILURES != failures_before:
+            # diskutil never answered the fresh read (timeout under
+            # load, a wedged sleeping disk): the page's disk may still
+            # be there, so "another disk now" would mislead.
+            raise api_error("disk_power.reread_failed", disk=disk_id)
+        raise api_error("disk_power.identity_changed", disk=disk_id)
+    return fresh
+
+
+def wake_disk(disk_id: str, expect=None) -> dict:
+    """Spin up and mount a disk.
+
+    *expect* is the row identity, as for ``sleep_disk``: after a replug the
+    number can name another disk (a backup disk kept unmounted on purpose),
+    and a stale Wake would mount it.  Checked only when the node exists; a
+    missing node keeps its re-plug answer.
+    """
     # Same probe as sleep_disk: a leftover non-str id TypeError'd the regex.
     disk_id = _req_text(disk_id).strip()
     if not DISK_RE.match(disk_id):
@@ -1035,6 +1068,10 @@ def wake_disk(disk_id: str) -> dict:
                 "message": f"{node} does not exist. If the USB/SD device was ejected, re-plug it before waking.",
                 "log": log,
             }
+
+    wanted = _expected_identity(expect)
+    if wanted:
+        _refuse_changed_identity(disk_id, wanted)
 
     # gentle spin-up: read first sector (may need raw device)
     rdev = node.replace("/dev/disk", "/dev/rdisk")
@@ -1087,5 +1124,5 @@ def disk_power_action(disk_id: str, action: str, expect=None) -> dict:
     if action in ("eject",):
         return sleep_disk(disk_id, mode="eject", expect=expect)
     if action in ("wake", "spinup", "mount"):
-        return wake_disk(disk_id)
+        return wake_disk(disk_id, expect=expect)
     raise api_error("disk_power.unknown_action", action=action)

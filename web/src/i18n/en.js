@@ -3096,6 +3096,7 @@ export default {
       bad_interval: 'Unsupported schedule interval',
       test_running: 'A self-test is already running on this disk; wait for it or abort it first',
       smartctl_missing: 'smartctl is not installed on this host. Run: brew install smartmontools',
+      list_failed: 'Could not list the disks (diskutil did not answer). Try again in a moment',
     },
     snapshot: {
       bad_token: 'Invalid snapshot date',

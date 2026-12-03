@@ -734,6 +734,74 @@ def _removal_then_grant(entries: list[dict], username: str, level: str) -> list[
     return commands
 
 
+def _direct_entries(entries: list[dict], username: str) -> list[dict]:
+    return [
+        entry
+        for entry in entries
+        if entry["kind"] == "user" and entry["name"] == username and not entry["inherited"]
+    ]
+
+
+def _grant_verified(entries: list[dict], username: str, level: str) -> bool:
+    granted = _direct_entries(entries, username)
+    if level == "none":
+        return not granted
+    return any(entry["effect"] == "allow" and entry["level"] == level for entry in granted)
+
+
+#: Admin outcomes after which no chmod ran, so there is nothing to restore.
+_NOTHING_RAN = frozenset({
+    "password_required", "password_incorrect", "cancelled", "invalid_command",
+    "unavailable",
+})
+
+
+def _error_code(result: dict) -> str:
+    raw = result.get("error")
+    return _as_text(raw) if _isa(raw, str) else ""
+
+
+def _shape(entries: list[dict]) -> list[tuple]:
+    return [(entry["effect"], tuple(entry["perms"])) for entry in entries]
+
+
+def _recover_failed_grant(resolved: Path, username: str, level: str,
+                          original: list[dict], run) -> dict | None:
+    """After a failed edit: keep a grant that landed, else restore *original*.
+
+    Returns the success answer when the edit landed after all, ``{"ok": False,
+    "restored": bool}`` after a restore attempt, or None when the user's
+    entries are untouched (nothing to do) or the ACL cannot be read.
+    ``chmod +a# <index>`` puts each entry back at its old position: once the
+    user's current entries are gone the others keep their relative order,
+    so inserting the originals in ascending index order rebuilds the list.
+    """
+    try:
+        now = read_acl(str(resolved))
+    except ShareAclError:
+        return None
+    current = _direct_entries(now["entries"], username)
+    wanted = _direct_entries(original, username)
+    if _shape(current) == _shape(wanted):
+        return None
+    if _grant_verified(now["entries"], username, level):
+        return {"ok": True, **now}
+    commands = [
+        [CHMOD, "-a#", str(entry["index"]), str(resolved)]
+        for entry in sorted(current, key=lambda e: e["index"], reverse=True)
+    ]
+    for entry in sorted(wanted, key=lambda e: e["index"]):
+        spec = f"user:{username} {entry['effect']} {','.join(entry['perms'])}"
+        commands.append([CHMOD, "+a#", str(entry["index"]), spec, str(resolved)])
+    run(commands)
+    try:
+        after = read_acl(str(resolved))
+    except ShareAclError:
+        return {"ok": False, "restored": False}
+    restored = _shape(_direct_entries(after["entries"], username)) == _shape(wanted)
+    return {"ok": False, "restored": restored}
+
+
 def _run_unprivileged(commands: list[list[str]]) -> dict:
     for command in commands:
         # ``capture_output=True`` used to keep chmod chatter in RAM for the
@@ -812,12 +880,32 @@ def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
     # _admin_sequence (_plain_result inside): a raising leftover stub for
     # run_admin_sequence used to blow either escalation seam as a raw 500
     # on PUT /api/shares/acl, one token ahead of the answer launder.
+    run = _admin_sequence
     if before["owned_by_panel"]:
         result = _run_unprivileged(commands)
         if not result.get("ok") and result.get("error") == "needs_root":
             result = _admin_sequence(commands)
+        else:
+            run = _run_unprivileged
     else:
         result = _admin_sequence(commands)
+    if not result.get("ok") and level != "none" and _direct_entries(before["entries"], username) \
+            and _error_code(result) not in _NOTHING_RAN:
+        # The removals may have landed and the grant not (a timeout, a
+        # dying mount): the user would be left with no entry at all.
+        # A grant that did land despite the error answer is kept;
+        # otherwise the old entries go back where they were.
+        outcome = _recover_failed_grant(resolved, username, level, before["entries"], run)
+        if outcome is not None:
+            if outcome.get("ok"):
+                return outcome
+            restored = bool(outcome.get("restored"))
+            raw_message = result.get("message")
+            note = ("previous access restored" if restored
+                    else "previous access NOT restored; check the folder's ACL")
+            message = _as_text(raw_message).strip() if _isa(raw_message, str) else ""
+            result = {**result, "restored": restored,
+                      "message": f"{message}; {note}" if message else note}
     if not result.get("ok"):
         # _isa + _as_text, not a bare ``raw_error and``: the truth test
         # detonated a str-subclass ``__bool__`` bomb, and keeping the subclass
@@ -842,17 +930,6 @@ def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
         return {**result, "error": error}
 
     after = read_acl(str(resolved))
-    granted = [
-        entry
-        for entry in after["entries"]
-        if entry["kind"] == "user" and entry["name"] == username and not entry["inherited"]
-    ]
-    if level == "none":
-        verified = not granted
-    else:
-        verified = any(
-            entry["effect"] == "allow" and entry["level"] == level for entry in granted
-        )
-    if not verified:
+    if not _grant_verified(after["entries"], username, level):
         return {"ok": False, "error": "verification_failed"}
     return {"ok": True, **after}
