@@ -56,6 +56,16 @@ rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state" \
 for lock in "${TMPDIR:-/tmp}"/serverhub-watchdog.*.state.lck; do
   if [[ -d "$lock" ]]; then rmdir "$lock" 2>/dev/null || true; fi
 done
+# Without TMPDIR (a hand run from a bare environment) the watchdog keeps its
+# state in a private per-uid directory instead.  Remove exactly that directory
+# for the current uid: never a glob, never another uid's, and only when it is a
+# real directory we own (the watchdog itself refuses a symlink or a foreign one).
+# SERVERHUB_WATCHDOG_FALLBACK_DIR mirrors the watchdog's override.
+WATCHDOG_FALLBACK="${SERVERHUB_WATCHDOG_FALLBACK_DIR:-/tmp}"
+WATCHDOG_FALLBACK="${WATCHDOG_FALLBACK%/}/serverhub-watchdog-$UID_NUM"
+if [[ -d "$WATCHDOG_FALLBACK" && ! -L "$WATCHDOG_FALLBACK" && -O "$WATCHDOG_FALLBACK" ]]; then
+  rm -rf "$WATCHDOG_FALLBACK"
+fi
 
 # The optional FileBrowser helper is installed by the Files page, not by
 # install.sh, but a full uninstall should not leave it running either.
