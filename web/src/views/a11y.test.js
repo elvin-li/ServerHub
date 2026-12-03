@@ -1734,10 +1734,11 @@ describe('operations polling and submission guards', () => {
     expect(wireguard).toMatch(/async function copyWstunnelCommand\(\)[\s\S]*if \(!pageAlive\) return/)
     expect(wireguard).toMatch(/async function copyPeer\(\)[\s\S]*if \(!pageAlive\) return/)
     expect(wireguard).toMatch(/async function createPeer\(\)[\s\S]*if \(!created \|\| !pageAlive\) return/)
-    expect(compose).toMatch(/async function save\(\)[\s\S]*if \(generation !== composeGeneration \|\| !pageAlive\) return/)
-    expect(compose).toMatch(/async function create\(\)[\s\S]*if \(generation !== stacksGeneration \|\| !pageAlive\) return/)
-    expect(compose).toMatch(/async function run\([\s\S]*finally \{[\s\S]*if \(pageAlive && !holdBusy\) busy\.value = false/)
-    expect(compose).toMatch(/if \(!recGet\(j, 'running'\)\) \{[\s\S]*if \(pageAlive\) busy\.value = false/)
+    // save/create/run drop a reply only on leave; Refresh and stack switches must not lose it.
+    expect(compose).toMatch(/async function save\(\)[\s\S]*?putCompose[\s\S]*?if \(!pageAlive\) return/)
+    expect(compose).toMatch(/async function create\(\)[\s\S]*?createCompose[\s\S]*?if \(!pageAlive\) return/)
+    expect(compose).toMatch(/async function run\([\s\S]*finally \{[\s\S]*if \(pageAlive && !holdBusy\) running\.value = false/)
+    expect(compose).toMatch(/function stopJobPolling\(\) \{[\s\S]*?running\.value = false/)
   })
 
   it('discards Scheduler, VMs, Account and Shares mutations that finish after leave', () => {
