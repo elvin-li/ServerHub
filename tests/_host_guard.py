@@ -41,7 +41,7 @@ nothing.  It appends one tab-separated line per real host contact to that file,
 from every process of the run: ``spawn``  (``argv[0..2]``), ``dns`` (the name
 asked of the host resolver) and ``connect`` (loopback / LAN / unix-socket
 connects, ``host:port``), and ``which`` / ``exists`` / ``isfile`` / ``isdir`` / ``access`` /
-``listdir`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
+``listdir`` / ``open`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
 /usr/bin ... that found something on this host), each with the ``module.Class.test`` that was running.
 Calls a test stubbed never reach the audit hook, so every line is a real one.  The
 "installed?" paths of Homebrew, ``/Applications`` and the launchd directories are answered
@@ -591,6 +591,14 @@ def _report_hook(event: str, args) -> None:
             # An address literal or localhost never asks the resolver anything.
             if host and host != "localhost" and not _is_ip_literal(host):
                 _report("dns", host)
+        elif event == "open":
+            # A read of a file that belongs to the host (not the interpreter's own tree).
+            path = args[0]
+            if (isinstance(path, (str, bytes)) and _host_path(path)
+                    and not _text(path).endswith((".py", ".pyc", ".so", ".dylib", ".pth"))
+                    and not _text(path).startswith(_PYTHON_ROOTS)
+                    and _host_view.real_exists(path)):
+                _report("open", _text(path))
         elif event == "socket.connect":
             addr = args[1]
             if isinstance(addr, tuple) and addr:
@@ -610,6 +618,10 @@ def _report_hook(event: str, args) -> None:
 #: Where an "is it installed?" answer comes from the real host.
 _HOST_PREFIXES = ("/opt/homebrew", "/Applications", "/usr/local", "/usr/bin", "/usr/sbin",
                   "/sbin", "/bin", "/Library", "/System", "/opt/local")
+
+
+_PYTHON_ROOTS = tuple({os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix),
+                       sys.prefix, sys.base_prefix})
 
 
 #: More roots to report ("a:b:c"), to look for a host read the default list misses.

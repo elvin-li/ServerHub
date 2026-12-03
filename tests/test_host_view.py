@@ -54,7 +54,7 @@ class AbsentView(unittest.TestCase):
 
     def test_every_reader_answers_missing(self):
         for path in (BREW_TOOL, APP, WG_DIR, WG_CONF, PINNED, PLIST, UTM, "/Applications",
-                     RUN + "/wg0.name", ANCHOR):
+                     RUN + "/wg0.name", ANCHOR, "/etc/pf.conf"):
             with self.subTest(path=path):
                 self.assertFalse(os.path.exists(path))
                 self.assertFalse(os.path.isfile(path))
@@ -88,6 +88,12 @@ class AbsentView(unittest.TestCase):
             self.assertEqual(shutil.which("mytool", path=tmp), str(exe))
         self.assertIsNone(shutil.which("wstunnel", path="/opt/homebrew/bin"))
         self.assertIsNone(shutil.which("brew", path="/opt/homebrew/bin:/usr/local/bin"))
+
+    def test_a_read_only_os_open_of_a_covered_path_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            os.open("/etc/pf.conf", os.O_RDONLY)
+        with self.assertRaises(FileNotFoundError):
+            os.open(WG_CONF, os.O_RDONLY | os.O_NONBLOCK)
 
     def test_other_paths_still_come_from_the_disk(self):
         self.assertTrue(os.path.exists("/bin/sh"))

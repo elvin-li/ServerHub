@@ -9,7 +9,7 @@ them from a fixed table instead.
 
 Only the Homebrew trees (``bin``, ``sbin``, ``etc``, ``var``, ``opt/<pkg>`` except
 Python), ``/Applications``, ``/Library/Launch{Daemons,Agents}``, ``/usr/local/{libexec/
-serverhub,etc,var,opt,Cellar}``, ``/opt/local``, ``/var/run/wireguard`` and ``/etc/pf.anchors`` are covered; the answer never depends
+serverhub,etc,var,opt,Cellar}``, ``/opt/local``, ``/var/run/wireguard`` and ``/etc/pf.anchors`` and ``/etc/pf.conf`` are covered; the answer never depends
 on what is really there.  Python itself (``/opt/homebrew/Cellar``, ``opt/python@*``,
 ``lib``) and the system tools (``/bin``, ``/usr/bin`` ...) are not touched.
 
@@ -30,9 +30,10 @@ A test that needs one specific state patches the constant it reads, as before.
 
 Reads go through ``os.stat`` / ``os.lstat`` / ``os.access`` / ``os.listdir`` /
 ``os.scandir`` (``os.path.exists``, ``isfile``, ``isdir``, ``shutil.which`` and
-``pathlib`` all end there).  ``open`` and ``subprocess`` are not touched: a file the view
-calls present is not really there, so code that goes on to read it sees the real answer
-(missing), which is what a stubbed read already did.
+``pathlib`` all end there), and a read-only ``os.open`` (``hub.util.read_text_capped``)
+of a covered path in "absent" mode.  The builtin ``open`` and ``subprocess`` are not
+touched: a file the "installed" view calls present is not really there, so code that goes
+on to read it sees the real answer (missing), which is what a stubbed read already did.
 """
 from __future__ import annotations
 
@@ -58,7 +59,8 @@ _ROOTS = (
 _PKG_ROOTS = ("/opt/homebrew/opt/",)
 #: Exact paths covered besides the roots: parents (so ``isdir("/opt/homebrew")`` is
 #: answered too).
-_EXACT = frozenset({"/opt/homebrew", "/opt/homebrew/opt", "/usr/local/libexec/serverhub"})
+_EXACT = frozenset({"/opt/homebrew", "/opt/homebrew/opt", "/usr/local/libexec/serverhub",
+                    "/etc/pf.conf", "/private/etc/pf.conf"})
 #: Tools the panel looks for by name.  ``<tool>`` under ``/usr/local/bin`` and
 #: ``/usr/local/sbin`` is answered by the view; every name under ``/opt/homebrew/bin`` is.
 #: In "installed" mode these (and only these) exist in every ``bin`` directory, so a
@@ -158,6 +160,8 @@ _FILE_SUFFIXES = (".conf", ".plist", ".log", ".yaml", ".yml", ".json", ".cfg", "
 
 def _installed_kind(text: str) -> str | None:
     """``"dir"`` / ``"file"`` for a path the "installed" view has, else None."""
+    if text in ("/etc/pf.conf", "/private/etc/pf.conf"):
+        return "file"
     if text in _EXACT:
         return "dir"
     name = text.rsplit("/", 1)[-1]
@@ -279,6 +283,15 @@ def _access(path, mode_, *args, **kwargs):
     return _real["access"](path, mode_, *args, **kwargs)
 
 
+def _open(path, flags, *args, **kwargs):
+    """``os.open`` for reading (``hub.util.read_text_capped``): a file the "absent" view
+    does not have cannot be opened.  Writes and the other modes go to the disk."""
+    if (_mode == "absent" and not kwargs.get("dir_fd") and not isinstance(path, int)
+            and not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) and is_virtual(path)):
+        raise _missing(path)
+    return _real["open"](path, flags, *args, **kwargs)
+
+
 def _listdir(path="."):
     if not isinstance(path, int):
         answer = _answer(path)
@@ -349,12 +362,13 @@ def install() -> None:
     if _installed:
         return
     _real.update(stat=os.stat, lstat=os.lstat, access=os.access, listdir=os.listdir,
-                 scandir=os.scandir)
+                 scandir=os.scandir, open=os.open)
     os.stat = _stat_like("stat")
     os.lstat = _stat_like("lstat")
     os.access = _access
     os.listdir = _listdir
     os.scandir = _scandir
+    os.open = _open
     _installed = True
 
 
