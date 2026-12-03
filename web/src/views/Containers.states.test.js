@@ -74,6 +74,39 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('Containers status column', () => {
+  it('shows Docker\'s status text through the dictionary', async () => {
+    api.getContainers.mockResolvedValue({
+      engine_up: true,
+      containers: [{ ...WEB, status: 'Up 3 hours (healthy)' }],
+      stats: {},
+    })
+    const wrapper = mount(Containers, MOUNT)
+    await flushPromises()
+    expect(wrapper.text()).toContain('docker.st_up')
+    expect(wrapper.text()).not.toContain('Up 3 hours')
+    wrapper.unmount()
+  })
+
+  it('shows an image\'s age through the dictionary and falls back to CreatedAt', async () => {
+    api.getContainers.mockResolvedValue({ engine_up: true, containers: [WEB], stats: {} })
+    api.getImages.mockResolvedValue({
+      images: [
+        { ID: 'sha256:aaa', Repository: 'nginx', Tag: '1', Size: '10MB', CreatedSince: '3 weeks ago' },
+        { ID: 'sha256:bbb', Repository: 'redis', Tag: '7', Size: '5MB', CreatedAt: '2026-01-01 00:00:00' },
+      ],
+    })
+    const wrapper = mount(Containers, MOUNT)
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === 'docker.images').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('docker.ago')
+    expect(wrapper.text()).not.toContain('3 weeks ago')
+    expect(wrapper.text()).toContain('2026-01-01 00:00:00')
+    wrapper.unmount()
+  })
+})
+
 describe('Containers empty vs filter-miss states', () => {
   it('tells a filter miss apart from an engine with no containers', async () => {
     api.getContainers.mockResolvedValue({ engine_up: true, containers: [WEB], stats: {} })

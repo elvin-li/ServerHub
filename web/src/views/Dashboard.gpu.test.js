@@ -47,7 +47,7 @@ vi.mock('../i18n', () => ({
   }),
 }))
 
-const { getSensors, getMetricsRange } = await import('../api/client')
+const { getSensors, getMetricsRange, getContainers } = await import('../api/client')
 const Dashboard = (await import('./Dashboard.vue')).default
 
 const GPU = {
@@ -295,6 +295,25 @@ describe('Dashboard GPU density', () => {
     expect(line).not.toMatch(/\bLoad\b/)
     expect(wrapper.text()).toContain('运行 ')
     expect(wrapper.text()).not.toMatch(/\brun \d/)
+    wrapper.unmount()
+  })
+
+  it('shows the Docker status text in the active locale', async () => {
+    locale.t = (key, params = {}) => {
+      const text = key.split('.').reduce((o, k) => (o == null ? o : o[k]), zhCN)
+      return Object.entries(params).reduce(
+        (out, [name, value]) => out.replace(`{${name}}`, value),
+        String(text ?? key),
+      )
+    }
+    getContainers.mockResolvedValue({
+      containers: [{ id: 'c1', name: 'web', image: 'nginx:alpine', state: 'ok', status: 'Up 3 hours (healthy)' }],
+      stats: {},
+    })
+    const wrapper = await render()
+    const row = wrapper.findAll('tbody tr').find((r) => r.text().includes('web'))
+    expect(row.text()).toContain('已运行 3 小时')
+    expect(row.text()).not.toContain('Up 3 hours')
     wrapper.unmount()
   })
 })

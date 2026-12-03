@@ -125,7 +125,13 @@ describe('Tools docker tab with the engine down', () => {
         { type: 'Future Kind', total: '0', active: '0', size: '0B', reclaimable: '0B' },
       ],
     })
+    api.getDockerContainerSizes.mockResolvedValue({
+      containers: [{ name: 'web', image: 'nginx', status: 'Up 3 hours', size: '1MB' }],
+    })
     const wrapper = await mountOnTab('tools.tab_docker')
+    // Docker's own status prose goes through the dictionary too.
+    expect(wrapper.text()).toContain('docker.st_up')
+    expect(wrapper.text()).not.toContain('Up 3 hours')
     const rows = wrapper.findAll('tbody tr').map((r) => r.find('td')?.text() ?? '')
     const first = rows.filter((x) => x.startsWith('tools.df_') || x.startsWith('Future'))
     expect(first.map((x) => x.split(' ')[0])).toEqual([

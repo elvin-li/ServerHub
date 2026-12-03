@@ -610,9 +610,9 @@
               <td>
                 <strong>{{ finiteText(c.name) }}</strong>
                 <div class="mono" style="color:var(--sub);font-size:10px">{{ shortImage(c.image) }}</div>
-                <div v-if="c.status" class="show-m sub">{{ finiteText(c.status) }}</div>
+                <div v-if="c.status" class="show-m sub">{{ dockerStatus(c.status) }}</div>
               </td>
-              <td class="col-hide-m" style="font-size:11px">{{ finiteText(c.status) }}</td>
+              <td class="col-hide-m" style="font-size:11px">{{ dockerStatus(c.status) }}</td>
               <td class="mono num">
                 {{ finiteText(cstats[c.id]?.cpu) }}
                 <span v-if="cpuNum(cstats[c.id]?.cpu)!=null" class="mini-bar">
@@ -791,12 +791,14 @@ import { openAssistant } from '../lib/assistant'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText, withUnit } from '../lib/finite'
 import { enumLabels } from '../lib/enumLabels'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { injectI18n } from '../i18n'
 import { injectTheme } from '../theme'
 
 const toast = inject('toast')
 const { t, errText } = injectI18n()
 const { volumeKind } = enumLabels(t)
+const dockerStatus = dockerStatusLabel(t)
 const { theme, resolveThemeId } = injectTheme()
 const isMacSurface = computed(() => {
   const id = resolveThemeId(theme.value)

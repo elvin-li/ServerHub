@@ -497,9 +497,9 @@
               <tr v-for="(p,i) in asArray(filteredDockerPorts)" :key="i">
                 <td>
                   <strong>{{ finiteText(p.container) }}</strong>
-                  <div class="show-m sub">{{ finiteText(p.status) }} · {{ finiteText(p.protocol) }}</div>
+                  <div class="show-m sub">{{ dockerStatus(p.status) }} · {{ finiteText(p.protocol) }}</div>
                 </td>
-                <td class="col-hide-m" style="font-size:11px">{{ finiteText(p.status) }}</td>
+                <td class="col-hide-m" style="font-size:11px">{{ dockerStatus(p.status) }}</td>
                 <td class="mono">{{ finiteText(p.host_ip) }}:{{ finiteN(p.host_port) }}</td>
                 <td class="col-hide-m">→</td>
                 <td class="mono">{{ finiteN(p.container_port) }}</td>
@@ -657,6 +657,7 @@ import {
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteN, finiteText, jsonDump, jsonLoad, jsonText } from '../lib/finite'
 import { enumLabels } from '../lib/enumLabels'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -664,6 +665,7 @@ import LoadFailure from '../components/LoadFailure.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 const { ipMode, ifaceStatus } = enumLabels(t)
+const dockerStatus = dockerStatusLabel(t)
 const data = ref(null)
 const loading = ref(false)
 const loaded = ref(false)

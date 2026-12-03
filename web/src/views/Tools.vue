@@ -231,7 +231,7 @@
                 <div class="show-m sub mono">{{ finiteText(c.image) }}</div>
               </td>
               <td class="mono col-hide-m">{{ finiteText(c.image) }}</td>
-              <td>{{ finiteText(c.status) }}</td>
+              <td>{{ dockerStatus(c.status) }}</td>
               <td class="mono">{{ finiteText(c.size) }}</td>
             </tr>
             <!-- Same engine-off / no-data split as the df table above: with the
@@ -586,6 +586,7 @@
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { jobPollDelay } from '../lib/jobPoll'
 import {
   flushDns,
@@ -618,6 +619,7 @@ const toast = inject('toast')
 const route = useRoute()
 const router = useRouter()
 const { t } = injectI18n()
+const dockerStatus = dockerStatusLabel(t)
 
 // `docker system df` row names; anything Docker adds later is shown as-is.
 function dfTypeLabel(type) {

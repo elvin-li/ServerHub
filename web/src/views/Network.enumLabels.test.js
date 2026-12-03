@@ -35,11 +35,12 @@ describe('Network enum labels', () => {
       listening: [],
       routes: [{ destination: 'default', gateway: '10.0.0.1', flags: 'UGScg', interface: 'en0' }],
       default_route: { gateway: '10.0.0.1', interface: 'en0' },
-      docker_ports: [],
+      docker_ports: [{ container: 'web', status: 'Up 3 hours', protocol: 'tcp', host_ip: '0.0.0.0', host_port: 80, container_port: 80 }],
       docker_networks: [],
       interface_addresses: [],
       hardware_ports: [],
       wifi_power: null,
+      engine_up: true,
     })
     const w = mount(Network, {
       global: {
@@ -65,6 +66,9 @@ describe('Network enum labels', () => {
     const routes = await open('network.tab_routes')
     expect(routes).toContain('network.col_flags')
     expect(routes).not.toContain('Flags')
+    const docker = await open('network.tab_docker')
+    expect(docker).toContain('docker.st_up')
+    expect(docker).not.toContain('Up 3 hours')
     w.unmount()
   })
 })
