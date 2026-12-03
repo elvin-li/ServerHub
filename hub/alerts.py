@@ -1582,6 +1582,14 @@ def _service_transition_alerts(
         if old is None:
             pending.pop(sid, None)
             continue
+        if state == "unknown" and _isa(old, str) and old != "unknown":
+            # No reading this sweep (launchd discovery answers "unknown" when
+            # ``launchctl list`` timed out, cc05d209): keep the last known
+            # state and any pending hold.  Recording "unknown" made the next
+            # real "down" a fresh fault (a second page for a job already
+            # down) and "unknown -> ok" no recovery.
+            new_state[sid] = old
+            continue
         # The f-strings below run str() on these fields.  A leftover YAML-hex
         # over-cap int ``name``/``detail`` (uncapped ``int(x, 16)`` load) made
         # that str() raise the digit-cap ValueError mid-loop, silently
