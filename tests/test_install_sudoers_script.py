@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -207,6 +208,18 @@ class InstallSudoersRuns(unittest.TestCase):
                          "the policy must not be installed after a failed pin")
         self.assertEqual(self.staged_leftovers(), [])
 
+
+    def test_verify_reports_a_missing_sudo_instead_of_a_traceback(self):
+        empty = self.root / "empty-path"
+        empty.mkdir()
+        proc = subprocess.run(
+            [sys.executable, str(DEPLOY / "verify-sudoers.py")],
+            env={"PATH": str(empty), "HOME": str(self.root)},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("cannot run `sudo -n -l`", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
 
     def test_a_valid_install_runs_the_audit_and_does_not_roll_back(self):
         proc = self.run_script(self.checkout())
