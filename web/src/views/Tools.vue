@@ -193,7 +193,7 @@
           <tbody>
             <tr v-for="(l,i) in asArray(df.lines)" :key="i">
               <td>
-                {{ finiteText(l.type) }}
+                {{ dfTypeLabel(l.type) }}
                 <div class="show-m sub">{{ t('tools.col_active') }} {{ finiteText(l.active) }}</div>
               </td>
               <td>{{ finiteText(l.total) }}</td>
@@ -231,7 +231,7 @@
                 <div class="show-m sub mono">{{ finiteText(c.image) }}</div>
               </td>
               <td class="mono col-hide-m">{{ finiteText(c.image) }}</td>
-              <td>{{ finiteText(c.status) }}</td>
+              <td>{{ dockerStatus(c.status) }}</td>
               <td class="mono">{{ finiteText(c.size) }}</td>
             </tr>
             <!-- Same engine-off / no-data split as the df table above: with the
@@ -316,7 +316,7 @@
               </td>
               <td class="col-hide-m">{{ a.run_at_load ? '✓' : '—' }}</td>
               <td class="col-hide-m">{{ a.keep_alive ? '✓' : '—' }}</td>
-              <td class="mono">{{ finiteN(a.interval_sec, null) ? withUnit(a.interval_sec, 's') : (a.calendar ? 'cal' : '—') }}</td>
+              <td class="mono">{{ finiteN(a.interval_sec, null) ? withUnit(a.interval_sec, 's') : (a.calendar ? t('settings.interval_calendar') : '—') }}</td>
               <td class="mono col-hide-m" style="max-width:280px;overflow:hidden;text-overflow:ellipsis" :title="finiteText(a.program)">{{ finiteText(a.program) }}</td>
             </tr>
             <tr v-if="!asArray(agents.agents).length">
@@ -586,6 +586,7 @@
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { jobPollDelay } from '../lib/jobPoll'
 import {
   flushDns,
@@ -618,6 +619,18 @@ const toast = inject('toast')
 const route = useRoute()
 const router = useRouter()
 const { t } = injectI18n()
+const dockerStatus = dockerStatusLabel(t)
+
+// `docker system df` row names; anything Docker adds later is shown as-is.
+function dfTypeLabel(type) {
+  const names = {
+    Images: t('tools.df_images'),
+    Containers: t('tools.df_containers'),
+    'Local Volumes': t('tools.df_volumes'),
+    'Build Cache': t('tools.df_build_cache'),
+  }
+  return typeof type === 'string' && Object.hasOwn(names, type) ? names[type] : finiteText(type)
+}
 
 const tab = ref('home')
 const loading = ref(false)

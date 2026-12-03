@@ -51,15 +51,15 @@
                  read as urgently as a service that is down, so `smart` + `down`
                  lands on the same red .badge.down as a service down. The kind tag
                  below says what broke without competing with that. -->
-            <td><span class="badge" :class="recGet(a, 'level') === 'ok' ? 'ok' : recGet(a, 'level')">{{ finiteText(recGet(a, 'level')) }}</span></td>
+            <td><span class="badge" :class="recGet(a, 'level') === 'ok' ? 'ok' : recGet(a, 'level')">{{ alertLevel(recGet(a, 'level')) }}</span></td>
             <td>
               <span v-if="kindLabel(a)" class="badge" style="margin-right:4px">{{ kindLabel(a) }}</span>
               <strong>{{ finiteText(recGet(a, 'name')) }}</strong>
               <div class="show-m sub">{{ fmt(recGet(a, 't')) }}</div>
-              <div v-if="recGet(a, 'event')" class="show-m sub">{{ finiteText(recGet(a, 'event')) }}</div>
+              <div v-if="recGet(a, 'event')" class="show-m sub">{{ alertEvent(recGet(a, 'event')) }}</div>
               <div v-if="recGet(a, 'message')" class="show-m sub">{{ finiteText(recGet(a, 'message')) }}</div>
             </td>
-            <td class="col-hide-m">{{ finiteText(recGet(a, 'event')) }}</td>
+            <td class="col-hide-m">{{ alertEvent(recGet(a, 'event')) }}</td>
             <td class="col-hide-m" style="max-width:320px;font-size:11px">{{ finiteText(recGet(a, 'message')) }}</td>
           </tr>
           <tr v-if="!asArray(filtered).length">
@@ -78,11 +78,13 @@ import { forceAlertCheck, getAlerts, testNotify } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, recGet, finiteN, finiteText, fmtTs } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
+import { enumLabels } from '../lib/enumLabels'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { alertLevel, alertEvent } = enumLabels(t)
 const alerts = ref([])
 const busy = ref(false)
 // "No alerts" is the good news on this page, so showing it before the first

@@ -366,7 +366,7 @@
               </td>
               <td class="col-hide-m">
                 <span class="badge" :class="recGet(p, 'keepalive') && recGet(p, 'keepalive') !== 'off' && recGet(p, 'keepalive') !== '0' ? 'ok' : 'warn'">
-                  {{ finiteText(recGet(p, 'keepalive'), 'off') }}
+                  {{ finiteText(recGet(p, 'keepalive'), '') || t('common.off') }}
                 </span>
               </td>
               <td class="mono col-hide-m" style="font-size:10px">↑{{ finiteText(recGet(p, 'tx_human')) }} ↓{{ finiteText(recGet(p, 'rx_human')) }}</td>

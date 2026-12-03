@@ -47,7 +47,7 @@ vi.mock('../i18n', () => ({
   }),
 }))
 
-const { getSensors, getMetricsRange } = await import('../api/client')
+const { getSensors, getMetricsRange, getContainers } = await import('../api/client')
 const Dashboard = (await import('./Dashboard.vue')).default
 
 const GPU = {
@@ -272,6 +272,48 @@ describe('Dashboard GPU density', () => {
     expect(thermal.text()).toContain('Thermal')
     expect(thermal.text()).toContain('Pressure warning')
     expect(thermal.find('.temp-warn').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('writes the load average label and the process count in the active locale', async () => {
+    locale.t = (key, params = {}) => {
+      const text = key.split('.').reduce((o, k) => (o == null ? o : o[k]), zhCN)
+      return Object.entries(params).reduce(
+        (out, [name, value]) => out.replace(`{${name}}`, value),
+        String(text ?? key),
+      )
+    }
+    getSensors.mockResolvedValue({
+      cpu: { user: 10, sys: 5, idle: 85, used_pct: 15, load1: 1, load5: 2, load15: 3 },
+      memory: {},
+      network: {},
+      gpu: GPU,
+    })
+    const wrapper = await render()
+    const line = wrapper.get('.cpu-loadline').text()
+    expect(line).toContain('负载')
+    expect(line).not.toMatch(/\bLoad\b/)
+    expect(wrapper.text()).toContain('运行 ')
+    expect(wrapper.text()).not.toMatch(/\brun \d/)
+    wrapper.unmount()
+  })
+
+  it('shows the Docker status text in the active locale', async () => {
+    locale.t = (key, params = {}) => {
+      const text = key.split('.').reduce((o, k) => (o == null ? o : o[k]), zhCN)
+      return Object.entries(params).reduce(
+        (out, [name, value]) => out.replace(`{${name}}`, value),
+        String(text ?? key),
+      )
+    }
+    getContainers.mockResolvedValue({
+      containers: [{ id: 'c1', name: 'web', image: 'nginx:alpine', state: 'ok', status: 'Up 3 hours (healthy)' }],
+      stats: {},
+    })
+    const wrapper = await render()
+    const row = wrapper.findAll('tbody tr').find((r) => r.text().includes('web'))
+    expect(row.text()).toContain('已运行 3 小时')
+    expect(row.text()).not.toContain('Up 3 hours')
     wrapper.unmount()
   })
 })

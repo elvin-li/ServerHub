@@ -9,7 +9,7 @@
         {{ t('main_extra.summary_counts', { disks: asArray(recGet(data, 'power_disks')).length, vols: asArray(recGet(data, 'volumes')).length }) }}
       </span>
       <span v-if="recGet(data, 'array')" class="badge" :class="recGet(recGet(data, 'array'), 'status') === 'started' ? 'ok' : 'warn'">
-        {{ t('main_extra.array_state', { state: finiteText(recGet(recGet(data, 'array'), 'status')) }) }}
+        {{ t('main_extra.array_state', { state: arrayStatus(recGet(recGet(data, 'array'), 'status')) }) }}
       </span>
     </div>
 
@@ -33,7 +33,7 @@
         <div
           class="v"
           :style="{ fontSize: '16px', color: recGet(recGet(data, 'array'), 'status') === 'started' ? 'var(--ok-text)' : 'var(--warn-text)' }"
-        >{{ finiteText(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown') }}</div>
+        >{{ arrayStatus(recGet(recGet(data, 'array'), 'status'), '') || t('network.unknown') }}</div>
         <div class="sub">{{ finiteN(recGet(recGet(data, 'array'), 'system_count'), 0) }} + {{ finiteN(recGet(recGet(data, 'array'), 'data_count'), 0) }}</div>
       </div>
       <div class="tile span-3">
@@ -75,7 +75,7 @@
             <td><span class="led on"></span></td>
             <td class="col-hide-m">
               <span class="badge" :class="recGet(d, 'kind') === 'system' ? 'accent' : 'ok'">
-                {{ recGet(d, 'kind') === 'system' ? 'Cache/System' : 'Data' }}
+                {{ recGet(d, 'kind') === 'system' ? t('main_extra.kind_cache_system') : t('main_extra.kind_data') }}
               </span>
             </td>
             <td class="mono">
@@ -84,9 +84,9 @@
                 {{ finiteText(recGet(d, 'disk_id')) }}
                 <span v-if="recGet(d, 'shared_pool')" class="badge warn" style="margin-left:4px">{{ t('main_extra.shared_pool') }}</span>
               </div>
-              <div class="show-m sub">{{ finiteText(recGet(d, 'kind')) }} · {{ finiteText(recGet(d, 'filesystem')) }} · {{ fmtGb(recGet(d, 'used_gb')) }} / {{ fmtGb(recGet(d, 'avail_gb')) }}</div>
+              <div class="show-m sub">{{ volumeKind(recGet(d, 'kind')) }} · {{ finiteText(recGet(d, 'filesystem')) }} · {{ fmtGb(recGet(d, 'used_gb')) }} / {{ fmtGb(recGet(d, 'avail_gb')) }}</div>
             </td>
-            <td class="col-hide-m">{{ finiteText(recGet(d, 'kind')) }}</td>
+            <td class="col-hide-m">{{ volumeKind(recGet(d, 'kind')) }}</td>
             <td class="mono col-hide-m">{{ finiteText(recGet(d, 'filesystem')) }}</td>
             <td>{{ fmtGb(recGet(d, 'total_gb')) }}</td>
             <td class="col-hide-m">{{ fmtGb(recGet(d, 'used_gb')) }}</td>
@@ -348,13 +348,13 @@
           <tr v-for="v in asArray(recGet(data, 'volumes'))" :key="finiteText(recGet(v, 'mount'))">
             <td class="mono">
               <strong>{{ finiteText(recGet(v, 'mount')) }}</strong>
-              <div class="show-m sub">{{ finiteText(recGet(v, 'kind')) }} · {{ finiteText(recGet(v, 'filesystem')) }}{{ finiteText(recGet(v, 'disk_id'), '') ? ' · ' + finiteText(recGet(v, 'disk_id')) : '' }}</div>
+              <div class="show-m sub">{{ volumeKind(recGet(v, 'kind')) }} · {{ finiteText(recGet(v, 'filesystem')) }}{{ finiteText(recGet(v, 'disk_id'), '') ? ' · ' + finiteText(recGet(v, 'disk_id')) : '' }}</div>
               <div class="show-m sub">{{ fmtGb(recGet(v, 'used_gb')) }} / {{ fmtGb(recGet(v, 'avail_gb')) }}</div>
             </td>
             <td class="mono col-hide-m">{{ finiteText(recGet(v, 'disk_id')) }}</td>
             <td class="mono col-hide-m">{{ finiteText(recGet(v, 'filesystem')) }}</td>
             <td class="col-hide-m">
-              <span class="badge accent">{{ finiteText(recGet(v, 'kind')) }}</span>
+              <span class="badge accent">{{ volumeKind(recGet(v, 'kind')) }}</span>
               <span v-if="recGet(v, 'disk_id') && sharedDiskIds.has(recGet(v, 'disk_id'))" class="badge warn">{{ t('main_extra.shared') }}</span>
             </td>
             <td>{{ fmtGb(recGet(v, 'total_gb')) }}</td>
@@ -644,9 +644,9 @@
                     <td class="mono" style="font-size:10px">{{ fmtTs(recGet(h, 'ts')) }}</td>
                     <td class="mono" style="font-size:10px">
                       {{ finiteText(recGet(h, 'device')) }}
-                      <div v-if="recGet(h, 'kind')" class="show-m sub">{{ finiteText(recGet(h, 'kind')) }}</div>
+                      <div v-if="recGet(h, 'kind')" class="show-m sub">{{ smartKindName(recGet(h, 'kind')) }}</div>
                     </td>
-                    <td class="col-hide-m" style="font-size:10px">{{ finiteText(recGet(h, 'kind')) }}</td>
+                    <td class="col-hide-m" style="font-size:10px">{{ smartKindName(recGet(h, 'kind')) }}</td>
                     <td>
                       <span class="badge" :class="recGet(h, 'ok') ? 'ok' : 'warn'" style="font-size:10px">
                         {{ recGet(h, 'ok') ? t('common.ok') : (finiteText(recGet(h, 'error'), '') || finiteText(recGet(h, 'message'), '') || t('common.error')) }}
@@ -669,12 +669,14 @@ import { getStorage, getThresholds, manageStorageDevice, setDiskPower, getSmartO
 import { injectI18n } from '../i18n'
 import { startVisibleInterval } from '../lib/poll'
 import { asArray, asRecord, asTrimmed, barPct, finiteN, finiteText, fmtGb, fmtTs, recGet, withUnit } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { volumeKind } = enumLabels(t)
 const data = ref(null)
 const loading = ref(false)
 const loaded = ref(false)
@@ -1336,6 +1338,14 @@ function toggleSmartDetail(diskId) {
   smartExpanded.value = s
 }
 
+// The array status is a fixed token (`started`); keep an unknown one verbatim.
+function arrayStatus(status, fallback = '—') {
+  return status === 'started' ? t('main_extra.array_started') : finiteText(status, fallback)
+}
+function smartKindName(kind) {
+  const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
+  return map[kind] || finiteText(kind)
+}
 function smartTestLabel(kind) {
   const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
   return `${t('main_extra.smart_start')} ${map[kind] || kind}`

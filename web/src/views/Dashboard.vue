@@ -305,7 +305,7 @@
           />
         </div>
         <div class="sub cpu-loadline">
-          Load {{ fmtN(load1) }} / {{ fmtN(load5) }} / {{ fmtN(load15) }}
+          {{ t('dashboard.load_line', { a: fmtN(load1), b: fmtN(load5), c: fmtN(load15) }) }}
           ·
           {{ t('dashboard.load_capacity', { p: finiteN(loadPct) }) }}
           <span data-test="cpu-thermal">
@@ -460,7 +460,7 @@
           </div>
           <div class="ns">
             <div class="k">{{ t('dashboard.process') }}</div>
-            <div class="v2">{{ finiteN(cpu.proc_total) }} <small class="sub">run {{ finiteN(cpu.proc_running) }}</small></div>
+            <div class="v2">{{ finiteN(cpu.proc_total) }} <small class="sub">{{ t('dashboard.proc_running', { n: finiteN(cpu.proc_running) }) }}</small></div>
           </div>
         </div>
         <h3 class="section-title top-cpu-head">
@@ -549,9 +549,9 @@
             <tr v-for="v in asArray(storage?.volumes).slice(0, 8)" :key="v.mount">
               <td class="mono">
                 {{ shortMount(v) }}
-                <div class="show-m sub">{{ finiteText(v.kind) }} · {{ fmtGb(v.used_gb) }} / {{ fmtGb(v.avail_gb) }}</div>
+                <div class="show-m sub">{{ volumeKind(v.kind) }} · {{ fmtGb(v.used_gb) }} / {{ fmtGb(v.avail_gb) }}</div>
               </td>
-              <td class="col-hide-m"><span class="badge accent">{{ finiteText(v.kind) }}</span></td>
+              <td class="col-hide-m"><span class="badge accent">{{ volumeKind(v.kind) }}</span></td>
               <td class="col-hide-m">{{ fmtGb(v.total_gb) }}</td>
               <td class="col-hide-m">{{ fmtGb(v.used_gb) }}</td>
               <td class="col-hide-m">{{ fmtGb(v.avail_gb) }}</td>
@@ -610,9 +610,9 @@
               <td>
                 <strong>{{ finiteText(c.name) }}</strong>
                 <div class="mono" style="color:var(--sub);font-size:10px">{{ shortImage(c.image) }}</div>
-                <div v-if="c.status" class="show-m sub">{{ finiteText(c.status) }}</div>
+                <div v-if="c.status" class="show-m sub">{{ dockerStatus(c.status) }}</div>
               </td>
-              <td class="col-hide-m" style="font-size:11px">{{ finiteText(c.status) }}</td>
+              <td class="col-hide-m" style="font-size:11px">{{ dockerStatus(c.status) }}</td>
               <td class="mono num">
                 {{ finiteText(cstats[c.id]?.cpu) }}
                 <span v-if="cpuNum(cstats[c.id]?.cpu)!=null" class="mini-bar">
@@ -790,11 +790,15 @@ import {
 import { openAssistant } from '../lib/assistant'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText, withUnit } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { injectI18n } from '../i18n'
 import { injectTheme } from '../theme'
 
 const toast = inject('toast')
 const { t, errText } = injectI18n()
+const { volumeKind } = enumLabels(t)
+const dockerStatus = dockerStatusLabel(t)
 const { theme, resolveThemeId } = injectTheme()
 const isMacSurface = computed(() => {
   const id = resolveThemeId(theme.value)
@@ -1473,7 +1477,7 @@ function barClass(pct) {
 function shortMount(v) {
   const mount = finiteText(v.mount, '')
   if (mount === '/') return t('dashboard.mount_system')
-  if (mount === '/System/Volumes/Data') return 'Data'
+  if (mount === '/System/Volumes/Data') return t('dashboard.mount_data')
   if (mount.startsWith('/Volumes/')) return mount.slice(9)
   if (v.kind === 'orbstack') return t('dashboard.mount_orbstack')
   return mount || '—'

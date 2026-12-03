@@ -142,11 +142,11 @@
                 <span v-if="isWifi(s)" class="badge accent">{{ t('network.badge_wifi') }}</span>
                 <span v-else-if="looksEthernet(s)" class="badge ok">{{ t('network.badge_wired') }}</span>
                 <div class="show-m sub mono">{{ finiteText(s.device) }} · {{ t(priorityStatusKey(s)) }}</div>
-                <div class="show-m sub mono">{{ finiteText(s.mode) }} {{ finiteText(s.ip, '') }}</div>
+                <div class="show-m sub mono">{{ ipMode(s.mode) }} {{ finiteText(s.ip, '') }}</div>
               </td>
               <td class="mono col-hide-m">{{ finiteText(s.device) }}</td>
               <td class="col-hide-m">{{ t(priorityStatusKey(s)) }}</td>
-              <td class="mono col-hide-m" style="font-size:11px">{{ finiteText(s.mode) }} {{ finiteText(s.ip, '') }}</td>
+              <td class="mono col-hide-m" style="font-size:11px">{{ ipMode(s.mode) }} {{ finiteText(s.ip, '') }}</td>
               <td class="ops">
                 <button class="tiny" :disabled="busy || idx===0" @click="moveService(idx, -1)" :aria-label="t('network.move_up')">↑</button>
                 <button class="tiny" :disabled="busy || idx===asArray(orderList).length-1" @click="moveService(idx, 1)" :aria-label="t('network.move_down')">↓</button>
@@ -320,7 +320,7 @@
                 <div class="show-m sub mono">{{ finiteText(i.mac) }}{{ finiteN(i.mtu, null) != null ? ' · MTU ' + finiteN(i.mtu) : '' }}</div>
                 <div v-if="asArray(i.ipv6).length" class="show-m sub mono">{{ asArray(i.ipv6).slice(0,2).map(n => finiteText(n, '')).filter(Boolean).join(', ') }}</div>
               </td>
-              <td><span class="badge" :class="i.up ? 'ok' : ''">{{ finiteText(i.status, '') || (i.up ? 'up' : 'down') }}</span></td>
+              <td><span class="badge" :class="i.up ? 'ok' : ''">{{ ifaceStatus(finiteText(i.status, '') || (i.up ? 'up' : 'down')) }}</span></td>
               <td class="mono">
                 <div v-for="(a,idx) in asArray(i.ipv4)" :key="idx">{{ finiteText(a.ip) }}</div>
                 <span v-if="!asArray(i.ipv4).length">—</span>
@@ -359,11 +359,11 @@
               <td>
                 <strong>{{ finiteText(s.name) }}</strong>
                 <span v-if="s.disabled" class="badge down">{{ t('network.disabled') }}</span>
-                <div class="show-m sub">{{ finiteText(s.mode) }}{{ finiteText(s.device, '') ? ' · ' + finiteText(s.device) : '' }}{{ finiteText(s.router, '') ? ' · ' + finiteText(s.router) : '' }}</div>
+                <div class="show-m sub">{{ ipMode(s.mode) }}{{ finiteText(s.device, '') ? ' · ' + finiteText(s.device) : '' }}{{ finiteText(s.router, '') ? ' · ' + finiteText(s.router) : '' }}</div>
                 <div v-if="asArray(s.dns).length" class="show-m sub mono">{{ asArray(s.dns).map(n => finiteText(n, '')).filter(Boolean).join(', ') }}</div>
               </td>
               <td class="mono col-hide-m">{{ finiteText(s.device) }}</td>
-              <td class="col-hide-m"><span class="badge" :class="s.mode==='manual'?'warn':(s.mode==='dhcp'?'ok':'')">{{ finiteText(s.mode) }}</span></td>
+              <td class="col-hide-m"><span class="badge" :class="s.mode==='manual'?'warn':(s.mode==='dhcp'?'ok':'')">{{ ipMode(s.mode) }}</span></td>
               <td class="mono">{{ finiteText(s.ip) }}</td>
               <td class="mono col-hide-m">{{ finiteText(s.subnet) }}</td>
               <td class="mono col-hide-m">{{ finiteText(s.router) }}</td>
@@ -456,7 +456,7 @@
     <template v-else-if="tab==='routes'">
       <div class="table-wrap">
         <table class="dense fit-m">
-          <thead><tr><th>{{ t('network.destination') }}</th><th>{{ t('network.gateway') }}</th><th class="col-hide-m">Flags</th><th>{{ t('network.iface') }}</th></tr></thead>
+          <thead><tr><th>{{ t('network.destination') }}</th><th>{{ t('network.gateway') }}</th><th class="col-hide-m">{{ t('network.col_flags') }}</th><th>{{ t('network.iface') }}</th></tr></thead>
           <tbody>
             <tr v-for="(r,i) in asArray(data?.routes)" :key="i">
               <td class="mono">
@@ -497,9 +497,9 @@
               <tr v-for="(p,i) in asArray(filteredDockerPorts)" :key="i">
                 <td>
                   <strong>{{ finiteText(p.container) }}</strong>
-                  <div class="show-m sub">{{ finiteText(p.status) }} · {{ finiteText(p.protocol) }}</div>
+                  <div class="show-m sub">{{ dockerStatus(p.status) }} · {{ finiteText(p.protocol) }}</div>
                 </td>
-                <td class="col-hide-m" style="font-size:11px">{{ finiteText(p.status) }}</td>
+                <td class="col-hide-m" style="font-size:11px">{{ dockerStatus(p.status) }}</td>
                 <td class="mono">{{ finiteText(p.host_ip) }}:{{ finiteN(p.host_port) }}</td>
                 <td class="col-hide-m">→</td>
                 <td class="mono">{{ finiteN(p.container_port) }}</td>
@@ -656,12 +656,16 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteN, finiteText, jsonDump, jsonLoad, jsonText } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
+import { dockerStatusLabel } from '../lib/dockerStatus'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { ipMode, ifaceStatus } = enumLabels(t)
+const dockerStatus = dockerStatusLabel(t)
 const data = ref(null)
 const loading = ref(false)
 const loaded = ref(false)

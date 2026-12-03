@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 // Rollup ships vite's own parser, so this import can never drift from the
 // syntax the build actually accepts.
 import { parseAst } from 'rollup/parseAst'
+// Public entry of the SFC compiler, so the template AST matches what the build sees.
+import { parse as parseSfc } from 'vue/compiler-sfc'
 
 import en from './en.js'
 import ja from './ja.js'
@@ -179,6 +181,201 @@ describe('t() keys referenced by the app', () => {
       const missing = [...referenced].filter((k) => !defined.has(k)).sort()
       expect(missing, `t() keys unresolved in ${name}.js`).toEqual([])
     }
+  })
+})
+
+/** Drop comments so prose such as `'sites.src_' + id` in a note is not scanned as code. */
+function stripComments(text) {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+}
+
+describe('keys the plain t(\'…\') scan cannot see', () => {
+  const topLevel = new Set(Object.keys(zhCN))
+  const defined = flatten(zhCN)
+  // Backend error codes travel as `err.<code>`: client.js, Login.vue and others
+  // compare against the bare code, which is not a dictionary key by itself.
+  const resolves = (k) => defined.has(k) || defined.has(`err.${k}`)
+  // Dotted strings under a dictionary namespace that are file names, not keys.
+  const NOT_KEYS = new Set(['services.yaml'])
+
+  it('every dotted string under a dictionary namespace resolves', () => {
+    // Views keep keys in lookup tables (`ACT_LABEL_KEYS`, `confirmKey = '…'`,
+    // `label_key`) and feed them to t() later, so a rename in the dictionaries
+    // would leave the raw key path on screen with no t('…') call to flag it.
+    // Every quoted dotted string whose first segment is a dictionary namespace
+    // is therefore treated as a key. An opening quote that follows `=` is an
+    // HTML attribute value (`v-if="twofa.enabled"`), which is an expression.
+    const unresolved = []
+    for (const file of SOURCES) {
+      const text = stripComments(readFileSync(file, 'utf8'))
+      for (const m of text.matchAll(/(?<!=)(['"`])([a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\1/g)) {
+        const key = m[2]
+        if (!topLevel.has(key.split('.')[0]) || NOT_KEYS.has(key)) continue
+        if (!resolves(key)) unresolved.push(`${relative(SRC, file)}: ${key}`)
+      }
+    }
+    expect(unresolved, 'quoted keys with no dictionary entry').toEqual([])
+  })
+
+  it('every i18n key the backend ships in its JSON resolves', () => {
+    // Tools tiles and the nav shortcut list are built in Python and carry the
+    // dictionary key (`label_key`, `desc_key`, `hint_key`, `tagline_key`); the
+    // SPA calls t() on whatever arrives. Read them out of the Python source so
+    // a renamed or deleted entry cannot ship as a raw key path.
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const pyFiles = []
+    for (const dir of [hubDir, join(hubDir, 'routers')]) {
+      for (const name of readdirSync(dir)) if (name.endsWith('.py')) pyFiles.push(join(dir, name))
+    }
+    const keys = new Set()
+    for (const file of pyFiles) {
+      const text = readFileSync(file, 'utf8')
+      for (const m of text.matchAll(/["'](?:label|desc|hint|tagline)_key["']\s*:\s*["']([a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+)+)["']/g)) {
+        keys.add(m[1])
+      }
+    }
+    // The scan must have found the tile table, or the check below is vacuous.
+    expect(keys.size).toBeGreaterThan(20)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...keys].filter((k) => !have.has(k)).sort()
+      expect(missing, `backend-supplied keys missing from ${name}.js`).toEqual([])
+    }
+  })
+
+  it('every t(`prefix${…}`) family has members in every locale', () => {
+    const prefixes = new Map()
+    for (const file of SOURCES) {
+      const text = stripComments(readFileSync(file, 'utf8'))
+      for (const m of text.matchAll(/`([a-z][a-z0-9_]*\.[A-Za-z0-9_.]*)\$\{/g)) {
+        if (topLevel.has(m[1].split('.')[0])) prefixes.set(m[1], relative(SRC, file))
+      }
+    }
+    expect(prefixes.size).toBeGreaterThan(10)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const keys = [...flatten(dict).keys()]
+      const empty = [...prefixes].filter(([p]) => !keys.some((k) => k.startsWith(p)))
+      expect(empty, `computed key prefixes with no member in ${name}.js`).toEqual([])
+    }
+  })
+})
+
+describe('static template text a user can read', () => {
+  // `title=""`, `aria-label=""`, `placeholder=""` and `alt=""` written as plain
+  // attributes never pass through t(). The values below are the only literals
+  // allowed: product and protocol words, example input and shell commands that
+  // are the same in every language. Anything else must be a `:title="t('…')"`.
+  const LITERALS = new Set([
+    'URL', 'WoL', 'auto', 'peer', 'ComputerName', 'My App', 'my-app', 'my-nginx', 'nginx:alpine',
+    'example.com', 'ha.example.com', 'vpn.example.com:51820', 'ws://0.0.0.0:8444',
+    'ws://vpn.example.com:8444', 'base64=', 'http://…', 'YYYY-MM', 'notify.notify',
+    'KEY=val, FOO=bar', '/host/path:/container', '/Users/me/Services/photos',
+    '/Volumes/Backup/photos', 'brew services start …', 'brew services stop …',
+    'redis-server, redis-ser', 'xiaomihub, music-assistant', 'miot, esphome',
+    'com.homeassistant, local.esphome', 'you@example.com, family@example.com',
+    'Zero Trust → Tunnels → Install token',
+  ])
+  const ATTRS = new Set(['title', 'aria-label', 'placeholder', 'alt', 'label'])
+  const ELEMENT = 1
+  const ATTRIBUTE = 6
+
+  it('hold only product words, examples and commands', () => {
+    const stray = []
+    for (const file of SOURCES.filter((p) => p.endsWith('.vue'))) {
+      const { descriptor } = parseSfc(readFileSync(file, 'utf8'))
+      const visit = (node) => {
+        if (node.type === ELEMENT) {
+          for (const prop of node.props) {
+            if (prop.type !== ATTRIBUTE || !ATTRS.has(prop.name) || !prop.value) continue
+            const text = prop.value.content
+            if (/[A-Za-z]{2,}/.test(text) && !LITERALS.has(text)) {
+              stray.push(`${relative(SRC, file)}:${prop.loc.start.line} ${prop.name}="${text}"`)
+            }
+          }
+        }
+        for (const child of node.children ?? []) if (typeof child === 'object') visit(child)
+      }
+      if (descriptor.template?.ast) visit(descriptor.template.ast)
+    }
+    expect(stray, 'move these into the dictionaries (or list a language-neutral literal)').toEqual([])
+  })
+
+  // Bare text nodes in the templates (outside {{ }}): product names, protocol
+  // and file-format words, units, shell commands and field names of third-party
+  // JSON that are shown as written. Sentences and labels belong in t().
+  const TEXT = new Set([
+    '(PID', '/bin/ash', '/bin/bash', '/bin/sh', '/docker-compose.yml', '2FA', '<alias-ip>/32',
+    '> alias <IP> netmask 255.255.255.255', 'Apple container', 'BASE:', 'CPU', 'CPU / RAM', 'CPU%',
+    'Cgroup', 'Compose', 'DATA:', 'DNS', 'DNS ·', 'Docker', 'FS', 'GB', 'GitHub', 'Homebrew', 'ID',
+    'IP', 'IPv4', 'IPv6', 'Immich', 'KeepAlive', 'LocalHostName', 'MAC', 'MEM%', 'MTU', 'NTP',
+    'Nginx HTTPS', 'OS', 'OS / Arch', 'OrbStack', 'PID', 'PSK', 'Ping', 'Python', 'RAM', 'RSS',
+    'RunAtLoad', 'SMART', 'SSD', 'SSL/TLS', 'STARTTLS', 'ServerHub', 'StartCalendarInterval',
+    'StartInterval', 'TB', 'TIME', 'UID', 'URL', 'UTM', 'Unix', 'WoL', 'YAML:', 'admin / wheel / root',
+    'always', 'backend', 'brew install wireguard-tools wireguard-go', 'brew:', 'compose', 'disksleep',
+    'docker', 'docker / orb', 'docker CLI', 'docker system df', 'haltafter', 'haltlevel', 'haltremain',
+    'id', 'id:', 'launchctl', 'macOS', 'ms', 'networksetup', 'no', 'on-failure', 'orb', 'orb CLI',
+    'package', 'path', 'pause', 'pid', 'plist', 'ports:', 'server_name', 'services.yaml → maintenance:',
+    'smbd', 'sudo ifconfig <', 'unless-stopped', 'uuid', '· DID', '· Docker', '· LaunchAgent', '· VM',
+    '· brew', '· images', '· rc=', '↑ TX', '→ ~/Services/', '↓ RX',
+  ])
+  const TEXT_NODE = 2
+
+  it('keeps bare template text to product words, units and commands', () => {
+    const stray = []
+    for (const file of SOURCES.filter((p) => p.endsWith('.vue'))) {
+      const { descriptor } = parseSfc(readFileSync(file, 'utf8'))
+      const visit = (node) => {
+        if (node.type === TEXT_NODE) {
+          const text = node.content.replace(/\s+/g, ' ').trim()
+          if (/[A-Za-z]{2,}/.test(text) && !TEXT.has(text)) stray.push(`${relative(SRC, file)}:${node.loc.start.line} ${text}`)
+        }
+        for (const child of node.children ?? []) if (typeof child === 'object') visit(child)
+      }
+      if (descriptor.template?.ast) visit(descriptor.template.ast)
+    }
+    expect(stray, 'move these into the dictionaries (or list a language-neutral literal)').toEqual([])
+  })
+
+  it('scans a template at all', () => {
+    // A parser that silently returned no nodes would make the test above vacuous.
+    const { descriptor } = parseSfc('<template><i title="Hello there" /></template>')
+    const attrs = []
+    const visit = (n) => {
+      if (n.type === ELEMENT) for (const p of n.props) if (p.type === ATTRIBUTE) attrs.push(p.name)
+      for (const c of n.children ?? []) if (typeof c === 'object') visit(c)
+    }
+    visit(descriptor.template.ast)
+    expect(attrs).toContain('title')
+  })
+})
+
+describe('zh-CN and ja translations', () => {
+  // Words a zh-CN or ja value may keep in Latin script even when it equals the
+  // English text: product names, protocols, units and command-line words.
+  const KEPT = new Set((
+    'alt apache api brew caddy cloudflare com compose cpu cron ctrl dhcp discord dns docker fastapi ' +
+    'github gpu ha homebrew home assistant https id immich iot ip json launchagent launchd lan macos ' +
+    'nginx nord ntfy ollama orbstack pid sqlite photos serverhub shadowrocket shell slack smart ' +
+    'telegram top tunnel utm vite vram vue webhook wireguard wstunnel zero trust time machine url ' +
+    'hdd gb fi wi s vm english chat example index catalog tools pool shared quiet upgrade error fault ' +
+    'delete machine'
+  ).split(' '))
+
+  it('only repeat the English text for product and protocol words', () => {
+    const en = flatten(DICTS.en)
+    const copies = []
+    for (const name of ['zh-CN', 'ja']) {
+      for (const [key, value] of flatten(DICTS[name])) {
+        if (value !== en.get(key)) continue
+        const words = value.replace(/\{\w+\}/g, ' ').split(/[^A-Za-z]+/).filter(Boolean)
+        const loose = words.filter((w) => !KEPT.has(w.toLowerCase()))
+        if (loose.length) copies.push(`${name} ${key}: ${value}`)
+      }
+    }
+    expect(copies, 'translate these values, or add the product word to KEPT').toEqual([])
   })
 })
 

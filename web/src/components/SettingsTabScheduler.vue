@@ -21,7 +21,7 @@
       <tbody>
         <tr v-for="(tm, i) in asArray(asRecord(asRecord(sysBundle).scheduler).timers).slice(0, 15)" :key="i">
           <td class="mono" style="font-size:11px">{{ finiteText(asRecord(tm).label) }}</td>
-          <td class="mono">{{ finiteN(asRecord(tm).interval, null) != null ? withUnit(asRecord(tm).interval, 's') : (asRecord(tm).calendar ? 'cal' : '—') }}</td>
+          <td class="mono">{{ finiteN(asRecord(tm).interval, null) != null ? withUnit(asRecord(tm).interval, 's') : (asRecord(tm).calendar ? t('settings.interval_calendar') : '—') }}</td>
         </tr>
       </tbody>
     </table>

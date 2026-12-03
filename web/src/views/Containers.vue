@@ -176,7 +176,7 @@
                   >{{ recGet(c, 'autostart') ? t('common.yes') : t('common.no') }}</button>
                   <div class="mono" style="color:var(--sub)">{{ finiteText(recGet(c, 'restart_policy')) }}</div>
                 </td>
-                <td class="col-hide-m">{{ finiteText(recGet(c, 'status')) }}</td>
+                <td class="col-hide-m">{{ dockerStatus(recGet(c, 'status')) }}</td>
                 <td class="ops">
                   <a v-if="recGet(c, 'url')" class="btn tiny primary" :href="hrefText(recGet(c, 'url'))" target="_blank">{{ t('common.webui') }}</a>
                   <button v-if="recGet(c, 'raw_state')==='running'" class="tiny" :disabled="busy" @click="act(c,'restart')">{{ t('dashboard.act_restart') }}</button>
@@ -213,12 +213,12 @@
             <tr v-for="(im,i) in asArray(images)" :key="finiteText(recGet(im, 'ID')) + ':' + finiteText(recGet(im, 'Tag')) + ':' + i">
               <td class="mono">
                 {{ finiteText(recGet(im, 'Repository')) }}
-                <div class="show-m sub">{{ String(finiteText(recGet(im, 'ID'), '')).replace('sha256:','').slice(0,12) }} · {{ finiteText(recGet(im, 'CreatedSince'), '') || finiteText(recGet(im, 'CreatedAt')) }}</div>
+                <div class="show-m sub">{{ String(finiteText(recGet(im, 'ID'), '')).replace('sha256:','').slice(0,12) }} · {{ dockerAge(finiteText(recGet(im, 'CreatedSince'), '')) || finiteText(recGet(im, 'CreatedAt')) }}</div>
               </td>
               <td>{{ finiteText(recGet(im, 'Tag')) }}</td>
               <td class="mono col-hide-m">{{ String(finiteText(recGet(im, 'ID'), '')).replace('sha256:','').slice(0,12) }}</td>
               <td>{{ finiteText(recGet(im, 'Size')) }}</td>
-              <td class="col-hide-m">{{ finiteText(recGet(im, 'CreatedSince'), '') || finiteText(recGet(im, 'CreatedAt')) }}</td>
+              <td class="col-hide-m">{{ dockerAge(finiteText(recGet(im, 'CreatedSince'), '')) || finiteText(recGet(im, 'CreatedAt')) }}</td>
               <td class="ops">
                 <button class="tiny danger" :disabled="busy" @click="rmi(im)">{{ t('docker.remove') }}</button>
               </td>
@@ -447,12 +447,15 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, jsonText, recGet } from '../lib/finite'
+import { dockerAgeLabel, dockerStatusLabel } from '../lib/dockerStatus'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const dockerStatus = dockerStatusLabel(t)
+const dockerAge = dockerAgeLabel(t)
 const tab = ref('containers')
 const data = ref(null)
 const busy = ref(false)

@@ -42,7 +42,7 @@
               <div v-if="finiteText(asRecord(s).user, '')" class="show-m sub">{{ finiteText(asRecord(s).user) }}</div>
             </td>
             <td>
-              <span class="badge" :class="asRecord(s).state==='ok'?'ok':(asRecord(s).state==='warn'?'warn':'')">{{ finiteText(asRecord(s).status) }}</span>
+              <span class="badge" :class="asRecord(s).state==='ok'?'ok':(asRecord(s).state==='warn'?'warn':'')">{{ brewStatus(asRecord(s).status) }}</span>
             </td>
             <td class="mono col-hide-m">{{ finiteText(asRecord(s).user) }}</td>
             <td class="ops">
@@ -74,11 +74,13 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { brewAction, getBrewServices } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteText } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { brewStatus } = enumLabels(t)
 const services = ref([])
 const busy = ref(false)
 // What the busy note announces: set before `busy` flips on, cleared with it.
