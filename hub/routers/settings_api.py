@@ -2,7 +2,9 @@ from __future__ import annotations
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
+import re
 import time
+from urllib.parse import urlsplit
 from typing import Any, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -13,6 +15,7 @@ from hub.auth import auth_enabled, request_client_id, request_username
 from hub.config import _YAML_CAP, cfg, settings_section, update_settings
 from hub.errors import api_error
 from hub.host_address import configured_host, host_ip
+from hub.identity_svc import validate_host_ip
 from hub.paths import DOCKER, ORB
 
 router = APIRouter(tags=["settings"])
@@ -665,8 +668,12 @@ def _public_settings() -> dict:
             # raises used to detonate the plain lookup and 500
             # GET /api/settings raw — the same hash-shadow class the
             # terminal render already absorbs a few lines up.
-            "url": (ollama_svc.settings_text(_mapping_get(ollama, "url"))
-                    .strip().rstrip("/") or ollama_svc.DEFAULT_URL),
+            # without_userinfo: a stored ``user:pw@`` used to be echoed to
+            # every member who opened Settings.
+            "url": ollama_svc.without_userinfo(
+                ollama_svc.settings_text(_mapping_get(ollama, "url"))
+                .strip().rstrip("/") or ollama_svc.DEFAULT_URL
+            ),
             "label": ollama_svc.settings_text(_mapping_get(ollama, "label")).strip(),
         },
         "paths": {"docker": _text(DOCKER), "orb": _text(ORB)},
@@ -694,7 +701,8 @@ def get_settings():
 def put_settings(body: SettingsPatch, request: Request = None):
     patch: dict[str, Any] = {}
     if body.host_ip is not None:
-        patch["host_ip"] = body.host_ip.strip()
+        # Gated: it becomes ``{host}`` in bookmark and compose URLs.
+        patch["host_ip"] = validate_host_ip(body.host_ip)
     if body.metrics_interval is not None:
         patch["metrics_interval"] = body.metrics_interval
     if body.alert_interval is not None:
@@ -893,11 +901,44 @@ _EXPORT_REDACT_KEYS = frozenset({
 _SECRET_NAMES = frozenset({
     "password", "passwd", "pass", "secret", "token", "api_key", "apikey",
     "private_key", "preshared_key", "psk", "sendkey",
+    # Env spellings (security review R5).  Bare ``pwd`` stays out: PWD is the
+    # working directory.
+    "pgpassword", "mysql_pwd", "secret_key", "access_key",
 })
 _SECRET_SUFFIXES = (
     "_password", "_passwd", "_pass", "_secret", "_token", "_api_key", "_apikey",
-    "_private_key", "_key_secret",
+    "_private_key", "_key_secret", "_key", "_access_key", "_pwd",
 )
+_REDACTED = "***redacted***"
+#: ``NAME=value`` list items (compose-style env lists).
+_ENV_ITEM_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_.-]*)=(.*)\Z", re.S)
+
+
+def _redact_url_password(text: str) -> str:
+    """*text* with the password of a ``scheme://user:pw@host`` URL redacted."""
+    if "@" not in text or "://" not in text:
+        return text
+    try:
+        parts = urlsplit(text)
+        password = parts.password
+    except ValueError:
+        return text
+    if not password or not parts.netloc:
+        return text
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    user = userinfo.split(":", 1)[0]
+    return text.replace(parts.netloc, f"{user}:{_REDACTED}@{hostport}", 1)
+
+
+def _redact_export_text(text: str, *, in_list: bool) -> str:
+    if in_list:
+        m = _ENV_ITEM_RE.match(text)
+        if m:
+            name, value = m.groups()
+            if value and _secret_key_name(name):
+                return f"{name}={_REDACTED}"
+            return f"{name}={_redact_url_password(value)}"
+    return _redact_url_password(text)
 
 
 def _secret_key_name(key: str) -> bool:
@@ -931,9 +972,13 @@ def _redact_export(node, depth: int = 0):
                 out[k] = _redact_export(v, depth + 1)
         return out
     if _isa(node, list):
-        return [_redact_export(v, depth + 1) for v in node]
+        return [
+            _redact_export_text(_utf8_text(v), in_list=True) if _isa(v, str)
+            else _redact_export(v, depth + 1)
+            for v in node
+        ]
     if _isa(node, str):
-        return _utf8_text(node)
+        return _redact_export_text(_utf8_text(node), in_list=False)
     return node
 
 

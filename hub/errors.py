@@ -111,6 +111,7 @@ CODES: dict[str, tuple[int, str]] = {
     "terminal.host_disabled": (403, "the host terminal is disabled"),
     "terminal.no_container": (400, "no container selected"),
     "terminal.bad_target": (400, "unknown terminal target: {target}"),
+    "terminal.too_many_runs": (429, "too many terminal commands are running"),
     # ── VM console ──────────────────────────────────────────────────────────
     "vm_console.browser_session_required": (401, "a browser session is required for VM consoles"),
     "vm_console.unavailable": (404, "a console is not available for this VM"),
@@ -154,6 +155,9 @@ CODES: dict[str, tuple[int, str]] = {
     ),
     # bootout failed and launchd still has the job: the plist stays in place.
     "services.uninstall_still_loaded": (409, "{id} is still loaded; launchctl bootout failed: {error}"),
+    # The plist could not be moved into the archive dir (read-only or failing
+    # data disk): the storage is the cause, not the panel. Nothing was changed.
+    "services.uninstall_archive_failed": (503, "could not archive the plist of {id}: {error}"),
     # ── disk management (diskutil) ──────────────────────────────────────────
     "disk.system_protected": (403, "system disks and system volumes cannot be managed"),
     "disk.name_required": (400, "a new name of 1-64 characters is required"),
@@ -276,6 +280,9 @@ CODES: dict[str, tuple[int, str]] = {
     # (confirmed by a fresh disk probe).  503 like the other tool-absent
     # states (backup.tool_missing, files.fb_missing, photoshub.ctl_missing).
     "smart.smartctl_missing": (503, "smartctl is not installed on this host"),
+    # `diskutil list physical` did not answer, so the disk list is unknown;
+    # "unknown disk device" would blame a disk that may well be there.
+    "smart.list_failed": (503, "could not list the disks (diskutil did not answer); try again"),
     # ── usage explorer / Spotlight ──────────────────────────────────────────
     "usage.bad_volume": (400, "unknown volume"),
     # Confirmed-vanished mdutil (fresh disk probe on the failure path only).
@@ -288,6 +295,7 @@ CODES: dict[str, tuple[int, str]] = {
     "settings.invalid_theme": (400, "invalid theme: {theme}"),
     "settings.invalid_density": (400, "invalid density: {density}"),
     "settings.invalid_resource_mode": (400, "invalid resource mode: {mode}"),
+    "settings.invalid_host_ip": (400, "invalid host address: {host}"),
     "settings.empty_patch": (400, "empty patch"),
     "settings.save_failed": (503, "the configuration file could not be saved"),
     # services.yaml exists but cannot be read back (grown past the 1MB read

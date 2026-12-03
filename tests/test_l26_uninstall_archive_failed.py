@@ -52,7 +52,7 @@ class UninstallArchiveFailedTests(unittest.TestCase):
                 patch.object(svc.shutil, "move", side_effect=OSError("read-only")):
             with self.assertRaises(HTTPException) as caught:
                 svc.uninstall("com.example.worker")
-        self.assertEqual(caught.exception.detail["code"], "services.uninstall_failed")
+        self.assertEqual(caught.exception.detail["code"], "services.uninstall_archive_failed")
         self.assertTrue(self.plist.is_file())
         svc._forget_override.assert_not_called()
         return calls

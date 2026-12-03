@@ -592,15 +592,25 @@ async function saveOllamaSettings() {
   }
 }
 
-/** One status read. Returns false on failure so lib/poll.js backs off. */
+/** One status read. Returns false on failure so lib/poll.js backs off.
+ *
+ * The 10s poll answers from the server's 30s snapshot; a forced read (Refresh,
+ * the re-read after delete/unload/service control) rebuilds it. A reply is
+ * dropped when a later request already landed, except that a forced reply
+ * still beats a later poll's, which came from the snapshot the forced rebuild
+ * had not replaced yet: dropping it kept a deleted model on screen. */
 async function refresh(force = false) {
   // Background 10s polls must not flip `loading`: that disables Refresh and
   // made the page feel like it was reloading on every tick.
-  const generation = ++loadGeneration
+  const seq = ++loadGeneration
+  if (force) forcedInFlight += 1
   if (!loaded.value || force) loading.value = true
   try {
     const j = asRecord(await getOllamaStatus(force))
-    if (generation !== loadGeneration || !pageAlive) return false
+    if (!pageAlive) return false
+    if (seq < appliedSeq && !(force && seq > appliedForcedSeq)) return true
+    appliedSeq = Math.max(appliedSeq, seq)
+    if (force) appliedForcedSeq = seq
     data.value = {
       ...j,
       models: asArray(recGet(j, 'models')).map((row) => asRecord(row)),
@@ -613,16 +623,19 @@ async function refresh(force = false) {
     }
     if (!chatModel.value) chatModel.value = defaultChatModel(j)
     // A pull started elsewhere (or before a navigation) resumes its log tail.
-    if (generation === loadGeneration && pageAlive && j?.pull?.running && !pullTimer) startPullPolling()
+    if (pageAlive && j?.pull?.running && !pullTimer) startPullPolling()
     return true
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return false
+    if (!pageAlive) return false
+    if (seq < appliedSeq) return false
     loadError.value = finiteText(e.message || String(e), '')
     return false
   } finally {
-    if (generation === loadGeneration && pageAlive) {
+    if (force) forcedInFlight -= 1
+    if (pageAlive && (seq === loadGeneration || forcedInFlight === 0)) {
       loaded.value = true
-      loading.value = false
+      // Cleared by the last forced read, not by a poll landing during it.
+      loading.value = forcedInFlight > 0
     }
   }
 }
@@ -876,6 +889,9 @@ let pageAlive = true
 // cold cache) ended with no result at all.  They key on pageEpoch, which only
 // changes when the page is left.
 let loadGeneration = 0
+let appliedSeq = 0
+let appliedForcedSeq = 0
+let forcedInFlight = 0
 let pageEpoch = 0
 onMounted(() => {
   pageAlive = true

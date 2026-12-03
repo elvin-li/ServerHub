@@ -531,6 +531,24 @@ def _copy_items(items) -> list[dict]:
     return cleaned
 
 
+class RealEmpty(list):
+    """An empty answer that brew actually gave (no formula has a service).
+
+    A plain ``[]`` from :func:`brew_services` also means "no answer" (brew
+    failed, timed out or held its lock with nothing to fall back on), and
+    ``brew_svc.list_services`` then tries the plain-text listing.  A host with
+    no services used to pay that uncached ~1.2 s spawn on every call.  Still a
+    list, so every other caller sees ``[]``.
+    """
+
+    __slots__ = ()
+
+
+def _real(items: list) -> list:
+    """*items*, or :class:`RealEmpty` when brew's own answer is empty."""
+    return items if items else RealEmpty()
+
+
 def invalidate_brew_services() -> None:
     """Drop the snapshot after a start/stop so the next read is truthful."""
     global _disk_ok, _generation, _reuse
@@ -565,16 +583,19 @@ def _fresh() -> list[dict] | None:
                 # life of the process.  ``float()`` of an over-cap int
                 # OverflowErrors, and a non-numeric stamp TypeError'd the
                 # subtraction outright.
+                # ``0 <=``: a wall clock stepped back after the publish made
+                # the age negative, which read as fresh until it caught up.
                 fresh = stamp == stamp and abs(stamp) != float("inf") and (
-                    time.time() - stamp < _TTL
+                    0 <= time.time() - stamp < _TTL
                 )
             except _CONTROL_FLOW:
                 raise
             except BaseException:
                 fresh = False
             if fresh:
-                # Copy: callers annotate the dicts they get back.
-                return _copy_items(raw)
+                # Copy: callers annotate the dicts they get back.  Only a
+                # successful run publishes, so an empty hit is brew's answer.
+                return _real(_copy_items(raw))
     return None
 
 
@@ -673,7 +694,8 @@ def _publish(items: list[dict], *, write_disk: bool, gen: int | None = None) -> 
         _disk_ok = True
     if write_disk:
         _write_disk(items)
-    return [dict(x) for x in items]
+    # Every publish is brew's answer or a non-empty last-good copy.
+    return _real([dict(x) for x in items])
 
 
 def _services_from_output(out) -> list[dict] | None:
@@ -1050,7 +1072,8 @@ def brew_services(force: bool = False) -> list[dict]:
         stale = _stale_memory()
         if stale is not None:
             _kick_refresh()
-            return stale
+            # Memory is only ever set by a publish, so an empty one is brew's.
+            return _real(stale)
         disk = _read_disk()
         if disk is not None:
             with _lock:

@@ -144,6 +144,8 @@ class _FakeResp:
     def readline(self, n: int = -1) -> bytes:
         return self._lines.pop(0) if self._lines else b""
 
+    read1 = readline  # the chat stream reads bounded chunks (L35)
+
     def close(self):
         pass
 

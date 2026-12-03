@@ -1,6 +1,7 @@
 """System identification (Unraid Identification settings)."""
 from __future__ import annotations
 
+import ipaddress
 import platform
 import re
 from pathlib import Path
@@ -29,6 +30,38 @@ SCUTIL = "/usr/sbin/scutil"
 #: hostname maximum, which also covers any literal address.
 MAX_COMMENT = 256
 MAX_HOST_IP = 253
+
+#: Values :func:`hub.host_address.host_ip` reads as "detect the LAN address".
+_HOST_AUTO_VALUES = frozenset({"", "auto", "automatic", "dhcp", "dynamic"})
+#: One DNS label (RFC 1123): letters, digits and inner hyphens, 1-63 long.
+_HOST_LABEL_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+
+
+def validate_host_ip(value) -> str:
+    """*value* stripped, or the coded 400 ``settings.invalid_host_ip``.
+
+    ``host_ip`` becomes ``{host}`` in bookmark and compose URLs, so it must be
+    an automatic selector, an IP literal (IPv6 bare or in brackets) or a DNS
+    hostname.  A port, scheme, path, space or underscore made links that no
+    browser could open.  A dotted name whose last label is all digits
+    (``999.1.1.1``, ``1.2.3``) is a mistyped IPv4 address, not a hostname.
+    """
+    text = _as_text(value).strip()
+    if text.lower() in _HOST_AUTO_VALUES:
+        return text
+    literal = text[1:-1] if text.startswith("[") and text.endswith("]") else None
+    try:
+        address = ipaddress.ip_address(literal if literal is not None else text)
+    except ValueError:
+        address = None
+    if address is not None:
+        if literal is None or address.version == 6:
+            return text
+    elif literal is None and len(text) <= MAX_HOST_IP:
+        labels = text.split(".")
+        if all(_HOST_LABEL_RE.match(label) for label in labels) and not labels[-1].isdigit():
+            return text
+    raise api_error("settings.invalid_host_ip", host=text[:80])
 
 
 def _scutil_missing(rc, err) -> bool:
@@ -466,7 +499,7 @@ def set_identity(computer_name: str | None = None, comment: str | None = None, h
         host_ip_text = _as_text(host_ip).strip()
         if len(host_ip_text) > MAX_HOST_IP:
             raise api_error("identity.value_too_long", field="host_ip", max=MAX_HOST_IP)
-        patch["host_ip"] = host_ip_text
+        patch["host_ip"] = validate_host_ip(host_ip_text)
     if patch:
         # The saver is a seam this module does not own (tests and tooling
         # patch it, and hub.config's own failures arrive as coded

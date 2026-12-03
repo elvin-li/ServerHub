@@ -246,8 +246,23 @@ function parsePorts(raw) {
     .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
 }
 
+// What each form was last filled with. A form whose fields still equal it
+// holds no unsaved edit; one that differs does, and a background re-read of
+// the same service (the parent re-reads 1.2s after every drawer action) must
+// not wipe it.
+const seeded = { edit: '', adopt: '', script: '' }
+const forms = { edit: editForm, adopt: adoptForm, script: scriptForm }
+const snap = (form) => JSON.stringify(form)
+function markClean(name) { seeded[name] = snap(forms[name]) }
+let seededId = null
+
 function resetForms() {
+  fillForms(new Set(['edit', 'adopt', 'script']))
+}
+
+function fillForms(which) {
   const d = asRecord(props.service)
+  const keep = { edit: { ...editForm }, adopt: { ...adoptForm }, script: { ...scriptForm } }
   const ov = asRecord(recGet(d, 'override'))
   editForm.name = recGet(ov, 'name') != null ? recGet(ov, 'name') : (recGet(d, 'name') || '')
   editForm.group = recGet(ov, 'group') != null ? recGet(ov, 'group') : (recGet(d, 'group') || '')
@@ -271,6 +286,11 @@ function resetForms() {
   scriptForm.ports = asArray(recGet(sc, 'ports')).map((n) => finiteText(n, '')).filter(Boolean).join(', ')
   scriptForm.start = recGet(sc, 'start') || ''
   scriptForm.stop = recGet(sc, 'stop') || ''
+  for (const name of Object.keys(forms)) {
+    if (which.has(name)) markClean(name)
+    else Object.assign(forms[name], keep[name])
+  }
+  seededId = recGet(d, 'id')
 }
 
 let pageAlive = true
@@ -278,10 +298,14 @@ let pageAlive = true
 // Every detail (re-)read hands down a fresh object; the forms follow it.
 watch(() => props.service, () => {
   if (!pageAlive) return
-  resetForms()
+  const sameService = seededId != null && recGet(props.service, 'id') === seededId
+  const which = new Set(Object.keys(forms).filter((name) => !sameService || snap(forms[name]) === seeded[name]))
+  fillForms(which)
 }, { immediate: true })
 
 function submitAdopt() {
+  // Submitted: the re-read that follows is the server's answer to it.
+  markClean('adopt')
   const ports = parsePorts(adoptForm.ports)
   emit('adopt', {
     id: adoptForm.id || null,
@@ -296,6 +320,7 @@ function submitAdopt() {
 }
 
 function submitScript() {
+  markClean('script')
   const ports = parsePorts(scriptForm.ports)
   emit('save-script', {
     name: scriptForm.name || null,
@@ -308,6 +333,7 @@ function submitScript() {
 }
 
 function submitOverride() {
+  markClean('edit')
   emit('save-override', {
     name: editForm.name || null,
     group: editForm.group || null,

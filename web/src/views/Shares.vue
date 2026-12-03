@@ -486,17 +486,20 @@ function aclLevelOf(username) {
 async function applyAcl(username, level) {
   if (aclBusy.value || !editing.value?.path) return
   const generation = aclGeneration
+  const path = editing.value.path
   aclBusy.value = true
   try {
     // The response carries the read-back, verified on-disk state.
-    const result = asRecord(await setShareAcl(editing.value.path, username, level))
-    if (generation !== aclGeneration || !pageAlive) return
-    acl.value = { ...asRecord(acl.value), ...result }
+    const result = asRecord(await setShareAcl(path, username, level))
+    if (!pageAlive) return
+    // Reported even after the sheet closed: the folder did change. Only the
+    // read-back is tied to the sheet that asked for it.
+    if (generation === aclGeneration) acl.value = { ...asRecord(acl.value), ...result }
     toast(`✅ ${t('shares.acl_saved', { name: finiteText(username) })}`)
   } catch (error) {
-    if (generation !== aclGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast(`❌ ${finiteText(error.message)}`)
-    await loadAcl(editing.value.path)
+    if (generation === aclGeneration) await loadAcl(path)
   } finally {
     // loadAcl() bumps aclGeneration, so a generation match would leave
     // ACL selects stuck after a failed write.

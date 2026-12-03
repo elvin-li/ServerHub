@@ -204,8 +204,11 @@ class WireSurrogateUnconstrainedPutTests(_AppSandbox):
         with the surrogates replaced, not refuse or 500 mid-encode."""
         import hub.paths as paths
 
+        # host_ip is gated now (test_host_ip_gate): a surrogate is a coded 400.
+        self.assertEqual(
+            self.put_raw(b'{"host_ip": "10.0.0.\\ud800"}').status_code, 400
+        )
         for body in (
-            b'{"host_ip": "10.0.0.\\ud800"}',
             b'{"notify": {"ha_url": "http://x\\ud800", "ha_token": "tok\\ud800"}}',
             b'{"terminal": {"shell": "/bin/z\\ud800"}}',
         ):

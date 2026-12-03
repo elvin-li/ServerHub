@@ -713,6 +713,29 @@ describe('api client', () => {
       ).rejects.toThrow(en.err.ollama.bad_model_name.replace('{model}', '-rf'))
     })
 
+    it('translates a coded stream cut into the active locale', async () => {
+      const cut = { error: 'the chat stream exceeded its size or time limit', code: 'ollama.stream_cut', done: true }
+      fetchMock.mockResolvedValue(ndjsonRes([{ message: { content: 'a' }, done: false }, cut]))
+      await setLocale('zh-CN')
+      let caught
+      try {
+        await chatOllamaModel('qwen3.5:4b', [{ role: 'user', content: 'hi' }]).catch((e) => { caught = e })
+      } finally {
+        await setLocale('en')
+      }
+      expect(caught.code).toBe('ollama.stream_cut')
+      expect(caught.status).toBe(502)
+      expect(caught.message).not.toBe(cut.error)
+      expect(caught.message).toMatch(/[\u4e00-\u9fff]/)
+    })
+
+    it('keeps an uncoded daemon error line as sent', async () => {
+      fetchMock.mockResolvedValue(ndjsonRes([{ error: 'model runner crashed' }]))
+      await expect(
+        chatOllamaModel('qwen3.5:4b', [{ role: 'user', content: 'hi' }]),
+      ).rejects.toMatchObject({ message: 'model runner crashed', status: 502 })
+    })
+
     it('reports a user abort as cancelled, not a timeout', async () => {
       const ctrl = new AbortController()
       fetchMock.mockImplementation(

@@ -163,6 +163,11 @@ const selected = ref([])
 const fb = ref({ running: false, url: '', installed: false })
 const currentPath = ref('')
 let listRequest = 0
+// Writes (mkdir, rename, delete, upload) compare panelEpoch, which only
+// closing the panel or leaving the page bumps. listRequest orders listing
+// reads: Refresh and every navigation bump it, and a write that compared it
+// stopped an upload/delete batch half-way in silence, or lost its toast.
+let panelEpoch = 0
 let pageAlive = true
 
 const allSelected = computed(() => {
@@ -213,6 +218,7 @@ async function activate() {
 
 function deactivate() {
   listRequest += 1
+  panelEpoch += 1
   activated.value = false
   loading.value = false
   busy.value = false
@@ -307,19 +313,17 @@ function toggleAll(e) {
 async function doMkdir() {
   const name = prompt(t('files.mkdir_ph'))
   if (!name) return
-  const request = listRequest
+  const epoch = panelEpoch
   busy.value = true
   try {
     const r = asRecord(await makeDirectory(currentPath.value, name, rootId.value))
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`✅ ${t('files.mkdir')}`)
     await loadList()
   } catch (e) {
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`❌ ${finiteText(e.message)}`)
   } finally {
-    // loadList() bumps listRequest, so a request match would leave the
-    // toolbar stuck disabled after a successful mkdir.
     if (pageAlive) busy.value = false
   }
 }
@@ -329,19 +333,17 @@ async function doRename(it) {
   const row = asRecord(it)
   const name = prompt(t('files.rename_ph'), recGet(row, 'name'))
   if (!name || name === recGet(row, 'name')) return
-  const request = listRequest
+  const epoch = panelEpoch
   busy.value = true
   try {
     const r = asRecord(await renameFile(recGet(row, 'path'), name, rootId.value))
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast('✅')
     await loadList()
   } catch (e) {
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`❌ ${finiteText(e.message)}`)
   } finally {
-    // loadList() bumps listRequest, so a request match would leave Rename
-    // stuck disabled after a successful write.
     if (pageAlive) busy.value = false
   }
 }
@@ -351,19 +353,17 @@ async function doDeleteOne(it) {
   const row = asRecord(it)
   const key = recGet(row, 'is_dir') ? 'files.confirm_delete_dir' : 'files.confirm_delete'
   if (!confirm(t(key, { name: finiteText(recGet(row, 'name')) }))) return
-  const request = listRequest
+  const epoch = panelEpoch
   busy.value = true
   try {
     const r = asRecord(await deleteFile(recGet(row, 'path'), rootId.value))
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast('✅')
     await loadList()
   } catch (e) {
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`❌ ${finiteText(e.message)}`)
   } finally {
-    // loadList() bumps listRequest, so a request match would leave Delete
-    // stuck disabled after a successful write.
     if (pageAlive) busy.value = false
   }
 }
@@ -375,28 +375,27 @@ async function doDeleteSelected() {
   const key = hasDir ? 'files.confirm_delete_n_dirs' : 'files.confirm_delete_n'
   if (!confirm(t(key, { n: asArray(selected.value).length }))) return
   const paths = [...asArray(selected.value)]
-  const request = listRequest
+  const root = rootId.value
+  const epoch = panelEpoch
   busy.value = true
   let ok = 0
   let failed = 0
   try {
     for (const path of paths) {
       try {
-        const r = asRecord(await deleteFile(path, rootId.value))
-        if (request !== listRequest) return
+        const r = asRecord(await deleteFile(path, root))
+        if (epoch !== panelEpoch) return
         ok++
       } catch (e) {
-        if (request !== listRequest) return
+        if (epoch !== panelEpoch) return
         failed++
         toast(`❌ ${finiteText(path)}: ${finiteText(e.message)}`)
       }
     }
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`${failed ? '❌' : '✅'} ${finiteN(ok, 0)}/${finiteN(asArray(paths).length, 0)}`)
     await loadList()
   } finally {
-    // loadList() bumps listRequest, so a request match would leave the
-    // toolbar stuck disabled after a successful batch delete.
     if (pageAlive) busy.value = false
   }
 }
@@ -421,7 +420,11 @@ function download(it) {
 async function uploadFiles(fileList) {
   if (!fileList?.length) return
   const files = Array.from(fileList)
-  const request = listRequest
+  // The folder the batch was dropped on, not wherever the user navigates
+  // while it runs.
+  const path = asTrimmed(currentPath.value)
+  const root = asTrimmed(rootId.value)
+  const epoch = panelEpoch
   busy.value = true
   let ok = 0
   let failed = 0
@@ -429,24 +432,22 @@ async function uploadFiles(fileList) {
     for (const file of files) {
       try {
         const fd = new FormData()
-        fd.append('path', asTrimmed(currentPath.value))
-        if (rootId.value) fd.append('root_id', asTrimmed(rootId.value))
+        fd.append('path', path)
+        if (root) fd.append('root_id', root)
         fd.append('file', file)
         const r = asRecord(await uploadFile(fd))
-        if (request !== listRequest) return
+        if (epoch !== panelEpoch) return
         ok++
       } catch (e) {
-        if (request !== listRequest) return
+        if (epoch !== panelEpoch) return
         failed++
         toast(`❌ ${finiteText(file.name)}: ${finiteText(e.message)}`)
       }
     }
-    if (request !== listRequest) return
+    if (epoch !== panelEpoch) return
     toast(`${failed ? '❌' : '✅'} ${finiteN(ok, 0)}/${finiteN(files.length, 0)}`)
     await loadList()
   } finally {
-    // loadList() bumps listRequest, so a request match would leave Upload
-    // stuck disabled after a successful batch.
     if (pageAlive) busy.value = false
   }
 }
@@ -467,7 +468,6 @@ function onDrop(e) {
 }
 
 async function openFullFB() {
-  const request = listRequest
   busy.value = true
   try {
     // activate panel lightly so roots load; FB is separate process
@@ -475,7 +475,7 @@ async function openFullFB() {
       // still only start FB — don't force builtin list
     }
     const j = asRecord(await ensureFileBrowser())
-    if (request !== listRequest) return
+    if (!pageAlive) return
     if (!recGet(j, 'ok')) throw new Error(finiteText(recGet(j, 'message'), '') || t('common.failed'))
     fb.value = j
     const url = finiteText(recGet(j, 'url'), '') || 'http://localhost:8125'
@@ -483,27 +483,24 @@ async function openFullFB() {
     toast(recGet(j, 'started') ? t('files.fb_started') : t('files.fb_running'))
     // optional: enable on-demand mode so it won't auto-start at boot next time
   } catch (e) {
-    if (request !== listRequest) return
+    if (!pageAlive) return
     toast(`❌ ${finiteText(e.message)}`)
   } finally {
-    // deactivate()/loadList() bump listRequest; a request match would leave
-    // Open FileBrowser stuck after the user closed the builtin list.
     if (pageAlive) busy.value = false
   }
 }
 
 async function stopFB() {
   if (!confirm(t('files.confirm_stop_fb'))) return
-  const request = listRequest
   busy.value = true
   try {
     const j = asRecord(await stopFileBrowser())
-    if (request !== listRequest) return
+    if (!pageAlive) return
     if (!recGet(j, 'ok')) throw new Error(finiteText(recGet(j, 'message'), '') || t('common.failed'))
     fb.value = j
     toast(finiteText(recGet(j, 'message'), '') || '✅ ' + t('common.ok'))
   } catch (e) {
-    if (request !== listRequest) return
+    if (!pageAlive) return
     toast(`❌ ${finiteText(e.message)}`)
   } finally {
     if (pageAlive) busy.value = false
@@ -514,6 +511,7 @@ async function stopFB() {
 onUnmounted(() => {
   pageAlive = false
   listRequest += 1
+  panelEpoch += 1
   activated.value = false
   loading.value = false
   busy.value = false

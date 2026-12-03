@@ -1070,8 +1070,14 @@ export async function chatOllamaModel(model, messages, numPredict = 128, { onChu
         if (parsed == null || typeof parsed !== 'object') continue
         const chunk = asRecord(parsed)
         if (recGet(chunk, 'error')) {
-          const err = new Error(String(recGet(chunk, 'error')))
+          // A panel-made line (the stream cut) carries a code the reader's
+          // locale can name; the daemon's own error lines are passed as sent.
+          const code = asTrimmed(recGet(chunk, 'code'))
+          const key = code ? `err.${code}` : ''
+          const translated = key ? t(key) : ''
+          const err = new Error(translated && translated !== key ? translated : String(recGet(chunk, 'error')))
           err.status = 502
+          if (code) err.code = code
           throw err
         }
         const msg = asRecord(recGet(chunk, 'message'))

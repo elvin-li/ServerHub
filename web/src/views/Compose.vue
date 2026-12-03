@@ -114,7 +114,7 @@
 </template>
 
 <script setup>
-import { inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import {
   createCompose,
   getCompose,
@@ -142,7 +142,14 @@ const compose = ref(null)
 // the editor tile otherwise falls back to "pick a stack", which is false.
 const composeError = ref('')
 const editor = ref('')
-const busy = ref(false)
+// `running`: a run request and the stack job it starts. `editing`: compose
+// reads, save, validate and create in flight (a count, they can overlap when
+// the user switches stacks). Kept apart because selecting a stack or Refresh
+// used to clear a shared flag, or drop the reply via a generation bump, while
+// a job or a save was still running.
+const running = ref(false)
+const editing = ref(0)
+const busy = computed(() => running.value || editing.value > 0)
 const msg = ref('')
 const jobLog = ref('')
 const showCreate = ref(false)
@@ -170,7 +177,7 @@ function stopJobPolling() {
   // run()/watchJob() now hold `busy` for the whole job, so releasing it here
   // covers the cancel path too. watchJob calls this first and then re-sets busy,
   // so the ordering is safe.
-  busy.value = false
+  running.value = false
 }
 
 function closeJobLog() {
@@ -206,7 +213,7 @@ async function reloadCompose() {
   if (!selected.value) return
   const id = selected.value
   const generation = ++composeGeneration
-  busy.value = true
+  editing.value += 1
   try {
     const j = asRecord(await getCompose(id))
     if (generation !== composeGeneration || !pageAlive || selected.value !== id) return
@@ -221,7 +228,7 @@ async function reloadCompose() {
     composeError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
   } finally {
-    if (generation === composeGeneration) busy.value = false
+    editing.value -= 1
   }
 }
 
@@ -229,25 +236,28 @@ async function save() {
   const id = selected.value
   if (!id) return
   const generation = composeGeneration
-  busy.value = true
+  editing.value += 1
+  // The write is reported even when another stack was selected meanwhile;
+  // only the message line is tied to the editor it was written from.
+  const sameEditor = () => generation === composeGeneration && selected.value === id
   try {
     const j = asRecord(await putCompose(id, editor.value, true))
-    if (generation !== composeGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('✅ ' + t('compose.saved'))
     const backup = finiteText(recGet(j, 'backup'), '')
-    msg.value = (finiteText(recGet(j, 'message'), '') || '') + (backup ? `\n${t('compose.backup')}: ${backup}` : '')
+    if (sameEditor()) msg.value = (finiteText(recGet(j, 'message'), '') || '') + (backup ? `\n${t('compose.backup')}: ${backup}` : '')
   } catch (e) {
-    if (generation !== composeGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
-    msg.value = finiteText(e.message, '')
+    if (sameEditor()) msg.value = finiteText(e.message, '')
   } finally {
-    if (generation === composeGeneration) busy.value = false
+    editing.value -= 1
   }
 }
 
 async function validate() {
   const generation = composeGeneration
-  busy.value = true
+  editing.value += 1
   try {
     const j = asRecord(await validateCompose(editor.value, finiteText(recGet(compose.value, 'path'), '')))
     if (generation !== composeGeneration || !pageAlive) return
@@ -257,17 +267,18 @@ async function validate() {
     if (generation !== composeGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    if (generation === composeGeneration) busy.value = false
+    editing.value -= 1
   }
 }
 
 async function create() {
   if (!asTrimmed(newId.value)) return toast('❌ ' + t('compose.id_required'))
-  const generation = stacksGeneration
-  busy.value = true
+  editing.value += 1
   try {
     const j = asRecord(await createCompose(asTrimmed(newId.value), asTrimmed(newName.value) || asTrimmed(newId.value), newContent.value))
-    if (generation !== stacksGeneration || !pageAlive) return
+    // Only unmount drops the reply: Refresh bumps stacksGeneration, and
+    // dropping it here left the dialog open over a stack that now exists.
+    if (!pageAlive) return
     toast('✅ ' + t('compose.created', { id: finiteText(recGet(j, 'id')) }))
     showCreate.value = false
     await loadStacks(true)
@@ -275,10 +286,10 @@ async function create() {
     selected.value = finiteText(recGet(j, 'id'), '')
     await reloadCompose()
   } catch (e) {
-    if (generation !== stacksGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    if (pageAlive) busy.value = false
+    editing.value -= 1
   }
 }
 
@@ -287,13 +298,13 @@ async function run(s, action) {
   if (!id || busy.value) return
   if (action === 'down' && !confirm(t('compose.confirm_down'))) return
   if (action === 'update' && !confirm(t('apps.confirm_update', { name: finiteText(recGet(s, 'name'), '') || finiteText(id) }))) return
-  const generation = stacksGeneration
-  busy.value = true
+  running.value = true
   let holdBusy = false
   try {
     const r = asRecord(await runStack(id, action))
+    // Only unmount drops the reply: Refresh bumps stacksGeneration, and a
+    // match here lost the job id (log never watched, Up/Down re-enabled).
     if (!pageAlive) return
-    if (generation !== stacksGeneration) return
     toast('🚀 ' + (finiteText(recGet(r, 'message'), '') || t('compose.started')))
     if (r.job_id) {
       // Stay busy until the job actually ends, not merely until the server
@@ -307,19 +318,16 @@ async function run(s, action) {
     }
   } catch (e) {
     if (!pageAlive) return
-    if (generation !== stacksGeneration) return
     toast('❌ ' + finiteText(e.message))
   } finally {
-    // loadStacks() (Refresh) bumps stacksGeneration; a generation match
-    // would leave Up/Down stuck after a refresh during the run.
-    if (pageAlive && !holdBusy) busy.value = false
+    if (pageAlive && !holdBusy) running.value = false
   }
 }
 
 function watchJob(id) {
   stopJobPolling()
   jobLog.value = '…'
-  busy.value = true
+  running.value = true
   const generation = jobPollGeneration
   let failures = 0
 
@@ -338,7 +346,6 @@ function watchJob(id) {
       jobLog.value = finiteText(recGet(j, 'log'), '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
-        if (pageAlive) busy.value = false
         void loadStacks()
         return
       }
