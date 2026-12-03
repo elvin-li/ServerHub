@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 import unittest
@@ -110,24 +109,14 @@ class TestIdleThreadPool(unittest.TestCase):
         return predicate()
 
     def _assert_workers_retire(self, pool):
-        """Every parked worker leaves after its idle window.
+        """Every parked worker leaves after its idle window, on every Python.
 
-        On CPython 3.12 (macOS, loaded host) a parked worker's timed
-        ``SimpleQueue.get`` sometimes never returns: the thread sits in
-        ``q.get(timeout=...)`` for 20 s and more, 1 pool in 10 under load 100
-        (tmp/L18b/pool_stress.py; 0 of 120 on 3.14).  The pool's own accounting is
-        then exact (``_live == _idle``, nothing owed) and only the interpreter's
-        timer is missing.  That case is a skip with the numbers; a real lost slot
-        or lost wake-up still fails on the exact checks.
+        Workers used to park in a timed ``SimpleQueue.get``, which on CPython
+        3.12 can block forever (see ``IdleThreadPool``); this check skipped
+        there.  Each worker now waits on its own lock, so no skip.
         """
-        if self._wait_until(lambda: pool._live == 0):
-            return
-        self.assertEqual((pool._live == pool._idle, pool._owed, pool._live <= pool._max),
-                         (True, 0, True), (pool._live, pool._idle, pool._owed))
-        self.skipTest(
-            f"{pool._live} parked worker(s) never saw their timed queue get return "
-            f"(CPython {sys.version_info[0]}.{sys.version_info[1]} timer; live=idle={pool._live}, owed=0)"
-        )
+        self.assertTrue(self._wait_until(lambda: pool._live == 0),
+                        (pool._live, pool._idle, pool._owed))
 
     def test_workers_retire_and_a_later_submit_restarts_one(self):
         pool = IdleThreadPool(2, "test-retire", idle=0.02)
@@ -191,6 +180,60 @@ class TestIdleThreadPool(unittest.TestCase):
         finally:
             release.set()
             pool.shutdown()
+
+    def test_work_handed_over_as_the_idle_timer_runs_out_still_runs(self):
+        parked, handed = threading.Event(), threading.Event()
+
+        class LateWake:
+            """The timed wait returns False after submit has already handed work over."""
+
+            def __init__(self):
+                self._lock = threading.Lock()
+                self._lock.acquire()
+
+            def release(self):
+                self._lock.release()
+
+            def acquire(self, blocking=True, timeout=-1):
+                if timeout != -1:
+                    parked.set()
+                    handed.wait(1)
+                    return False
+                return self._lock.acquire(blocking, timeout)
+
+        class LateSlot(hub_util._Slot):
+            __slots__ = ()
+
+            def __init__(self):
+                super().__init__()
+                self.wake = LateWake()
+
+        with patch.object(hub_util, "_Slot", LateSlot):
+            pool = IdleThreadPool(1, "test-late", idle=5)
+            try:
+                self.assertEqual(pool.submit(lambda: 1).result(timeout=1), 1)
+                self.assertTrue(parked.wait(1))
+                second = pool.submit(lambda: 2)
+                self.assertEqual((pool._live, pool._idle, pool._owed), (1, 0, 0))
+                handed.set()
+                self.assertEqual(second.result(timeout=1), 2)
+                self._assert_workers_retire(pool)
+                self.assertEqual((pool._live, pool._idle, pool._owed), (0, 0, 0))
+            finally:
+                handed.set()
+                pool.shutdown()
+
+    def test_shutdown_wakes_parked_workers_without_waiting_out_the_idle_window(self):
+        pool = IdleThreadPool(3, "test-wake", idle=60)
+        release = threading.Event()
+        futures = [pool.submit(release.wait, 1) for _ in range(3)]
+        release.set()
+        self.assertEqual([future.result(timeout=1) for future in futures], [True] * 3)
+        self.assertTrue(self._wait_until(lambda: pool._idle == 3))
+        started = time.monotonic()
+        pool.shutdown(wait=True)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual((pool._live, pool._idle, pool._owed), (0, 0, 0))
 
     def test_shutdown_waits_for_all_queued_work(self):
         pool = IdleThreadPool(3, "test-drain", idle=0.01)

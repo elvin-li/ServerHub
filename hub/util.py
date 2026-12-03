@@ -1,13 +1,13 @@
 """Shared subprocess / network helpers."""
 from __future__ import annotations
 
+import collections
 import errno
 import functools
 import inspect
 import json
 import logging
 import os
-import queue
 import re
 import selectors
 import socket
@@ -184,6 +184,17 @@ MAX_PROBE_WORKERS = 8
 POOL_IDLE_S = 30.0
 
 
+class _Slot:
+    """One parked worker: a private wake-up lock and the item handed to it."""
+
+    __slots__ = ("wake", "item")
+
+    def __init__(self) -> None:
+        self.wake = threading.Lock()
+        self.wake.acquire()
+        self.item = None
+
+
 class IdleThreadPool(Executor):
     """Thread pool whose workers exit after *idle* seconds without work.
 
@@ -198,16 +209,20 @@ class IdleThreadPool(Executor):
 
     Book-keeping, all under ``_lock``:
 
-    * ``_idle``: parked workers that no queued item has claimed yet;
-    * ``_owed``: queued items no worker has claimed (all busy, pool full),
-      paid back by the next worker that finishes a task.
+    * ``_parked``: idle workers, most recently parked last.  ``submit`` pops one
+      and hands it the item directly, then releases that worker's own lock;
+    * ``_backlog``: items no worker has taken (all busy, pool full), drained by
+      each worker before it parks.
 
-    A worker may retire only by taking back an unclaimed ``_idle`` slot, and it
-    drops ``_live`` in the same critical section, so every queued item always has
-    a live worker coming for it.  Without ``_owed`` a saturated burst would
-    leave ``_idle`` counting workers that had moved on to the backlog; once they
-    retired, a later submit could claim a slot whose worker no longer existed and
-    wait forever.
+    A parked worker waits on its private lock, so its idle timer is never
+    shared.  Workers used to park in a timed ``SimpleQueue.get`` on one queue;
+    on CPython 3.12 that call blocks forever when the put that woke it is taken
+    by another getter after its deadline has passed (the remaining timeout turns
+    negative, which the lock reads as "no timeout"), and the worker never
+    retired.  A worker retires only by taking itself off ``_parked`` in the same
+    critical section that drops ``_live``; if ``submit`` popped it first, the
+    item is already in its slot and its lock already released, so nothing is
+    lost and no slot is counted twice.
     """
 
     def __init__(self, max_workers: int, name: str, idle: float = POOL_IDLE_S):
@@ -216,26 +231,39 @@ class IdleThreadPool(Executor):
         self._max = max_workers
         self._name = name
         self._idle_s = idle
-        self._q: queue.SimpleQueue = queue.SimpleQueue()
         self._lock = threading.Lock()
+        self._parked: list[_Slot] = []
+        self._backlog: collections.deque = collections.deque()
         self._live = 0
-        self._idle = 0
-        self._owed = 0
         self._seq = 0
         self._threads: set[threading.Thread] = set()
         self._closed = False
 
+    @property
+    def _idle(self) -> int:
+        """Parked workers waiting for an item."""
+        return len(self._parked)
+
+    @property
+    def _owed(self) -> int:
+        """Submitted items no worker has taken yet."""
+        return len(self._backlog)
+
     def submit(self, fn, /, *args, **kwargs):
         fut: Future = Future()
+        item = (fut, fn, args, kwargs)
         with self._lock:
             if self._closed:
                 raise RuntimeError("cannot schedule new futures after shutdown")
-            if self._idle:
-                self._idle -= 1
+            if self._parked:
+                slot = self._parked.pop()
+                slot.item = item
+                slot.wake.release()
             elif self._live < self._max:
                 self._seq += 1
                 worker = threading.Thread(
-                    target=self._work, name=f"{self._name}_{self._seq}", daemon=True,
+                    target=self._work, args=(item,),
+                    name=f"{self._name}_{self._seq}", daemon=True,
                 )
                 # Out of threads raises RuntimeError before anything is queued
                 # or counted; LazyPool then runs the call inline.
@@ -243,33 +271,14 @@ class IdleThreadPool(Executor):
                 self._live += 1
                 self._threads.add(worker)
             else:
-                self._owed += 1
-            self._q.put((fut, fn, args, kwargs))
+                self._backlog.append(item)
         return fut
 
-    def _work(self) -> None:
-        q, lock, idle_s = self._q, self._lock, self._idle_s
+    def _work(self, item) -> None:
+        lock, idle_s = self._lock, self._idle_s
         me = threading.current_thread()
+        slot = _Slot()
         while True:
-            try:
-                item = q.get(timeout=idle_s)
-            except queue.Empty:
-                with lock:
-                    if self._idle:
-                        self._idle -= 1
-                        self._live -= 1
-                        self._threads.discard(me)
-                        return
-                # Every parked slot is claimed: an item is on its way to us.
-                continue
-            if item is None:
-                # Shutdown.  Everything queued before the marker has run; pass
-                # the marker on so the next worker leaves too.
-                q.put(None)
-                with lock:
-                    self._live -= 1
-                    self._threads.discard(me)
-                return
             fut, fn, args, kwargs = item
             item = None
             if fut.set_running_or_notify_cancel():
@@ -283,24 +292,46 @@ class IdleThreadPool(Executor):
             # Parked workers must not pin the last task's arguments or result.
             fut = fn = args = kwargs = None
             with lock:
-                if self._owed:
-                    self._owed -= 1
-                else:
-                    self._idle += 1
+                if self._backlog:
+                    item = self._backlog.popleft()
+                    continue
+                if self._closed:
+                    # Shutdown: the backlog has drained.
+                    self._live -= 1
+                    self._threads.discard(me)
+                    return
+                self._parked.append(slot)
+            if not slot.wake.acquire(timeout=idle_s):
+                with lock:
+                    if slot in self._parked:
+                        self._parked.remove(slot)
+                        self._live -= 1
+                        self._threads.discard(me)
+                        return
+                # ``submit`` or ``shutdown`` took this slot as the timer ran
+                # out; it released the lock before letting go of ``_lock``.
+                slot.wake.acquire()
+            item, slot.item = slot.item, None
+            if item is None:
+                # Woken by shutdown with nothing to run.
+                with lock:
+                    self._live -= 1
+                    self._threads.discard(me)
+                return
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         with self._lock:
             if not self._closed:
                 self._closed = True
                 if cancel_futures:
-                    while True:
-                        try:
-                            item = self._q.get_nowait()
-                        except queue.Empty:
-                            break
-                        if item is not None:
-                            item[0].cancel()
-                self._q.put(None)
+                    while self._backlog:
+                        self._backlog.popleft()[0].cancel()
+                # Busy workers drain the backlog, then see ``_closed``; parked
+                # ones have nothing queued for them and leave now.
+                for slot in self._parked:
+                    slot.item = None
+                    slot.wake.release()
+                self._parked.clear()
             threads = list(self._threads)
         if wait:
             me = threading.current_thread()

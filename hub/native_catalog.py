@@ -23,7 +23,7 @@ from typing import Any
 
 from hub.brew_cache import brew_services_list, invalidate_brew_services
 from hub.errors import CODES, api_error
-from hub.host_address import host_ip
+from hub.host_address import host_ip, url_host
 from hub.launchd_cache import invalidate_launchd
 from hub.launchd_cache import running_labels as launchd_running_labels
 # One definition, in hub.paths: it tries `which brew` before the two standard
@@ -298,21 +298,6 @@ def ollama_api_already_served() -> bool:
     from hub.util import port_open
 
     return bool(port_open(OLLAMA_API_PORT, host="127.0.0.1"))
-
-
-#: Immich Valkey (OrbStack ``immich_redis``) owns this port on this class of host.
-REDIS_PORT = 6379
-
-
-def redis_port_already_served() -> bool:
-    """True when something already accepts connections on Redis/Valkey :6379.
-
-    Starting Homebrew Redis then abort-loops on missing ``loadmodule`` paths,
-    and a clean start would steal the port from Immich Valkey.
-    """
-    from hub.util import port_open
-
-    return bool(port_open(REDIS_PORT, host="127.0.0.1"))
 
 
 def _app_exists(name: str) -> bool:
@@ -1248,7 +1233,7 @@ def _resolve_url(hint: str, host: str, ports: list) -> str:
             host = ""
     else:
         host = ""
-    host = host or "localhost"
+    host = url_host(host or "localhost")
     if _isinst(hint, str):
         try:
             # Launders a str subclass to an exact str, so a bound
@@ -1472,7 +1457,8 @@ def _host_for_url() -> str:
     if not _isinst(host, str):
         return ""
     try:
-        return str.encode(host, "utf-8", "replace").decode("utf-8")
+        # url_host: an IPv6 address in brackets, as a URL host must be.
+        return url_host(str.encode(host, "utf-8", "replace").decode("utf-8"))
     except _CONTROL_FLOW:
         raise
     except BaseException:

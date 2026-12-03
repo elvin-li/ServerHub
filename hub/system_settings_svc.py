@@ -19,7 +19,7 @@ import stat
 import time
 from hub import __version__, power_svc
 from hub.config import cfg, settings_section
-from hub.host_address import configured_host, host_ip
+from hub.host_address import configured_host, host_ip, url_host
 from hub.paths import BASE, CONFIG_FILE, DATA_DIR
 from hub.errors import api_error, soft_fail
 from hub.secure_io import replace_bytes
@@ -995,7 +995,7 @@ def get_management_access() -> dict:
         "host_ip": host_ip(),
         "host_ip_config": configured_host(),
         "ssl_via_nginx": True,
-        "nginx_https": f"https://{host_ip()}:8281",
+        "nginx_https": f"https://{url_host(host_ip())}:8281",
         "export_yaml": "/api/export/services-yaml",
         "version": __version__,
         "panel_update": _panel_update_snapshot(),

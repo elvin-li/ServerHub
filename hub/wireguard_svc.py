@@ -59,10 +59,33 @@ from hub.util import fan_out, read_text_capped, safe_json_loads, sh, strftime_no
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
+#: Homebrew's bin directory: Apple silicon, then Intel.
+_BREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
+def _brew_bin(name: str) -> str:
+    """*name* under the first Homebrew prefix that has it, read once at import.
+
+    With neither installed the Apple silicon path stands, as before, so the
+    "not installed" answers do not change.  Neither tool is granted by the
+    sudoers policy under any prefix (see deploy/sudoers.d/serverhub), so the
+    prefix only decides which file runs, never what runs without a password.
+    """
+    for prefix in _BREW_BIN_DIRS:
+        candidate = f"{prefix}/{name}"
+        try:
+            if Path(candidate).exists():
+                return candidate
+        except (OSError, ValueError, TypeError):
+            # Same dying-mount EIO guard as _modern_bash.
+            continue
+    return f"{_BREW_BIN_DIRS[0]}/{name}"
+
+
 WG = pinned_or("wg", "/opt/homebrew/bin/wg")
-WG_QUICK = "/opt/homebrew/bin/wg-quick"
+WG_QUICK = _brew_bin("wg-quick")
 RM = "/bin/rm"
-WIREGUARD_GO = "/opt/homebrew/bin/wireguard-go"
+WIREGUARD_GO = _brew_bin("wireguard-go")
 
 #: wg-quick is a bash script with a `#!/usr/bin/env bash` shebang and refuses to
 #: run under bash 3.  Under sudo the environment is scrubbed to a minimal PATH,

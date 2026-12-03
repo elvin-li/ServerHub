@@ -21,7 +21,7 @@ from fastapi.responses import StreamingResponse
 
 from hub.config import settings_section
 from hub.errors import api_error, exc_detail
-from hub.host_address import host_ip
+from hub.host_address import host_ip, url_host
 from hub.paths import AGENTS_DIR, BASE, STATE_ROOT, UID, user_home
 from hub.util import launchctl_timeout_text, read_bytes_capped, sh, utf8_env
 
@@ -1561,7 +1561,7 @@ def filebrowser_status() -> dict:
         "running": running,
         "pid": pid,
         "port": FB_PORT,
-        "url": _as_text(f"http://{host}:{FB_PORT}"),
+        "url": _as_text(f"http://{url_host(host)}:{FB_PORT}"),
         "plist": _as_text(FB_PLIST) if _exists(FB_PLIST) else None,
         "bin": _as_text(FB_BIN) if _exists(FB_BIN) else None,
         "root": _as_text(FB_ROOT_DEFAULT),
