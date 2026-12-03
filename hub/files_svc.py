@@ -1142,7 +1142,15 @@ def _resolve_entry_safe(path: str | None, root_id: str | None = None) -> Path:
         is_link = False
     if not is_link:
         return _resolve_safe(path, root_id)
-    parent = _resolve_safe(str(raw.parent), root_id)
+    parent_text = str(raw.parent)
+    if not raw.is_absolute() or parent_text in ("", ".", "/"):
+        # _resolve_safe maps "/", "." and "" to a root, so a link right under
+        # the filesystem root (/tmp, /var, /etc on macOS) or a relative name
+        # would become <root>/<name> and delete/rename a same-named entry
+        # there.  Resolve it as before this branch existed: the link is
+        # followed and its target checked under the roots (refused outside).
+        return _resolve_safe(path, root_id)
+    parent = _resolve_safe(parent_text, root_id)
     entry = parent / name
     if is_protected(entry):
         raise api_error("files.path_protected")
