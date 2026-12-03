@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hub import audit, auth, files_svc
 
@@ -83,20 +85,49 @@ def files_download(path: str, root_id: Optional[str] = None):
     return files_svc.download(path, root_id=root_id)
 
 
+def _form_missing(field: str) -> RequestValidationError:
+    return RequestValidationError([{
+        "type": "missing", "loc": ("body", field), "msg": "Field required", "input": None,
+    }])
+
+
 @router.post("/api/files/upload")
-async def files_upload(
-    request: Request,
-    path: str = Form(...),
-    root_id: Optional[str] = Form(None),
-    file: UploadFile = File(...),
-):
-    result = await files_svc.upload(path, file, root_id=root_id)
-    # audit.record takes a file lock and appends to disk: worker thread, so a
-    # contended trail cannot stall the event loop.
-    await run_in_threadpool(
-        _audit_write, request, "upload", path=path, name=file.filename or ""
-    )
-    return result
+async def files_upload(request: Request):
+    """Multipart ``path`` + optional ``root_id`` + ``file``.
+
+    The form is parsed here, not through ``Form``/``File`` parameters: FastAPI
+    reads declared body parameters *before* it runs the router's
+    ``require_auth`` dependency, so an anonymous client could have the whole
+    upload spooled to the temp disk and only then get its 401.
+    """
+    try:
+        form = await request.form(max_files=1, max_fields=8)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Same answer FastAPI gave for a body it could not parse (a junk
+        # multipart raises python-multipart's own error, not Starlette's).
+        raise HTTPException(400, "There was an error parsing the body") from exc
+    try:
+        path = form.get("path")
+        root_id = form.get("root_id")
+        file = form.get("file")
+        # FastAPI's Form(...) counted an empty value as missing too.
+        if not isinstance(path, str) or not path:
+            raise _form_missing("path")
+        if root_id is not None and not isinstance(root_id, str):
+            raise _form_missing("root_id")
+        if not isinstance(file, StarletteUploadFile):
+            raise _form_missing("file")
+        result = await files_svc.upload(path, file, root_id=root_id or None)
+        # audit.record takes a file lock and appends to disk: worker thread, so a
+        # contended trail cannot stall the event loop.
+        await run_in_threadpool(
+            _audit_write, request, "upload", path=path, name=file.filename or ""
+        )
+        return result
+    finally:
+        await form.close()
 
 
 @router.get("/api/files/filebrowser")
