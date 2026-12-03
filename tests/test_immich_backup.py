@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hub import backups  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 
 class ImmichInfoTests(unittest.TestCase):
@@ -254,9 +255,11 @@ class ImmichDumpTests(unittest.TestCase):
         return self.argv_log.read_text().splitlines()
 
     def _alive(self, pg18: Path) -> str:
-        return subprocess.run(
-            ["/usr/bin/pgrep", "-f", str(pg18)], capture_output=True, text=True
-        ).stdout.strip()
+        # A real pgrep on purpose: the child must really be gone.
+        with _host_guard.allow_real("pgrep"):
+            return subprocess.run(
+                ["/usr/bin/pgrep", "-f", str(pg18)], capture_output=True, text=True
+            ).stdout.strip()
 
     def test_native_dump_uses_pg18_and_pgpassword(self):
         payload = "-- header\n-- PostgreSQL database dump complete\n"

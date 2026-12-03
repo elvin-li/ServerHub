@@ -248,7 +248,7 @@ class LegacyHomeAssistantTests(_Sandbox):
             def __exit__(self, *exc):
                 return False
 
-        def fake_urlopen(req, timeout=None):
+        def fake_urlopen(req, timeout=None, dest_ip=None):
             requests.append((req.full_url, json.loads(req.data.decode()), dict(req.headers)))
             return _Resp()
         return fake_urlopen
@@ -256,7 +256,7 @@ class LegacyHomeAssistantTests(_Sandbox):
     def test_legacy_webhook_config_is_dispatched_as_a_channel(self):
         requests: list = []
         self.use_cfg({"enabled": True, "ha_webhook_url": "http://ha.lan:8123/api/webhook/x"})
-        with mock.patch.object(notify_channels._OPENER, "open", self._urlopen_recorder(requests)):
+        with mock.patch.object(notify_channels, "_open_request", self._urlopen_recorder(requests)):
             result = notify_channels.dispatch("Title", "Body", level="down")
         self.assertTrue(result["ok"], result)
         url, payload, _ = requests[0]
@@ -272,7 +272,7 @@ class LegacyHomeAssistantTests(_Sandbox):
             "ha_token": "tok123",
             "ha_service": "notify.mobile_app",
         })
-        with mock.patch.object(notify_channels._OPENER, "open", self._urlopen_recorder(requests)):
+        with mock.patch.object(notify_channels, "_open_request", self._urlopen_recorder(requests)):
             notify_channels.dispatch("T", "M", level="down")
         url, payload, headers = requests[0]
         self.assertEqual(url, "http://ha.lan:8123/api/services/notify/mobile_app")
@@ -286,7 +286,7 @@ class LegacyHomeAssistantTests(_Sandbox):
             "include_warn": False,
             "ha_webhook_url": "http://ha.lan/api/webhook/x",
         })
-        with mock.patch.object(notify_channels._OPENER, "open", self._urlopen_recorder(requests)):
+        with mock.patch.object(notify_channels, "_open_request", self._urlopen_recorder(requests)):
             notify_channels.dispatch("T", "warn", level="warn")
             self.assertEqual(requests, [])
             notify_channels.dispatch("T", "down", level="down")
@@ -295,7 +295,7 @@ class LegacyHomeAssistantTests(_Sandbox):
     def test_legacy_disabled_sends_nothing(self):
         requests: list = []
         self.use_cfg({"enabled": False, "ha_webhook_url": "http://ha.lan/api/webhook/x"})
-        with mock.patch.object(notify_channels._OPENER, "open", self._urlopen_recorder(requests)):
+        with mock.patch.object(notify_channels, "_open_request", self._urlopen_recorder(requests)):
             result = notify_channels.dispatch("T", "m", level="down")
         self.assertEqual(requests, [])
         self.assertFalse(result["ok"])
