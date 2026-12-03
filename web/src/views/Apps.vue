@@ -1395,6 +1395,9 @@ async function toggleManagedAutostart(it, enabled) {
 let detailGeneration = 0
 async function openDetail(it) {
   const generation = ++detailGeneration
+  // `busy` is page-wide: a start/stop on another row may still be running.
+  // Clearing it when this read lands re-enabled every action button mid-action.
+  const wasBusy = busy.value
   busy.value = true
   try {
     const d = asRecord(await getManagedAppDetail(it.id))
@@ -1414,7 +1417,7 @@ async function openDetail(it) {
   } finally {
     // closeDetail() bumps detailGeneration; a generation match would leave
     // the page stuck busy after the user closed the drawer mid-load.
-    if (pageAlive) busy.value = false
+    if (pageAlive && !wasBusy) busy.value = false
   }
 }
 
