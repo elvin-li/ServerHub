@@ -263,8 +263,8 @@ async function openTerminal() {
     })
     socket.addEventListener('message', onSocketMessage)
     socket.addEventListener('close', onSocketClose)
-    socket.addEventListener('error', () => {
-      if (!pageAlive) return
+    socket.addEventListener('error', (event) => {
+      if (!pageAlive || isStale(event)) return
       clearConnectTimer()
       opening.value = false
       term?.writeln('\r\n\x1b[31mWebSocket connection failed.\x1b[0m')
@@ -306,8 +306,16 @@ async function openTerminal() {
   }
 }
 
+// closeTerminal() starts the closing handshake but the old socket's 'close'
+// (and any last output) is delivered later; after a quick reopen those events
+// marked the new session disconnected, cleared its handshake timer and wrote
+// into the new terminal. Only the current socket may touch the dialog.
+function isStale(event) {
+  return !!event?.target && event.target !== socket
+}
+
 function onSocketMessage(event) {
-  if (!pageAlive) return
+  if (!pageAlive || isStale(event)) return
   if (typeof event.data !== 'string') {
     term?.write(new Uint8Array(event.data))
     return
@@ -335,7 +343,8 @@ function onSocketMessage(event) {
   }
 }
 
-function onSocketClose() {
+function onSocketClose(event) {
+  if (isStale(event)) return
   clearConnectTimer()
   if (!pageAlive) return
   connected.value = false
