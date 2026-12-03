@@ -198,7 +198,6 @@ class AuthEventCoverageTests(unittest.TestCase):
                 patch("hub.auth.setup_required", return_value=False),
                 patch("hub.auth.login_allowed", return_value=(True, 0)),
                 patch("hub.auth.verify_account_password", return_value=False),
-                patch("hub.auth.record_login_failure"),
                 patch.object(auth_api.auth, "_auth_cfg", self._auth_cfg),
             ):
                 with self.assertRaises(HTTPException):
