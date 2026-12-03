@@ -4,7 +4,6 @@ _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 import re
 import time
-from urllib.parse import urlsplit
 from typing import Any, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -904,41 +903,112 @@ _SECRET_NAMES = frozenset({
     # Env spellings (security review R5).  Bare ``pwd`` stays out: PWD is the
     # working directory.
     "pgpassword", "mysql_pwd", "secret_key", "access_key",
+    # Header / credential spellings (RSEC2 T2).  A Slack/Discord webhook URL
+    # is the credential itself.  String values only: ``settings.auth`` is a
+    # mapping and still recurses.
+    "authorization", "auth", "credentials", "cookie", "webhook", "webhook_url",
 })
 _SECRET_SUFFIXES = (
     "_password", "_passwd", "_pass", "_secret", "_token", "_api_key", "_apikey",
     "_private_key", "_key_secret", "_key", "_access_key", "_pwd",
+    "_webhook", "_webhook_url",
 )
 _REDACTED = "***redacted***"
-#: ``NAME=value`` list items (compose-style env lists).
-_ENV_ITEM_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_.-]*)=(.*)\Z", re.S)
+#: ``NAME=value`` list items (compose-style env lists), optionally written as
+#: a shell ``export NAME=value`` line.
+_ENV_ITEM_RE = re.compile(
+    r"\A((?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_.-]*)=(.*)\Z", re.S
+)
+#: ``NAME=value`` inside a longer string (``PGPASSWORD=pw pg_dump …``).
+_ENV_INLINE_RE = re.compile(
+    r"(?<!\w)([A-Za-z_][A-Za-z0-9_.-]*)=('[^']*'|\"[^\"]*\"|[^\s'\"&;|]+)"
+)
+#: ``scheme://user[:password]@`` anywhere in a string, every occurrence (the
+#: old whole-value ``urlsplit`` missed a URL inside a command and every URL
+#: after the first).  The password runs to the last ``@`` before a ``/`` or
+#: whitespace, so an unescaped ``@`` in it is not left half in clear.
+_URL_USERINFO_RE = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s:]*)(:[^\s/]*)?@"
+)
+#: A lone userinfo (no ``:``) that is a token, not a login name:
+#: ``https://ghp_…@github.com``.
+_TOKEN_USER_MIN = 20
+_TOKEN_USER_PREFIXES = (
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "sk-",
+)
+#: curl ``-u user:pw`` / ``--user user:pw`` / ``--user=user:pw``.
+_CURL_RE = re.compile(r"(?i)\bcurl\b")
+_CURL_USER_RE = re.compile(
+    r"(?<!\S)(-u[ \t]*|--user(?:=|[ \t]+))(['\"]?)([^\s:'\"]*):([^\s'\"]+)"
+)
+#: ``Authorization: …`` / ``Cookie: …`` header text inside a string.
+_HEADER_RE = re.compile(
+    r"(?i)\b((?:proxy-)?authorization|cookie)([ \t]*:[ \t]*)"
+    r"((?:basic|bearer|token|digest)[ \t]+)?([^'\"\r\n]+)"
+)
+
+
+def _redact_url_userinfo(m: re.Match) -> str:
+    scheme, user, password = m.group(1), m.group(2), m.group(3)
+    if password is not None:
+        if password == ":":
+            return m.group(0)
+        return f"{scheme}{user}:{_REDACTED}@"
+    low = user.lower()
+    if len(user) >= _TOKEN_USER_MIN or low.startswith(_TOKEN_USER_PREFIXES):
+        return f"{scheme}{_REDACTED}@"
+    return m.group(0)
 
 
 def _redact_url_password(text: str) -> str:
-    """*text* with the password of a ``scheme://user:pw@host`` URL redacted."""
+    """*text* with every URL password (and token-only userinfo) redacted."""
     if "@" not in text or "://" not in text:
         return text
-    try:
-        parts = urlsplit(text)
-        password = parts.password
-    except ValueError:
-        return text
-    if not password or not parts.netloc:
-        return text
-    userinfo, _, hostport = parts.netloc.rpartition("@")
-    user = userinfo.split(":", 1)[0]
-    return text.replace(parts.netloc, f"{user}:{_REDACTED}@{hostport}", 1)
+    return _URL_USERINFO_RE.sub(_redact_url_userinfo, text)
+
+
+def _redact_inline_env(m: re.Match) -> str:
+    name, value = m.group(1), m.group(2)
+    if not _secret_key_name(name) or value in ("''", '""'):
+        return m.group(0)
+    return f"{name}={_REDACTED}"
+
+
+def _redact_curl_user(m: re.Match) -> str:
+    flag, quote, user, password = m.groups()
+    if user.isdigit() and password.rstrip("'\"").isdigit():
+        return m.group(0)  # uid:gid, not a credential
+    close = quote if quote and password.endswith(quote) else ""
+    return f"{flag}{quote}{user}:{_REDACTED}{close}"
+
+
+def _redact_header(m: re.Match) -> str:
+    return f"{m.group(1)}{m.group(2)}{m.group(3) or ''}{_REDACTED}"
+
+
+def _redact_string_secrets(text: str) -> str:
+    """Credentials embedded in free text: URLs, ``KEY=value``, curl ``-u``,
+    ``Authorization:`` headers (RSEC2 T2)."""
+    text = _redact_url_password(text)
+    if "=" in text:
+        text = _ENV_INLINE_RE.sub(_redact_inline_env, text)
+    if ":" in text and _CURL_RE.search(text):
+        text = _CURL_USER_RE.sub(_redact_curl_user, text)
+    if ":" in text:
+        text = _HEADER_RE.sub(_redact_header, text)
+    return text
 
 
 def _redact_export_text(text: str, *, in_list: bool) -> str:
-    if in_list:
-        m = _ENV_ITEM_RE.match(text)
-        if m:
-            name, value = m.groups()
-            if value and _secret_key_name(name):
-                return f"{name}={_REDACTED}"
-            return f"{name}={_redact_url_password(value)}"
-    return _redact_url_password(text)
+    # A list item is one ``NAME=value`` whose value may hold spaces; a
+    # scalar is shell-ish text, so its assignments (``env2: "MYSQL_PWD=pw"``,
+    # ``export DB_PASSWORD=pw``) go through the inline rule (RSEC2 T2).
+    m = _ENV_ITEM_RE.match(text) if in_list else None
+    if m:
+        export, name, value = m.groups()
+        if value and _secret_key_name(name):
+            return f"{export}{name}={_REDACTED}"
+    return _redact_string_secrets(text)
 
 
 def _secret_key_name(key: str) -> bool:

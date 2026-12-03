@@ -128,6 +128,71 @@ class GrantRollback(unittest.TestCase):
         self.assertEqual(fake.entries, _BEFORE)
         self.assertEqual(len(sequences), 2)
 
+    def _admin_sequences(self, fake, answer):
+        """Run with the admin helper applying each sequence, then answering
+        *answer* (a callable of the sequence index) instead of its result."""
+        sequences = []
+
+        def admin(commands):
+            sequences.append(commands)
+            for command in commands:
+                fake.apply(command)
+            return answer(len(sequences) - 1)
+
+        with mock.patch.object(share_acl_svc.os, "getuid", return_value=-7), \
+                mock.patch.object(share_acl_svc.macos_admin, "run_admin_sequence",
+                                  side_effect=admin):
+            result = self._run(fake)
+        return result, sequences
+
+    def test_admin_timeout_runs_no_second_root_sequence(self):
+        # RSEC2 T4: on a sudo timeout only ``sudo`` is killed; the root shell
+        # may still be editing, so the index-based recovery must not run.
+        fake = _FakeAcl(self.path, _BEFORE)
+        timed_out = {"ok": False, "error": "failed", "message": "sudo timeout",
+                     "timed_out": True}
+        result, sequences = self._admin_sequences(fake, lambda i: dict(timed_out))
+        self.assertEqual(len(sequences), 1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "failed")
+        self.assertTrue(result["state_unknown"])
+        self.assertNotIn("restored", result)
+        self.assertIn("sudo timeout", result["message"])
+        self.assertIn("state unknown", result["message"])
+        self.assertIn("check the folder's ACL", result["message"])
+        # The grant failed in the fake, so the old entries are still gone:
+        # exactly what the operator is told to check.  Read-only afterwards.
+        self.assertFalse(any(c[1] == "+a#" for c in fake.calls if c[0] == share_acl_svc.CHMOD))
+        self.assertEqual(fake.calls[-1][0], share_acl_svc.LS)
+
+    def test_admin_timeout_with_the_grant_present_still_fails(self):
+        fake = _FakeAcl(self.path, _BEFORE, fail_grant=0)
+        timed_out = {"ok": False, "error": "failed", "message": "sudo timeout",
+                     "timed_out": True}
+        result, sequences = self._admin_sequences(fake, lambda i: dict(timed_out))
+        self.assertEqual(len(sequences), 1)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["state_unknown"])
+        self.assertIn("present now", result["message"])
+
+    def test_admin_non_timeout_failure_still_recovers(self):
+        fake = _FakeAcl(self.path, _BEFORE)
+        result, sequences = self._admin_sequences(
+            fake, lambda i: {"ok": False, "error": "failed", "message": "chmod: x"}
+            if i == 0 else {"ok": True})
+        self.assertEqual(len(sequences), 2)
+        self.assertTrue(result["restored"])
+        self.assertNotIn("state_unknown", result)
+        self.assertEqual(fake.entries, _BEFORE)
+
+    def test_unprivileged_timeout_still_recovers(self):
+        # The owner-run path kills its own chmod on timeout (no root shell
+        # left behind), so the L33 recovery keeps running there.
+        fake = _FakeAcl(self.path, _BEFORE)
+        result = self._run(fake)
+        self.assertTrue(result["restored"])
+        self.assertNotIn("state_unknown", result)
+
     def test_password_required_runs_no_rollback(self):
         fake = _FakeAcl(self.path, _BEFORE)
         with mock.patch.object(share_acl_svc.os, "getuid", return_value=-7), \

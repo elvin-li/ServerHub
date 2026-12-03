@@ -32,11 +32,13 @@ Mutations are deliberately narrow:
 from __future__ import annotations
 
 import errno
+import http.client
 import json
 import os
 import plistlib
 import re
 import shutil
+import socket
 import threading
 import time
 import urllib.error
@@ -109,7 +111,7 @@ def _set_read_timeout(resp, seconds: float) -> None:
     whose ``_sock`` is the (possibly TLS) socket; a stub without one is left
     alone.
     """
-    sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+    sock = _resp_socket(resp)
     settimeout = getattr(sock, "settimeout", None)
     if settimeout is None:
         return
@@ -117,6 +119,39 @@ def _set_read_timeout(resp, seconds: float) -> None:
         settimeout(max(0.01, seconds))
     except (OSError, ValueError):
         pass
+def _resp_socket(resp):
+    """The socket under *resp* (``fp.raw._sock``), or None for a stub."""
+    return getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+
+
+def _arm_stream_deadline(resp, seconds: float, fired: threading.Event):
+    """A started timer that shuts *resp*'s socket down after *seconds*.
+
+    The per-``recv`` timeout cannot bound one ``read1`` of a chunked body:
+    ``_read_next_chunk_size`` is a ``readline(65537)``, so a peer trickling
+    the chunk-size line one byte per timeout held a single read for up to
+    65 536 timeouts (RSEC2 T3).  ``shutdown`` from outside wakes that read
+    (EOF or an error); *fired* tells the reader the cut was ours.  None when
+    there is no socket to shut (a stub response).
+    """
+    sock = _resp_socket(resp)
+    shutdown = getattr(sock, "shutdown", None)
+    if shutdown is None:
+        return None
+
+    def cut():
+        fired.set()
+        try:
+            shutdown(socket.SHUT_RDWR)
+        except (OSError, ValueError):
+            pass
+
+    timer = threading.Timer(max(0.0, seconds), cut)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 CHAT_ROLES = frozenset({"user", "assistant", "system"})
 #: Unloading only frees memory; it should be near-instant but give it slack.
 UNLOAD_TIMEOUT = 30.0
@@ -1768,22 +1803,40 @@ def start_chat_stream(name: str, messages: list, num_predict: int = 128):
         # read timeout with no newline held a single call far past it.  Each
         # read is now one bounded ``read1`` (at most one ``recv``) with the
         # socket timeout lowered to the time left; lines are split here.
+        #
+        # A chunked body still hides a ``readline`` inside ``read1`` (the
+        # chunk-size line), so the wall deadline is also enforced from
+        # outside: a per-stream timer shuts the socket down when it passes.
         deadline = time.monotonic() + STREAM_DEADLINE
+        fired = threading.Event()
+        timer = _arm_stream_deadline(resp, STREAM_DEADLINE, fired)
         budget = MAX_STREAM_BYTES
         buf = bytearray()
         dropping = False  # inside an over-long line: discard up to its newline
         try:
             while True:
                 left = deadline - time.monotonic()
-                if budget <= 0 or left <= 0:
+                if budget <= 0 or left <= 0 or fired.is_set():
                     yield _STREAM_CUT
                     break
                 _set_read_timeout(resp, min(GENERATE_TIMEOUT, left))
                 try:
                     chunk = resp.read1(_STREAM_READ)
                 except TimeoutError:  # socket.timeout is this on 3.10+
-                    if time.monotonic() < deadline:
+                    if time.monotonic() < deadline and not fired.is_set():
                         raise  # a real GENERATE_TIMEOUT silence, as before
+                    yield _STREAM_CUT
+                    break
+                except (OSError, ValueError, http.client.HTTPException):
+                    # The deadline timer shut the socket under this read
+                    # (IncompleteRead / EBADF / a bad chunk-size line).
+                    if not fired.is_set():
+                        raise
+                    yield _STREAM_CUT
+                    break
+                if fired.is_set():
+                    # EOF or a partial read caused by our own shutdown: the
+                    # reply did not end, it was cut.
                     yield _STREAM_CUT
                     break
                 if not chunk:
@@ -1807,6 +1860,8 @@ def start_chat_stream(name: str, messages: list, num_predict: int = 128):
                     elif len(line) <= MAX_NDJSON_LINE:
                         yield line
         finally:
+            if timer is not None:
+                timer.cancel()
             try:
                 resp.close()
             except _CONTROL_FLOW:
