@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from hub import cloudflared_svc, native_catalog, nginx_svc
-from tests.test_backend_message_keys import DICT, PLACEHOLDER, PREFIX, I18N, LOCALES, dictionary_group  # noqa: F401
+from tests.test_backend_message_keys import DICT, PLACEHOLDER, PREFIX
 
 OPS = ("nginx_", "cf_", "nc_")
 REAL_LAUNCHCTL_LOAD = native_catalog._launchctl_load

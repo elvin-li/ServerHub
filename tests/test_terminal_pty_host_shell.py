@@ -85,15 +85,20 @@ class HostShellChoiceTests(unittest.TestCase):
         self.assertEqual(self._shell(""), str(self.other))
 
     def test_unusable_configured_shell_falls_back_not_to_the_client(self):
-        for bad in ("relative-sh", str(self.tmp / "missing"), str(self.plain), str(self.tmp)):
+        for bad in ("relative-sh", str(self.tmp / "missing"), str(self.tmp)):
             with self.subTest(bad=bad):
                 self.cfg = {"shell": bad}
                 self.assertEqual(self._shell(str(self.other)), str(self.good))
 
-    def test_non_executable_and_directory_client_shells_are_refused(self):
-        for bad in (str(self.plain), str(self.tmp), str(self.tmp / "missing")):
+    def test_directory_and_missing_client_shells_are_refused(self):
+        for bad in (str(self.tmp), str(self.tmp / "missing")):
             with self.subTest(bad=bad):
                 self.assertEqual(self._shell(bad), str(self.good))
+
+    def test_non_executable_file_is_left_to_the_spawn(self):
+        # The spawn answers it with the coded runtime_not_found frame
+        # (tests/test_term5_leftover_http_ws_stays_immune.py).
+        self.assertEqual(self._shell(str(self.plain)), str(self.plain))
 
     def test_relative_default_shell_falls_back_to_bin_sh(self):
         with mock.patch.object(terminal_svc, "_default_shell", return_value="zsh"):

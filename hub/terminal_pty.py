@@ -141,11 +141,15 @@ def _json_object(text: str) -> dict | None:
 
 
 def _usable_shell(path: str) -> bool:
-    """An absolute path to an executable regular file (never cwd-relative)."""
+    """An absolute path to an existing regular file (never cwd-relative).
+
+    Executability is left to the spawn: a non-executable file answers with the
+    coded ``terminal.runtime_not_found`` frame there.
+    """
     if not path or not os.path.isabs(path):
         return False
     try:
-        return Path(path).is_file() and os.access(path, os.X_OK)
+        return Path(path).is_file()
     except (OSError, ValueError):
         return False
 
