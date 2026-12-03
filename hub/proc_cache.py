@@ -143,7 +143,7 @@ def ps_lines(force: bool = False) -> tuple[str, ...]:
 invalidate_processes = _ps_table.invalidate  # type: ignore[attr-defined]
 
 
-def ps_pid_commands(force: bool = False) -> tuple[tuple[int, str], ...]:
+def ps_pid_commands(force: bool = False, *, strict: bool = False):
     """``(pid, command)`` rows from the shared ``ps aux`` table.
 
     ``sensors_svc``, ``wireguard_wstunnel`` and ``cloudflared_svc.stop`` each
@@ -152,8 +152,15 @@ def ps_pid_commands(force: bool = False) -> tuple[tuple[int, str], ...]:
     cached for the same request.  The 11-column ``aux`` layout is the
     contract: a short fixture that is only ``USER PID COMMAND`` is not a
     process table.
+
+    ``strict=True`` answers ``None`` instead of ``()`` when the table could not
+    be read (a `ps aux` timeout, or the probe hold in :mod:`hub.util` after
+    one).  `ps` prints a header on success, so an empty table is never a real
+    reading, and a liveness reader must not take it as "nothing is running".
     """
     lines = ps_lines(force=force)
+    if not lines and strict:
+        return None
     if len(lines) < 2:
         return ()
     rows: list[tuple[int, str]] = []

@@ -98,15 +98,24 @@ def _absolute_needle(value) -> str:
     return text
 
 
-def _pids_with_command_prefix(prefix: str) -> list[int]:
+def _table(strict: bool):
+    """Process rows; ``None`` when *strict* and the table could not be read."""
+    if strict:
+        return ps_pid_commands(strict=True)
+    return ps_pid_commands()
+
+
+def _pids_with_command_prefix(prefix: str, strict: bool = False):
     if not prefix:
         return []
     try:
-        rows = ps_pid_commands()
+        rows = _table(strict)
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        return []
+        return None if strict else []
+    if rows is None:
+        return None if strict else []
     found: list[int] = []
     seen: set[int] = set()
     for pid, cmd in rows:
@@ -140,12 +149,16 @@ def _program_arguments(arguments) -> list[str]:
     return out
 
 
-def pids_for_argv(arguments) -> list[int]:
+def pids_for_argv(arguments, *, strict: bool = False):
     """PIDs matching launchd ``ProgramArguments``.
 
     Joined arguments are a command-line prefix, so
     ``["/bin/zsh", "/tmp/job.sh"]`` does not match a login ``zsh``.  A
     single absolute path uses :func:`pids_for_exe` (exact argv0).
+
+    ``strict=True`` answers ``None`` when the process table could not be read
+    (a `ps aux` timeout or its probe hold), so the caller can say "unknown"
+    rather than "no such process".
     """
     args = _program_arguments(arguments)
     if not args:
@@ -153,22 +166,24 @@ def pids_for_argv(arguments) -> list[int]:
     if not _absolute_needle(args[0]):
         return []
     if len(args) == 1:
-        return pids_for_exe(args[0])
+        return _pids_with_command_prefix(_absolute_needle(args[0]), strict)
     # Prefer the full ProgramArguments prefix.  If nothing matches, accept a
     # process whose COMMAND is exactly argv0 (no extra args).  Baidu Netdisk's
     # agent lists ``--hidden`` while the live helper often runs bare; do NOT
     # use pids_for_exe here — that would also match ``cloudflared --version``
     # when the agent asked for ``cloudflared tunnel run``.
-    found = _pids_with_command_prefix(" ".join(args))
-    if found:
+    found = _pids_with_command_prefix(" ".join(args), strict)
+    if found is None or found:
         return found
     argv0 = args[0]
     try:
-        rows = ps_pid_commands()
+        rows = _table(strict)
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        return []
+        return None if strict else []
+    if rows is None:
+        return None if strict else []
     out: list[int] = []
     seen: set[int] = set()
     for pid, cmd in rows:

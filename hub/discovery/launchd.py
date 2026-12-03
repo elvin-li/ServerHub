@@ -205,6 +205,8 @@ _ORIG_LAUNCHCTL_TABLE = launchctl_table
 
 #: Detail for a row whose launchd state could not be read this pass.
 _LISTING_UNAVAILABLE = "launchd state unavailable (launchctl list failed or timed out)"
+#: Detail for a row whose orphan check could not read the process table.
+_PS_UNAVAILABLE = "process state unavailable (ps aux failed or timed out)"
 
 
 def _launchctl_table_and_health():
@@ -389,6 +391,7 @@ def discover_launchd():
         )
         pid, last = table.get(label, (None, None))
         loaded, running = pid is not None, pid not in (None, "-")
+        ps_unavailable = False
         plist_disabled = bool(pl.get("Disabled"))
 
         # App-managed helpers (e.g. Baidu Netdisk) hold a singleton outside
@@ -407,10 +410,15 @@ def discover_launchd():
             and arguments
         ):
             try:
-                orphans = pids_for_argv(arguments)
+                orphans = pids_for_argv(arguments, strict=True)
             except _CONTROL_FLOW:
                 raise
             except BaseException:
+                orphans = []
+            if orphans is None:
+                # `ps aux` timed out or is held after a timeout: the helper
+                # may well be running, so this row is unknown, not down.
+                ps_unavailable = True
                 orphans = []
             if orphans:
                 pid = str(orphans[0])
@@ -468,6 +476,7 @@ def discover_launchd():
             "label": label, "ov": ov, "pl": pl, "interval": interval,
             "launchservices_open": launchservices_open, "pid": pid, "last": last,
             "loaded": loaded, "running": running, "port": port,
+            "ps_unavailable": ps_unavailable,
             "detected": detected, "url": url, "name": name, "group": group,
             "sig": sig,
         })
@@ -597,6 +606,11 @@ def discover_launchd():
             # next sweep with a real listing decides, so a slow host does not
             # page every agent at once and a real outage still alerts.
             state, detail = "unknown", _LISTING_UNAVAILABLE
+        elif ctx.get("ps_unavailable") and state == "down":
+            # Same rule for the process table the orphan check reads: a held
+            # or timed-out `ps aux` is no reading, and paging every
+            # app-managed helper for it is a false outage.
+            state, detail = "unknown", _PS_UNAVAILABLE
         if url and "open" not in actions:
             actions = list(actions) + ["open"]
 
