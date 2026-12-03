@@ -26,6 +26,9 @@ DEPLOY = BASE / "deploy"
 
 _SUDO_SHIM = """#!/bin/bash
 printf 'sudo %s\\n' "$*" >> "$SHIM_LOG"
+if [ -n "${FAKE_SUDO_FAIL_PREFIX:-}" ] && [[ "$*" == "$FAKE_SUDO_FAIL_PREFIX"* ]]; then
+  exit 1
+fi
 if [ "$1" = visudo ]; then
   shift
   exec visudo "$@"
@@ -168,6 +171,42 @@ class InstallSudoersRuns(unittest.TestCase):
         )
         self.assertNotIn("verify-stub-ran", proc.stdout,
                          "the rule audit must not run on a rolled-back policy")
+
+    # ── pinned binaries are replaced atomically ──────────────────────────────
+
+    def test_pinned_binaries_are_copied_aside_then_renamed_into_place(self):
+        proc = self.run_script(self.checkout())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        calls = self.sudo_calls()
+        pinned = "/usr/local/libexec/serverhub"
+        for tool in ("smartctl", "wg"):
+            final = f"{pinned}/{tool}"
+            for call in calls:
+                if call.startswith(("cp ", "chown ", "chmod ")) or "/bin/cp" in call:
+                    self.assertFalse(call.endswith(f" {final}"),
+                                     f"{call!r} writes the final path in place")
+            copies = [c for c in calls if "cp -L" in c and f"{pinned}/.{tool}.new." in c]
+            self.assertEqual(len(copies), 1, calls)
+            tmp = copies[0].split()[-1]
+            moves = [i for i, c in enumerate(calls) if c.endswith(f"mv -f {tmp} {final}")]
+            self.assertEqual(len(moves), 1, calls)
+            prep = [i for i, c in enumerate(calls)
+                    if c.endswith(f" {tmp}") and ("chown" in c or "chmod" in c)]
+            self.assertEqual(len(prep), 2, "owner and mode are set before the rename")
+            self.assertLess(max(prep), moves[0])
+            self.assertLess(calls.index(copies[0]), min(prep))
+
+    def test_a_failed_pinned_copy_removes_the_partial_file_and_stops(self):
+        proc = self.run_script(self.checkout(), FAKE_SUDO_FAIL_PREFIX="/bin/cp -L")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("could not install the pinned copy", proc.stderr)
+        calls = self.sudo_calls()
+        self.assertTrue(any(c.startswith("/bin/rm -f /usr/local/libexec/serverhub/.")
+                            for c in calls), calls)
+        self.assertFalse(any(c.startswith("install -m 0440") for c in calls),
+                         "the policy must not be installed after a failed pin")
+        self.assertEqual(self.staged_leftovers(), [])
+
 
     def test_a_valid_install_runs_the_audit_and_does_not_roll_back(self):
         proc = self.run_script(self.checkout())
