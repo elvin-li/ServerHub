@@ -458,6 +458,7 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, jsonText, recGet } from '../lib/finite'
+import { backendText } from '../lib/backendText'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -876,8 +877,11 @@ function softText(j, fallbackKey = 'common.fail') {
     const translated = t(key, asRecord(recGet(rec, 'params')))
     if (translated !== key) return translated
   }
-  return finiteText(recGet(rec, 'message'), '') || t(fallbackKey)
+  return finiteText(msgText(rec), '') || t(fallbackKey)
 }
+
+// `message` in the page language when the result carries `message_key` + `params`.
+const msgText = (rec) => backendText(t)(rec, 'message')
 
 let appsDataGeneration = 0
 let pageAlive = true
@@ -960,7 +964,7 @@ async function runAutostartNow() {
   try {
     const result = asRecord(await runAppAutostartNow())
     if (!stillOnApps(generation)) return
-    toast(result.ok ? '✅ ' + (finiteText(result.message, '') || t('common.ok')) : '❌ ' + softText(result))
+    toast(result.ok ? '✅ ' + (finiteText(msgText(result), '') || t('common.ok')) : '❌ ' + softText(result))
     // This starts every autostart-enabled app, so the table it was launched from
     // is immediately out of date. Nothing reloaded it before: the 15s poll only
     // covers the Managed tab, so the Autostart rows kept their pre-run "stopped"
@@ -1127,7 +1131,7 @@ async function cfLogin() {
   try {
     const result = await startCloudflareLogin()
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     if (result.login_url) {
       cfStatus.value = { ...cfStatus.value, login_url: result.login_url, login_pending: true }
       startCfLoginPolling()
@@ -1152,7 +1156,7 @@ async function cfStartSelected() {
   try {
     const result = await startCloudflareTunnel(cfSelectedTunnel.value)
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     toast(result.ok ? '✅ ' + t('apps.tunnel_started', { name: finiteText(cfSelectedTunnel.value) }) : '❌ ' + softText(result))
     // cfRefresh() writes `cfStatus`, loadManaged() writes `managed`; the tunnel
     // action above already committed, so neither read depends on the other.
@@ -1174,7 +1178,7 @@ async function cfStartToken() {
   try {
     const result = await startCloudflareToken(cfToken.value, cfSelectedTunnel.value || 'token')
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     toast(result.ok ? '✅ ' + t('apps.token_tunnel_started') : '❌ ' + softText(result))
     cfToken.value = ''
     // cfRefresh() writes `cfStatus`, loadManaged() writes `managed`; the tunnel
@@ -1198,7 +1202,7 @@ async function cfStop() {
   try {
     const result = await stopCloudflare()
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     toast(result.ok ? '✅ ' + t('apps.stopped') : '❌ ' + softText(result))
     // cfRefresh() writes `cfStatus`, loadManaged() writes `managed`; the tunnel
     // action above already committed, so neither read depends on the other.
@@ -1217,7 +1221,7 @@ async function cfRestart() {
   try {
     const result = await restartCloudflare()
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     toast(result.ok ? '✅ ' + t('apps.restarted') : '❌ ' + softText(result))
     // cfRefresh() writes `cfStatus`, loadManaged() writes `managed`; the tunnel
     // action above already committed, so neither read depends on the other.
@@ -1237,7 +1241,7 @@ async function cfCreate() {
   try {
     const result = await createCloudflareTunnel(cfNewName.value)
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     if (result.ok) {
       cfSelectedTunnel.value = cfNewName.value
       cfNewName.value = ''
@@ -1259,7 +1263,7 @@ async function cfRouteDns() {
   try {
     const result = await routeCloudflareDns(cfSelectedTunnel.value, cfDnsHost.value)
     if (!stillOnApps(generation)) return
-    cfMsg.value = result.ok ? '✅ ' + (finiteText(result.message, '') || '') : '❌ ' + softText(result)
+    cfMsg.value = result.ok ? '✅ ' + (finiteText(msgText(result), '') || '') : '❌ ' + softText(result)
     toast(result.ok ? '✅ ' + t('apps.dns_bound') : '❌ ' + softText(result))
   } catch (e) {
     if (!stillOnApps(generation)) return
@@ -1692,7 +1696,7 @@ async function doInstall() {
   try {
     const r = asRecord(await installCatalog(installTpl.value.id, installVars.value))
     if (!stillOnApps(generation)) return
-    installLog.value = (recGet(r, 'ok') ? '✅ ' : '❌ ') + (finiteText(recGet(r, 'message'), '') || '') + (finiteText(recGet(r, 'path'), '') ? `\n→ ${finiteText(recGet(r, 'path'))}` : '')
+    installLog.value = (recGet(r, 'ok') ? '✅ ' : '❌ ') + (finiteText(msgText(r), '') || '') + (finiteText(recGet(r, 'path'), '') ? `\n→ ${finiteText(recGet(r, 'path'))}` : '')
     if (finiteText(recGet(r, 'notes'), '')) installLog.value += `\n\n${finiteText(recGet(r, 'notes'))}`
     const url = finiteText(recGet(r, 'url'), '') || finiteText(recGet(r, 'url_hint'), '')
     if (url) installUrl.value = url
@@ -1706,7 +1710,7 @@ async function doInstall() {
     // a pkg-based cask, for instance, explains that brew cannot be elevated and
     // prints the command to run on the Mac instead. The full text is right there
     // in installLog; a five-line toast just hides the rest of the page.
-    toast(recGet(r, 'ok') ? `✅ ${finiteText(recGet(installTpl.value, 'name'))}` : '❌ ' + firstLine(recGet(r, 'message')))
+    toast(recGet(r, 'ok') ? `✅ ${finiteText(recGet(installTpl.value, 'name'))}` : '❌ ' + firstLine(msgText(r)))
     if (recGet(r, 'ok')) {
       // Three independent re-reads after a successful install: catalog, managed
       // list and stacks. refresh() was already fire-and-forget here.
@@ -1742,7 +1746,7 @@ async function doUninstall(tpl) {
   try {
     const r = asRecord(await uninstallCatalog(tpl.id, { remove_data: removeData }))
     if (!stillOnApps(generation)) return
-    toast(r.ok ? `✅ ${t('apps.uninstalled')} ${finiteText(recGet(tpl, 'name'))}` : '❌ ' + firstLine(r.message))
+    toast(r.ok ? `✅ ${t('apps.uninstalled')} ${finiteText(recGet(tpl, 'name'))}` : '❌ ' + firstLine(msgText(r)))
     if (r.message && !r.ok) {
       // show detail in console-friendly toast only; full msg may be long
     }

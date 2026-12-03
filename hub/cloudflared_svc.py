@@ -22,6 +22,7 @@ from pathlib import Path
 
 from hub import cli_args, secure_io
 from hub.errors import api_error
+from hub.msg_i18n import text_keys
 from hub.paths import AGENTS_DIR, BREW, user_home
 from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
 from hub.proc_cache import invalidate_processes, ps_lines, ps_pid_commands
@@ -1063,7 +1064,9 @@ def _start_new_token(token: str) -> dict:
         return r
     note = "the previous token was kept; Restart brings the previous tunnel back"
     msg = _as_text(r.get("message") or "")
-    return {**r, "message": f"{msg} ({note})" if msg else note}
+    # The key described the old text; this message is a different one.
+    kept = {k: v for k, v in r.items() if k not in ("message_key", "params")}
+    return {**kept, "message": f"{msg} ({note})" if msg else note}
 
 
 def _launch_env() -> dict[str, str]:
@@ -1231,7 +1234,8 @@ def _launchctl_bootstrap() -> dict:
     _launchctl_bootout()
     time.sleep(0.4)
     if not _path_is_file(PLIST):
-        return {"ok": False, "message": f"Missing {PLIST}"}
+        return {"ok": False, "message": f"Missing {PLIST}",
+                **text_keys("cf_plist_missing", plist=PLIST)}
     rc, out, err = sh(
         ["/bin/launchctl", "bootstrap", f"gui/{uid}", str(PLIST)],
         timeout=20,
@@ -1262,7 +1266,8 @@ def _launchctl_bootstrap() -> dict:
             break
         time.sleep(0.4)
     if running:
-        return {"ok": True, "message": msg or "Started"}
+        return {"ok": True, "message": msg or "Started",
+                **({} if msg else text_keys("cf_started"))}
     if _safe_isinstance(info, dict) and info.get("answered") is False:
         # launchd never answered the poll (every `launchctl print` timed out),
         # so nothing says the job failed.  Booting it out here unloaded tunnels
@@ -1275,6 +1280,7 @@ def _launchctl_bootstrap() -> dict:
                 "launchd did not answer while the tunnel was starting; it was left "
                 f"loaded. Check the status again in a moment, or {LOG_FILE}."
             ),
+            **text_keys("cf_launchd_no_answer", log_file=LOG_FILE),
         }
     reason = _start_failure_reason(info)
     _launchctl_bootout()
@@ -1381,6 +1387,7 @@ def login_start() -> dict:
             "ok": True,
             "already": True,
             "message": f"Already logged in ({CERT})",
+            **text_keys("cf_login_already", cert=CERT),
             "logged_in": True,
         }
     _ensure_dirs()
@@ -1389,6 +1396,7 @@ def login_start() -> dict:
         return {
             "ok": False,
             "message": "Could not stop the previous login process; try again later",
+            **text_keys("cf_login_stop_failed"),
             "logged_in": False,
             "login_pending": True,
         }
@@ -1435,6 +1443,7 @@ def login_start() -> dict:
         return {
             "ok": False,
             "message": "Could not start cloudflared login: " + (_as_text(e) or "error"),
+            **text_keys("cf_login_start_failed", error=_as_text(e) or "error"),
             "logged_in": False,
         }
     _login_proc = proc
@@ -1454,6 +1463,7 @@ def login_start() -> dict:
         return {
             "ok": False,
             "message": "Login process started but no output was captured",
+            **text_keys("cf_login_no_output"),
             "login_pending": True,
         }
     while time.monotonic() < deadline:
@@ -1503,14 +1513,17 @@ def login_start() -> dict:
             return {
                 "ok": False,
                 "message": "Login process started but no URL was found; check the login log or run cloudflared tunnel login in a local browser session",
+                **text_keys("cf_login_no_url"),
                 "login_pending": True,
                 "log": buf[-1500:],
             }
         _close_login_proc()
-        return {"ok": False, "message": "Login failed\n" + buf[-1500:]}
+        return {"ok": False, "message": "Login failed\n" + buf[-1500:],
+                **text_keys("cf_login_failed", output=buf[-1500:])}
     return {
         "ok": True,
         "message": "Open the link below in a browser and authorize with your Cloudflare account (a phone or another computer works too)",
+        **text_keys("cf_login_open_link"),
         "login_url": url,
         "login_pending": True,
         "logged_in": False,
@@ -1531,6 +1544,7 @@ def login_poll() -> dict:
             "ok": stopped,
             "logged_in": True,
             "message": "Login successful" if stopped else "Login successful, but cleaning up the login process failed; try again later",
+            **text_keys("cf_login_ok" if stopped else "cf_login_ok_cleanup_failed"),
         }
     # Never a plain open()+read(): a FIFO planted at login.url used to park
     # this poll endpoint forever (see _read_login_url).
@@ -1541,6 +1555,7 @@ def login_poll() -> dict:
         "login_pending": _login_process_pending(),
         "login_url": url,
         "message": "Waiting for the browser to finish authorization…",
+        **text_keys("cf_login_waiting"),
     }
 
 
@@ -1639,6 +1654,7 @@ def stop() -> dict:
     return {
         "ok": not running,
         "message": "Stopped" if not running else "Stop signal sent; the process may still be exiting",
+        **text_keys("cf_stopped" if not running else "cf_stop_signal_sent"),
         "running": running,
     }
 
@@ -1663,7 +1679,8 @@ def restart() -> dict:
         })
     if name and _logged_in():
         return start_with_tunnel(name)
-    return {"ok": False, "message": "Nothing to restart: pick a tunnel or paste a token and start it first"}
+    return {"ok": False, "message": "Nothing to restart: pick a tunnel or paste a token and start it first",
+            **text_keys("cf_nothing_to_restart")}
 
 
 def route_dns(tunnel: str, hostname: str) -> dict:
@@ -1760,6 +1777,7 @@ def uninstall_service() -> dict:
         return {
             "ok": False,
             "message": "The tunnel is still running; nothing was removed. Stop it and retry.",
+            **text_keys("cf_still_running"),
             "running": True,
         }
     login_stopped = _terminate_login_process()

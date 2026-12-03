@@ -251,7 +251,7 @@ async function testConf() {
   try {
     const j = asRecord(await testNginx())
     if (!pageAlive) return
-    msg.value = text(recGet(j, 'message'))
+    msg.value = text(backendMsg(j, 'message'))
     toast(recGet(j, 'ok') ? '✅ ' + t('sites.conf_valid') : '❌ ' + t('sites.conf_invalid'))
   } catch (e) {
     if (!pageAlive) return
@@ -267,7 +267,7 @@ async function reloadConf() {
   try {
     const j = asRecord(await reloadNginx())
     if (!pageAlive) return
-    msg.value = text(recGet(j, 'message'))
+    msg.value = text(backendMsg(j, 'message'))
     toast(recGet(j, 'ok') ? '✅ ' + t('common.reloaded') : '❌ ' + t('common.reload_failed'))
     void load(true)
   } catch (e) {

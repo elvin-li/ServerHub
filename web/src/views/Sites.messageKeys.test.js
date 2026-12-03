@@ -34,7 +34,7 @@ const PAYLOAD = {
       id: 'k3', name: 'unknown.example.com', source: 'cloudflared', status: 'ok', actions: [],
       detail: 'service hello_world', detail_key: 'bemsg.no_such_entry', params: { service: 'hello_world' },
     },
-    { id: 'k4', name: 'old.example.com', source: 'nginx', status: 'ok', detail: 'HTTP 200', actions: [] },
+    { id: 'k4', name: 'old.example.com', source: 'nginx', status: 'ok', detail: 'HTTP 200', actions: ['reload'] },
   ],
   sources: [],
 }
@@ -53,6 +53,7 @@ async function rows(locale) {
 
 afterEach(async () => {
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
   await setLocale('en')
 })
 
@@ -79,5 +80,19 @@ describe('Sites detail text', () => {
     await w.find('input[type="search"], input[type="text"]').setValue('套接字')
     expect(w.findAll('[data-test="site-row"]')).toHaveLength(1)
     w.unmount()
+  })
+
+  it('shows the nginx reload answer in the page language, tool output kept', async () => {
+    for (const [locale, text] of [['en', 'Reloaded\nsyntax ok'], ['zh-CN', '已重载\nsyntax ok'], ['ja', '再読み込みしました\nsyntax ok']]) {
+      vi.stubGlobal('confirm', () => true)
+      const { w } = await rows(locale)
+      api.reloadNginx.mockResolvedValue({
+        ok: true, message: 'Reloaded\nsyntax ok', message_key: 'bemsg.nginx_reloaded', params: { output: 'syntax ok' },
+      })
+      await w.findAll('.toolbar button')[2].trigger('click')
+      await flushPromises()
+      expect(w.find('.sites-msg').text()).toBe(text)
+      w.unmount()
+    }
   })
 })

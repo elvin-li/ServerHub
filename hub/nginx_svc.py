@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from hub.adaptive import nginx_sites
 from hub.errors import api_error
 from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
+from hub.msg_i18n import text_keys
 from hub.paths import NGINX as NGINX_BIN
 from hub.paths import user_home
 from hub.status import invalidate_status
@@ -679,6 +680,7 @@ def reload_nginx() -> dict:
         return {
             "ok": False,
             "message": "Invalid configuration; not reloaded\n" + probe_msg,
+            **text_keys("nginx_invalid_not_reloaded", output=probe_msg),
         }
     rc, out, err = _sh_triple(
         [NGINX_BIN, "-c", _conf_arg(), "-s", "reload"], timeout=15,
@@ -699,4 +701,5 @@ def reload_nginx() -> dict:
             or _sh_message(err2, out2, probe_msg or "kickstart"),
         }
     _invalidate_quietly(invalidate_status)
-    return {"ok": True, "message": "Reloaded\n" + probe_msg}
+    return {"ok": True, "message": "Reloaded\n" + probe_msg,
+            **text_keys("nginx_reloaded", output=probe_msg)}

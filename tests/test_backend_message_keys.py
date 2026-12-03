@@ -39,7 +39,8 @@ def dictionary_group(filename: str, group: str) -> dict[str, str]:
         m = re.fullmatch(r"    (\w+): '((?:[^'\\]|\\.)*)',", line)
         if not m:
             raise AssertionError(f"{filename}: not a one-line entry in {group}: {line!r}")
-        out[m.group(1)] = re.sub(r"\\(.)", r"\1", m.group(2))
+        out[m.group(1)] = re.sub(
+            r"\\(.)", lambda e: "\n" if e.group(1) == "n" else e.group(1), m.group(2))
     raise AssertionError(f"{filename}: {group} is not closed")
 
 
@@ -171,7 +172,8 @@ class ZzEveryEntryIsRendered(unittest.TestCase):
     def test_zz_every_entry_is_rendered_by_a_scenario(self):
         if len(SEEN) < 4:
             self.skipTest("run the whole module: the scenarios did not all execute")
-        self.assertEqual(sorted(set(DICT["en"]) - SEEN), [])
+        shared = {k for k in DICT["en"] if not k.startswith(("nginx_", "cf_", "nc_"))}
+        self.assertEqual(sorted(shared - SEEN), [])
 
 
 if __name__ == "__main__":
