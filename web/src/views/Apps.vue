@@ -545,7 +545,7 @@
               :checked="!!recGet(detail, 'autostart')"
               :disabled="busy"
               :aria-label="t('apps.col_autostart')"
-              @change="toggleManagedAutostart({ id: recGet(detail, 'id'), kind: recGet(detail, 'kind'), autostart_id: recGet(detail, 'autostart_id'), source_id: recGet(detail, 'source_id') }, $event)"
+              @change="toggleManagedAutostart({ id: recGet(detail, 'id'), name: recGet(detail, 'name'), kind: recGet(detail, 'kind'), autostart_id: recGet(detail, 'autostart_id'), source_id: recGet(detail, 'source_id') }, $event)"
             />
             <span>{{ t('apps.autostart_help') }}</span>
           </div>
@@ -1295,20 +1295,24 @@ async function loadAutostart(force = false) {
   }
 }
 
+/** Resolves true only when the server accepted the change. */
 async function setAutostartItem(it, enabled) {
   const key = enabled ? 'apps.confirm_autostart_on' : 'apps.confirm_autostart_off'
-  if (!confirm(t(key, { name: finiteText(recGet(it, 'name')) }))) return
+  if (!confirm(t(key, { name: finiteText(recGet(it, 'name')) }))) return false
   const generation = appsDataGeneration
   busy.value = true
   try {
     const result = asRecord(await setAppAutostart(it.id, enabled))
-    if (!stillOnApps(generation)) return
-    toast(result.ok !== false ? `✅ ${enabled ? t('apps.auto_on') : t('apps.auto_off')} · ${finiteText(recGet(it, 'name'))}` : '❌ ' + softText(result))
+    if (!stillOnApps(generation)) return false
+    const ok = result.ok !== false
+    toast(ok ? `✅ ${enabled ? t('apps.auto_on') : t('apps.auto_off')} · ${finiteText(recGet(it, 'name'))}` : '❌ ' + softText(result))
     // Disjoint state (`autostart` vs `managed`) re-read after the same write.
     await Promise.all([loadAutostart(true), loadManaged(true)])
+    return ok
   } catch (e) {
-    if (!stillOnApps(generation)) return
+    if (!stillOnApps(generation)) return false
     toast('❌ ' + finiteText(e.message))
+    return false
   } finally {
     if (stillOnApps(generation)) busy.value = false
   }
@@ -1363,8 +1367,13 @@ async function toggleManagedAutostart(it, enabled) {
   busy.value = true
   try {
     // Prefer dedicated autostart_id (brew:xxx) when present
+    // The drawer's switch reads `detail`, which no list reload touches; this
+    // path used to return before updating it, so the switch snapped back.
     if (it.autostart_id) {
-      const r = asRecord(await setAutostartItem({ id: it.autostart_id, name: it.name }, enabled))
+      const ok = await setAutostartItem({ id: it.autostart_id, name: it.name }, enabled)
+      if (ok && stillOnApps(generation) && detail.value?.id === it.id) {
+        detail.value = { ...detail.value, autostart: enabled }
+      }
       return
     }
     const result = asRecord(await manageApp(it.id, enabled ? 'autostart_on' : 'autostart_off'))
