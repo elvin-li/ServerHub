@@ -1328,7 +1328,7 @@ def _post(url: str, payload: dict, headers: dict | None = None) -> dict:
         # POST /api/alerts/test and the alert sweep used to 500.
         body = json.dumps(_json_safe(payload), default=str, allow_nan=False).encode()
     except (TypeError, ValueError, OverflowError, RecursionError) as e:
-        return {"ok": False, "message": exc_detail(e)}
+        return {"ok": False, "message": exc_detail(e, _UNCUT)}
     # One DNS lookup.  Connecting via the hostname would resolve again
     # and could land on a metadata A record that was not in this answer.
     peer = notify_connect_peer(host) if host else None
@@ -1349,7 +1349,7 @@ def _post(url: str, payload: dict, headers: dict | None = None) -> dict:
                 "body": r.read(200).decode(errors="replace"),
             }
     except RedirectRefused as e:
-        return {"ok": False, "message": exc_detail(e)}
+        return {"ok": False, "message": exc_detail(e, _UNCUT)}
     except urllib.error.HTTPError as e:
         try:
             detail = e.read(200).decode(errors="replace")
@@ -1364,7 +1364,7 @@ def _post(url: str, payload: dict, headers: dict | None = None) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        return {"ok": False, "message": exc_detail(e)}
+        return {"ok": False, "message": exc_detail(e, _UNCUT)}
 
 
 def _recipients(raw) -> list[str]:
@@ -1431,7 +1431,7 @@ def _send_email(ch: dict, secrets: dict, title: str, message: str, **_) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        return {"ok": False, "message": exc_detail(e)}
+        return {"ok": False, "message": exc_detail(e, _UNCUT)}
     return {"ok": True, "message": f"sent to {len(to)} recipient(s)"}
 
 
@@ -1593,8 +1593,24 @@ def _secret_fragments(secrets) -> list[str]:
     return sorted(out, key=len, reverse=True)
 
 
+#: Senders hand back exception text this long; :func:`_send_via` redacts it
+#: and only then cuts it to :data:`MESSAGE_CAP`.  Cutting first (the old
+#: ``exc_detail(e)`` 200-character cap inside the sender) could split a
+#: secret, and the leading half no longer matched the redaction.
+_UNCUT = 4000
+MESSAGE_CAP = 200
+#: A text that ends in this many characters of a secret (an HTTP body read
+#: cut at 200 bytes) has that tail dropped too; shorter overlaps are prose.
+_SECRET_TAIL_MIN = 8
+
+
 def _redact(value, secrets):
-    """*value* with this channel's secrets cut out; non-text passes through."""
+    """*value* with this channel's secrets cut out; non-text passes through.
+
+    Whole fragments are replaced; a text that ends in the first
+    :data:`_SECRET_TAIL_MIN`+ characters of one (it was cut inside the
+    secret before it got here) loses that tail as well.
+    """
     if type(value) is str:
         text = value
     elif _isa(value, BaseException):
@@ -1603,9 +1619,15 @@ def _redact(value, secrets):
         return value
     if not text:
         return text
-    for frag in _secret_fragments(secrets):
+    frags = _secret_fragments(secrets)
+    for frag in frags:
         if frag in text:
             text = text.replace(frag, "[redacted]")
+    for frag in frags:
+        for k in range(min(len(frag) - 1, len(text)), _SECRET_TAIL_MIN - 1, -1):
+            if text.endswith(frag[:k]):
+                text = text[:-k] + "[redacted]"
+                break
     return text
 
 
@@ -1637,9 +1659,14 @@ def _send_via(sender, ch: dict, secrets: dict, title: str, message: str,
         "ok": _truthy(_mapping_get(res, "ok")),
         # Redacted: transport errors quote the request path (Telegram's is
         # /bot<token>/...), and this text is logged and returned to the API.
-        "message": _redact(_pick(_mapping_get(res, "message"),
-                                 _pick(_mapping_get(res, "body"), "")), secrets),
+        "message": _cap_text(_redact(_pick(_mapping_get(res, "message"),
+                                           _pick(_mapping_get(res, "body"), "")), secrets)),
     })
+
+
+def _cap_text(value):
+    """Cut redacted text to :data:`MESSAGE_CAP`; non-text passes through."""
+    return value[:MESSAGE_CAP] if type(value) is str else value
 
 
 def dispatch(title: str, message: str, *, level=None, event=None, channel_id: str | None = None) -> dict:
