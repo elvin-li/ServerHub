@@ -539,13 +539,20 @@ def list_services() -> list:
             continue
         status = _as_text(parts[1]).lower()
         state = _row_state(status)
+        rest = parts[2:]
+        exit_code = None
+        # An ``error`` row prints its exit status before the user column.
+        if status == "error" and rest and rest[0].isascii() and rest[0].isdigit() and len(rest[0]) <= 6:
+            exit_code = int(rest[0])
+            rest = rest[1:]
         items.append({
             "id": name,
             "name": name,
             "status": status or "unknown",
             "state": state,
-            "user": _json_safe(parts[2] if len(parts) > 2 else None),
+            "user": _json_safe(rest[0] if rest else None),
             "file": None,
+            "exit_code": exit_code,
             "actions": ["restart", "stop"] if state == "ok" else ["start"],
         })
     return items
