@@ -19,6 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from hub import __version__
 from hub import fast_json
+from hub.body_limit import BodyLimitMiddleware
 from hub import log_format as _log_format
 from hub.auth import require_auth
 from hub.config import cfg
@@ -401,6 +402,11 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+
+    # Innermost (added first): bodies are capped before FastAPI reads them,
+    # which it does ahead of require_auth.  Outer middleware still adds the
+    # security headers to its 413.
+    app.add_middleware(BodyLimitMiddleware)
 
     # Compress large JSON/text payloads (status/network/logs) to cut LAN transfer.
     # Level 6, not Starlette's default 9: compression runs on the event loop,

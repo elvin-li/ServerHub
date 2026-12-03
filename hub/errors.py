@@ -33,6 +33,7 @@ CODES: dict[str, tuple[int, str]] = {
     # ── auth ────────────────────────────────────────────────────────────────
     "auth.setup_required": (401, "administrator password is not set yet"),
     "auth.login_required": (401, "login required"),
+    "request.too_large": (413, "the request body is too large"),
     "auth.bad_credentials": (401, "incorrect username or password"),
     "auth.rate_limited": (429, "too many attempts, retry in {retry} seconds"),
     "auth.already_setup": (409, "administrator password is already set"),
