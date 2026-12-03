@@ -86,6 +86,39 @@ class SymlinkEntries(unittest.TestCase):
             files_svc.delete_path(str(self.root), "share")
         self.assertEqual(ctx.exception.detail["code"], "files.cannot_delete_root")
 
+    def test_a_link_under_the_filesystem_root_is_not_mapped_into_a_root(self):
+        # /tmp, /var and /etc are symlinks on macOS.  The link branch resolved
+        # the parent "/" through _resolve_safe, which maps "/" to the first
+        # root, so deleting "/tmp" removed <root>/tmp (security review R1).
+        same_name = self.root / "tmp"
+        same_name.mkdir()
+        (same_name / "keep.txt").write_text("k")
+        real_is_symlink = Path.is_symlink
+
+        def fake_is_symlink(p):
+            return str(p) == "/tmp" or real_is_symlink(p)
+
+        with mock.patch.object(Path, "is_symlink", fake_is_symlink):
+            with self.assertRaises(HTTPException):
+                files_svc.delete_path("/tmp")
+            with self.assertRaises(HTTPException):
+                files_svc.rename_path("/tmp", "moved")
+        self.assertTrue((same_name / "keep.txt").exists())
+        self.assertFalse((self.root / "moved").exists())
+
+    def test_a_relative_link_name_is_not_mapped_into_a_root(self):
+        # A relative name was tested for a link against the panel's working
+        # directory, then applied to <root>/<name>.
+        cwd = Path(tempfile.mkdtemp(prefix="serverhub-files-cwd-")).resolve()
+        self.addCleanup(shutil.rmtree, cwd, ignore_errors=True)
+        (cwd / "photos").symlink_to(self.outside)
+        old = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, old)
+        with self.assertRaises(HTTPException):
+            files_svc.delete_path("photos", "share")
+        self.assertTrue((self.root / "photos" / "2024" / "img.jpg").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
