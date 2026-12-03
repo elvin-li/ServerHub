@@ -222,6 +222,44 @@ class PfConfRenderTests(ScratchCase):
         self.assertEqual(rc, 1)
 
 
+class SudoersStepTests(ScratchCase):
+    """The sudoers step of install.sh must not undo a finished deploy."""
+
+    @staticmethod
+    def _step() -> str:
+        start = INSTALL.index("# Install / refresh sudoers rules")
+        end = INSTALL.index("# ── verify", start)
+        return INSTALL[start:end]
+
+    def _run_step(self, installer_body: str):
+        base = self.root / "checkout"
+        (base / "deploy").mkdir(parents=True)
+        installer = base / "deploy" / "install-sudoers.sh"
+        installer.write_text(installer_body)
+        installer.chmod(0o755)
+        script = "\n".join([
+            "set -euo pipefail",
+            f"BASE={str(base)!r}",
+            "say() { printf '==> %s\\n' \"$*\"; }",
+            "warn() { printf 'warn %s\\n' \"$*\" >&2; }",
+            self._step(),
+            "echo reached-the-health-check",
+        ])
+        return self.bash(script)
+
+    def test_a_failing_sudoers_install_warns_and_the_install_goes_on(self):
+        proc = self._run_step("#!/bin/bash\necho boom >&2\nexit 1\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("reached-the-health-check", proc.stdout)
+        self.assertIn("NOT installed", proc.stderr)
+
+    def test_a_good_sudoers_install_is_silent_about_problems(self):
+        proc = self._run_step("#!/bin/bash\nexit 0\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("NOT installed", proc.stderr)
+        self.assertIn("reached-the-health-check", proc.stdout)
+
+
 class UninstallRunTests(ScratchCase):
     def test_uninstall_clears_watchdog_state_and_stale_lock_dirs(self):
         """uninstall.sh run against shimmed launchctl/sudo and a scratch HOME."""

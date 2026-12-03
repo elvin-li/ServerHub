@@ -487,9 +487,18 @@ WGPLIST
 fi
 
 # Install / refresh sudoers rules for passwordless privileged operations
+# A failure here (sudo refused or not available non-interactively, an install
+# path the policy cannot carry) must not abort the install: by this point the
+# agents are loaded and the new web UI is published, and under `set -e` the exit
+# trap would roll the UI back to static.prev and skip the health check, leaving a
+# running panel on the old frontend.  The panel works without the rules; the
+# features that need them ask for a password, so say so loudly instead.
 if [[ -x "$BASE/deploy/install-sudoers.sh" ]]; then
   say "Installing sudoers rules"
-  "$BASE/deploy/install-sudoers.sh"
+  if ! "$BASE/deploy/install-sudoers.sh"; then
+    warn "the sudoers rules were NOT installed; features that need root (SMART, WireGuard) will ask for a password."
+    warn "  fix the cause above, then run: $BASE/deploy/install-sudoers.sh"
+  fi
 fi
 
 # ── verify ───────────────────────────────────────────────────────────────────
