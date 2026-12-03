@@ -49,6 +49,8 @@ vi.mock('../i18n', () => ({
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import Apps from './Apps.vue'
+// The dialog is an async chunk in Apps.vue; loading it up front lets flushPromises() settle it.
+import '../components/AppsDetailDrawer.vue'
 
 const ITEM = {
   id: 'native:native-redis', source_id: 'native-redis', kind: 'native', name: 'Redis',

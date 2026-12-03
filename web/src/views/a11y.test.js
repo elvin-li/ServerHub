@@ -12,6 +12,14 @@ import { resolve } from 'node:path'
 
 const SRC = resolve(__dirname, '..')
 
+// Apps.vue renders its detail drawer and two dialogs from async child components,
+// so a source check about "the Apps page" reads the parent and those children.
+const APPS_FILES = [
+  'views/Apps.vue', 'components/AppsDetailDrawer.vue',
+  'components/AppsInstallModal.vue', 'components/AppsRemoteModal.vue', 'lib/catalogRemote.js',
+]
+const readApps = () => APPS_FILES.map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
+
 function vueFiles() {
   // App.vue sits at the src root, not under views/ or components/, so scanning
   // only those two directories skipped the application shell entirely -- and
@@ -176,7 +184,7 @@ describe('control names', () => {
     const FILES = [
       'views/Login.vue', 'views/Account.vue', 'views/Users.vue', 'views/Settings.vue',
       'views/Shares.vue', 'views/Files.vue', 'views/PhotosHub.vue', 'views/WireGuard.vue',
-      'views/Compose.vue', 'views/Apps.vue', 'views/Containers.vue', 'views/Network.vue',
+      'views/Compose.vue', ...APPS_FILES, 'views/Containers.vue', 'views/Network.vue',
       'views/Tools.vue', 'views/Services.vue', 'views/Scheduler.vue', 'views/Maintenance.vue',
       'views/Brew.vue', 'views/Audit.vue', 'views/Logs.vue', 'views/Gateway.vue',
       'components/ScheduleJobForm.vue',
@@ -587,7 +595,7 @@ describe('backup and workload surface leftovers', () => {
     // listing, same fix as the Scheduler enable toggles. The detail drawer's
     // single switch keeps the plain label: the dialog is already named after
     // the app.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const named = apps.match(/:aria-label="t\('apps\.autostart_name',\s*\{\s*name:/g) || []
     expect(named.length, 'per-row autostart switches named after their app').toBe(3)
     const plain = apps.match(/:aria-label="t\('apps\.col_autostart'\)"/g) || []
@@ -598,7 +606,7 @@ describe('backup and workload surface leftovers', () => {
     // Both breakdowns are the only answer Refresh (and Run now) gives, and
     // they changed silently for a screen reader while the two sibling
     // .meta-count filter spans on the same page already carried role=status.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).toMatch(/class="meta-count" role="status" v-if="recGet\(managed, 'counts'\)"/)
     expect(apps).toMatch(/class="meta-count" role="status" v-if="recGet\(autostart, 'counts'\)"/)
     expect(apps).not.toMatch(/class="meta-count" v-if=/)
@@ -607,7 +615,7 @@ describe('backup and workload surface leftovers', () => {
   it('names each Apps docker restart-policy select after its container', () => {
     // Same column-of-identical-controls gap as the autostart switches: every
     // row's select was announced as "Restart policy".
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).toMatch(/:aria-label="t\('apps\.policy_name',\s*\{\s*name:/)
     expect(apps).not.toMatch(/:aria-label="t\('docker\.restart_policy'\)"/)
   })
@@ -629,8 +637,9 @@ describe('backup and workload surface leftovers', () => {
     // failure used to leave it silently blank — neither "not configured" nor
     // the overrides table rendered, so a dead read looked like a fresh
     // install once the toast faded.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
-    expect(apps).toMatch(/v-if="remoteError"[^>]*role="alert"/)
+    const apps = readApps()
+    expect(apps).toMatch(/:error="remoteError"/)
+    expect(apps).toMatch(/v-if="error"[^>]*role="alert"/)
     expect(apps).toMatch(/remoteError\.value = finiteText/)
   })
 
@@ -1027,7 +1036,7 @@ describe('timer lifecycle', () => {
       }
     }
     expect(offenders).toEqual([])
-    const apps = readFileSync(resolve(SRC, 'views', 'Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).toContain('cfPollGeneration')
     expect(apps).toMatch(/onUnmounted\s*\(\s*\(\)\s*=>\s*\{[\s\S]*stopCfLoginPolling\(\)/)
   })
@@ -1362,7 +1371,7 @@ describe('selected state', () => {
 
 describe('macos switch controls', () => {
   it('uses a capsule switch for autostart and sharing, not a green checkbox', () => {
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const shares = readFileSync(resolve(SRC, 'views/Shares.vue'), 'utf8')
     expect(apps).toContain('<MacSwitch')
     expect(apps).not.toMatch(/class="auto-toggle"[\s\S]{0,280}type="checkbox"/)
@@ -1536,7 +1545,7 @@ describe('operations polling and submission guards', () => {
 
   it('tears down action timers on Services and Apps job polls', () => {
     const services = readFileSync(resolve(SRC, 'views/Services.vue'), 'utf8')
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(services).toContain('for (const id of refreshTimers) clearTimeout(id)')
     expect(apps).toContain('function stopJobPolling()')
     expect(apps).toContain('jobPollGeneration')
@@ -1776,7 +1785,7 @@ describe('operations polling and submission guards', () => {
   })
 
   it('discards Apps Cloudflare/remote and Containers exec that finish after leave', () => {
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const containers = readFileSync(resolve(SRC, 'views/Containers.vue'), 'utf8')
     const dashboard = readFileSync(resolve(SRC, 'views/Dashboard.vue'), 'utf8')
     const array = readFileSync(resolve(SRC, 'views/MainArray.vue'), 'utf8')
@@ -1789,7 +1798,7 @@ describe('operations polling and submission guards', () => {
   })
 
   it('invalidates in-flight Apps catalog-remote and MainArray threshold loads', () => {
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const array = readFileSync(resolve(SRC, 'views/MainArray.vue'), 'utf8')
     expect(apps).toMatch(/async function loadRemote\(\)[\s\S]*const generation = appsDataGeneration/)
     expect(apps).toMatch(/onUnmounted\(\(\) => \{[\s\S]*appsDataGeneration \+= 1/)
@@ -2014,7 +2023,7 @@ describe('operations polling and submission guards', () => {
   })
 
   it('discards a second-await mutation that used to land after leave', () => {
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const compose = readFileSync(resolve(SRC, 'views/Compose.vue'), 'utf8')
     const photoshub = readFileSync(resolve(SRC, 'views/PhotosHub.vue'), 'utf8')
     const wireguard = readFileSync(resolve(SRC, 'views/WireGuard.vue'), 'utf8')
@@ -2634,7 +2643,7 @@ describe('leftover Infinity interpolations', () => {
   })
 
   it('Apps leftover catalog counts go through finiteN', () => {
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).toMatch(/from ['"][^'"]*lib\/finite/)
     expect(apps).toMatch(/finiteN\(recGet\(recGet\(managed, 'counts'\), 'total'\)/)
     expect(apps).toMatch(/finiteN\(asArray\(filtered\)\.length\)/)
@@ -2648,10 +2657,10 @@ describe('leftover Infinity interpolations', () => {
     expect(apps).toMatch(/finiteN\(recGet\(overview.value, 'native_count'\), null\)/)
     expect(apps).toMatch(/finiteN\(recGet\(overview.value, 'docker_count'\), null\)/)
     expect(apps).not.toMatch(/r\.unchanged \?\? 0/)
-    expect(apps).toMatch(/finiteN\(recGet\(r, 'unchanged'\), 0\)/)
+    expect(apps).toMatch(/finiteN\(recGet\(r, 'unchanged'\), 0\)/)  // lib/catalogRemote.js
     expect(apps).toMatch(/if \(recGet\(rec, 'name'\)\) vars\[recGet\(rec, 'name'\)\] = recGet\(rec, 'default'\) \|\| ''/)
-    expect(apps).toMatch(/finiteText\(recGet\(remoteInfo, 'last_check'/)
-    expect(apps).not.toMatch(/\{\{\s*remoteInfo\.last_check\s*\}\}/)
+    expect(apps).toMatch(/finiteText\(recGet\(info, 'last_check'/)
+    expect(apps).not.toMatch(/\{\{\s*(?:remoteInfo|info)\.last_check\s*\}\}/)
     expect(apps).toMatch(/finiteText\(recGet\(c, 'ports'\)/)
     expect(apps).not.toMatch(/\{\{\s*c\.ports\s*\}\}/)
     expect(apps).toMatch(/finiteText\(recGet\(it, 'ports_summary'/)
@@ -2685,26 +2694,26 @@ describe('leftover Infinity interpolations', () => {
     expect(apps).toMatch(/function browseHost\(\)[\s\S]*finiteText\(window\.location\.hostname, ''\)/)
     expect(apps).toMatch(/finiteText\(recGet\(managed.value, 'host_ip'\), ''\)/)
     expect(apps).not.toMatch(/compose_warnings \|\| \[\]\)\.map\(\(w\) => t\(`catalog_remote\.warn_\$\{w\}`\)\)\.join/)
-    expect(apps).toMatch(/asArray\(recGet\(installTpl, 'compose_warnings'\)\)\.map\(\(w\) => finiteText\(w, ''\)\)/)
+    expect(apps).toMatch(/asArray\(recGet\(tpl, 'compose_warnings'\)\)\.map\(\(w\) => finiteText\(w, ''\)\)/)
     expect(apps).not.toMatch(/:href="cfStatus\.login_url"/)
     expect(apps).toMatch(/:href="hrefText\(recGet\(cfStatus, 'login_url'\)\)"/)
     expect(apps).not.toMatch(/\{\{\s*cfStatus\.login_url\s*\}\}/)
     expect(apps).toMatch(/finiteText\(recGet\(cfStatus, 'login_url'\)/)
     expect(apps).not.toMatch(/:href="installUrl"/)
-    expect(apps).toMatch(/:href="hrefText\(installUrl\)"/)
+    expect(apps).toMatch(/:href="hrefText\(url\)"/)
     const tools = readFileSync(resolve(SRC, 'views/Tools.vue'), 'utf8')
     expect(tools).not.toMatch(/:href="updates\.github\?\.html_url"/)
     expect(tools).toMatch(/:href="hrefText\(updates\.github\.html_url\)"/)
-    expect(apps).not.toMatch(/installTpl\.method \|\| 'system'/)
-    expect(apps).toMatch(/finiteText\(recGet\(installTpl, 'method'\), ''\) \|\| 'system'/)
-    expect(apps).not.toMatch(/installTpl\.package \? ` · \$\{installTpl\.package\}`/)
-    expect(apps).toMatch(/finiteText\(recGet\(installTpl, 'package'\), ''\) \? ` · \$\{finiteText\(recGet\(installTpl, 'package'\)\)\}`/)
+    expect(apps).not.toMatch(/tpl\.method \|\| 'system'/)
+    expect(apps).toMatch(/finiteText\(recGet\(tpl, 'method'\), ''\) \|\| 'system'/)
+    expect(apps).not.toMatch(/tpl\.package \? ` · \$\{tpl\.package\}`/)
+    expect(apps).toMatch(/finiteText\(recGet\(tpl, 'package'\), ''\) \? ` · \$\{finiteText\(recGet\(tpl, 'package'\)\)\}`/)
     expect(apps).not.toMatch(/it\.policy \? ' · ' \+ it\.policy/)
     expect(apps).toMatch(/finiteText\(recGet\(it, 'policy'\), ''\) \? ' · ' \+ finiteText\(recGet\(it, 'policy'\)/)
     expect(apps).not.toMatch(/\{\{\s*it\.kind\s*\}\}/)
     expect(apps).toMatch(/finiteText\(recGet\(it, 'kind'\)/)
-    expect(apps).not.toMatch(/\{\{\s*installTpl\.notes\s*\}\}/)
-    expect(apps).toMatch(/finiteText\(recGet\(installTpl, 'notes'\)/)
+    expect(apps).not.toMatch(/\{\{\s*tpl\.notes\s*\}\}/)
+    expect(apps).toMatch(/finiteText\(recGet\(tpl, 'notes'\)/)
     expect(apps).not.toMatch(/\{\{\s*v\.help\s*\}\}/)
     expect(apps).toMatch(/finiteText\(recGet\(v, 'help'\)/)
     expect(apps).not.toMatch(/tpl\.remote_version \? ` \$\{tpl\.remote_version\}`/)
@@ -2716,7 +2725,7 @@ describe('leftover Infinity interpolations', () => {
     expect(apps).not.toMatch(/\{\{\s*logTitle\s*\}\}/)
     expect(apps).toMatch(/finiteText\(logTitle\)/)
     expect(apps).not.toMatch(/\{\{\s*installCreds\s*\}\}/)
-    expect(apps).toMatch(/finiteText\(installCreds\)/)
+    expect(apps).toMatch(/finiteText\(creds\)/)
     expect(apps).toMatch(/function kindLabel\([\s\S]*finiteText\(k\)/)
     expect(apps).not.toMatch(/c\?\.label \|\| id \|\| 'other'/)
     expect(apps).toMatch(/finiteText\(c\?\.label, ''\) \|\| finiteText\(id/)
@@ -2740,7 +2749,7 @@ describe('leftover Infinity interpolations', () => {
     // The sign-in link arrives asynchronously (login start + poll); without a
     // live region a screen reader user is never told the panel's key
     // call-to-action showed up.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).not.toMatch(/v-if="cfStatus\.login_url" class="notes" style/)
     expect(apps).toMatch(/v-if="recGet\(cfStatus, 'login_url'\)" class="notes" role="status"/)
   })
@@ -2750,7 +2759,7 @@ describe('leftover Infinity interpolations', () => {
     // rendering "No tunnels found" for that case silently hid the failure.
     // The message is a live region and the error detail goes through
     // finiteText so a leftover value cannot render as junk.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).toMatch(/class="field-help" v-if="!asArray\(recGet\(cfStatus, 'tunnels'\)\).length" role="status"/)
     expect(apps).toMatch(/recGet\(cfStatus, 'logged_in'\) && finiteText\(recGet\(cfStatus, 'tunnels_error'\), ''\)/)
     expect(apps).toMatch(/t\('apps\.cf_tunnels_failed'\)/)
@@ -2765,7 +2774,7 @@ describe('leftover Infinity interpolations', () => {
     // The sign-in link arrives asynchronously (login start + poll); without a
     // live region a screen reader user is never told the panel's key
     // call-to-action showed up.
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     expect(apps).not.toMatch(/v-if="cfStatus\.login_url" class="notes" style/)
     expect(apps).toMatch(/v-if="recGet\(cfStatus, 'login_url'\)" class="notes" role="status"/)
   })
@@ -3942,7 +3951,7 @@ describe('leftover Infinity interpolations', () => {
   it('leftover name interpolations in listed views go through finiteText', () => {
     const FILES = [
       'views/Network.vue', 'views/Containers.vue', 'views/Scheduler.vue',
-      'views/Dashboard.vue', 'views/Apps.vue', 'views/Brew.vue', 'views/Compose.vue',
+      'views/Dashboard.vue', ...APPS_FILES, 'views/Brew.vue', 'views/Compose.vue',
       'views/Ollama.vue', 'views/VMs.vue', 'views/Alerts.vue', 'views/Health.vue',
       'views/Tools.vue', 'views/Backups.vue', 'views/Settings.vue', 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
@@ -3972,7 +3981,7 @@ describe('leftover Infinity interpolations', () => {
   it('leftover string || em-dash interpolations go through finiteText', () => {
     const FILES = [
       'views/Network.vue', 'views/Containers.vue', 'views/Scheduler.vue',
-      'views/Dashboard.vue', 'views/Apps.vue', 'views/Brew.vue', 'views/Compose.vue',
+      'views/Dashboard.vue', ...APPS_FILES, 'views/Brew.vue', 'views/Compose.vue',
       'views/Ollama.vue', 'views/VMs.vue', 'views/Alerts.vue', 'views/Health.vue',
       'views/Tools.vue', 'views/Backups.vue', 'views/Settings.vue', 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
@@ -4128,7 +4137,7 @@ describe('leftover Infinity interpolations', () => {
     expect(indexHtml).not.toMatch(/\$\{c\.ok\} 正常/)
     expect(indexHtml).toMatch(/num\(c\.ok,"\?"\)/)
     const vms = readFileSync(resolve(SRC, 'views/VMs.vue'), 'utf8')
-    const apps = readFileSync(resolve(SRC, 'views/Apps.vue'), 'utf8')
+    const apps = readApps()
     const dash = readFileSync(resolve(SRC, 'views/Dashboard.vue'), 'utf8')
     const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
     expect(vms).toMatch(/finiteText\(recGet\(data.value, 'host_ip'\), ''\)/)
