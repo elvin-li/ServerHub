@@ -666,8 +666,12 @@ def _public_settings() -> dict:
             # raises used to detonate the plain lookup and 500
             # GET /api/settings raw — the same hash-shadow class the
             # terminal render already absorbs a few lines up.
-            "url": (ollama_svc.settings_text(_mapping_get(ollama, "url"))
-                    .strip().rstrip("/") or ollama_svc.DEFAULT_URL),
+            # without_userinfo: a stored ``user:pw@`` used to be echoed to
+            # every member who opened Settings.
+            "url": ollama_svc.without_userinfo(
+                ollama_svc.settings_text(_mapping_get(ollama, "url"))
+                .strip().rstrip("/") or ollama_svc.DEFAULT_URL
+            ),
             "label": ollama_svc.settings_text(_mapping_get(ollama, "label")).strip(),
         },
         "paths": {"docker": _text(DOCKER), "orb": _text(ORB)},
