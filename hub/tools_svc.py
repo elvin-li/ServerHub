@@ -1343,6 +1343,7 @@ def _macos_updates() -> dict:
 
 def _macos_worker(done: threading.Event) -> None:
     global _macos_inflight
+    shown = None
     try:
         result = _macos_updates()
         now = time.time()
@@ -1355,24 +1356,32 @@ def _macos_worker(done: threading.Event) -> None:
                 hold = min(max(_macos_retry_at - now, 300.0), _MACOS_TTL)
                 _macos_cache.update(t=now - _MACOS_TTL + hold, v=result)
             shown = _macos_cache["v"]
-        # Replace a "checking" placeholder already published in the snapshot.
-        try:
-            snap = _mapping_get(_updates_cache, "v")
-            if _isinst(snap, dict) and _mapping_get(
-                _mapping_get(snap, "macos", {}), "checking", False
-            ):
-                fixed = dict(snap)
-                fixed["macos"] = shown
-                _updates_cache["v"] = fixed
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
     finally:
         with _macos_lock:
+            # Patch and retire in one step under the lock _check_updates_uncached
+            # stores its snapshot under: a "checking" answer is either patched
+            # here or replaced there, never stored after this run has ended.
+            if shown is not None:
+                _patch_checking_snapshot(shown)
             if _macos_inflight is done:
                 _macos_inflight = None
         done.set()
+
+
+def _patch_checking_snapshot(shown) -> None:
+    """Replace a "checking" macOS card already published in the snapshot."""
+    try:
+        snap = _mapping_get(_updates_cache, "v")
+        if _isinst(snap, dict) and _mapping_get(
+            _mapping_get(snap, "macos", {}), "checking", False
+        ):
+            fixed = dict(snap)
+            fixed["macos"] = shown
+            _updates_cache["v"] = fixed
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
 
 
 def _macos_snapshot(explicit: bool = False) -> dict:
@@ -1771,7 +1780,13 @@ def _check_updates_uncached(*, force: bool = False) -> dict:
         "hint": "GitHub is the panel itself · Homebrew / macOS are check-only",
         "cached_ttl": _UPDATES_TTL,
     }
-    _updates_cache_store(t=time.time(), v=result)
+    with _macos_lock:
+        # The run may have ended while brew / GitHub were still answering; its
+        # worker found no "checking" snapshot to patch, so use its answer here.
+        if (_mapping_get(macos_result, "checking", False) and _macos_inflight is None
+                and _macos_cache["v"] is not None):
+            result["macos"] = _macos_cache["v"]
+        _updates_cache_store(t=time.time(), v=result)
     return result
 
 

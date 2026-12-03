@@ -134,6 +134,51 @@ class MacosProbeTests(Base):
                 time.sleep(0.02)
         self.assertTrue(tools_svc._updates_cache["v"]["macos"]["has_updates"])
 
+    def test_a_run_that_ends_before_the_snapshot_is_stored_is_not_left_checking(self):
+        # The run can finish after the grace but before check_updates stores
+        # its snapshot (brew outdated is still running): the worker's patch
+        # then finds no "checking" snapshot, and the one stored next said
+        # "checking" for the whole 10 min TTL.
+        old = {"ok": True, "lines": ["old"], "raw": "old", "has_updates": False}
+        tools_svc._macos_cache.update(t=time.time(), v=old)
+        gate = threading.Event()
+        ran = threading.Event()
+        answered = threading.Event()
+        real_snapshot = tools_svc._macos_snapshot
+
+        def snapshot(explicit=False):
+            try:
+                return real_snapshot(explicit)
+            finally:
+                answered.set()
+
+        def fake_sh(cmd, **kw):
+            gate.wait(5)
+            ran.set()
+            return 0, OK_OUT, ""
+
+        def slow_brew():
+            # The macOS card has answered "checking"; now let softwareupdate
+            # finish (its worker patches nothing yet) before the store.
+            answered.wait(5)
+            gate.set()
+            ran.wait(5)
+            deadline = time.time() + 5
+            while tools_svc._macos_inflight is not None and time.time() < deadline:
+                time.sleep(0.01)
+            return {"ok": True, "outdated": [], "count": 0, "raw": ""}
+
+        with mock.patch.object(tools_svc, "_sh", fake_sh), \
+                mock.patch.object(tools_svc, "_MACOS_GRACE", 0.0), \
+                mock.patch.object(tools_svc, "_brew_outdated", slow_brew), \
+                mock.patch.object(tools_svc, "_macos_snapshot", snapshot), \
+                mock.patch.object(tools_svc, "github_update_status",
+                                  return_value={"ok": False}):
+            out = tools_svc.check_updates(force=True)
+        self.assertFalse(out["macos"].get("checking"), out["macos"])
+        self.assertTrue(out["macos"]["has_updates"])
+        self.assertFalse(tools_svc._updates_cache["v"]["macos"].get("checking"))
+
     def test_a_person_force_that_finishes_in_the_grace_returns_the_new_answer(self):
         old = {"ok": True, "lines": ["old"], "raw": "old", "has_updates": False}
         tools_svc._macos_cache.update(t=time.time(), v=old)
