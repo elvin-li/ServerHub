@@ -138,6 +138,13 @@ class _SettingsHttpPin(unittest.TestCase):
     """Drives the real mounted routes with a poisoned cfg() snapshot."""
 
     def _client(self) -> TestClient:
+        # The bundle is a 25 s whole-payload cache (cached_snapshot) and the
+        # route has no ``force`` switch: a poisoned bundle left in it would
+        # answer the next test's GET /api/settings/system (order leak into
+        # BundleBoolLiarTests), and a cached honest one would hide this
+        # test's own poison.  Drop it before and after every route read.
+        system_settings_svc.unraid_settings_bundle.invalidate()
+        self.addCleanup(system_settings_svc.unraid_settings_bundle.invalidate)
         app = create_app()
         app.dependency_overrides[require_auth] = lambda: None
         self.addCleanup(app.dependency_overrides.clear)

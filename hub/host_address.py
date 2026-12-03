@@ -510,11 +510,57 @@ def _detect_lan_ip_uncached(now: float, *, force: bool = False) -> str:
     return value
 
 
+def _ipv6_literal(text: str) -> str:
+    """*text* without brackets when it is an IPv6 address (bare or bracketed), else ""."""
+    inner = text[1:-1] if text.startswith("[") and text.endswith("]") else text
+    if ":" not in inner:
+        return ""
+    try:
+        address = ipaddress.ip_address(inner)
+    except (ValueError, TypeError):
+        return ""
+    return inner if address.version == 6 else ""
+
+
+def bare_host(host: Any) -> Any:
+    """*host* as an address: an IPv6 literal loses its URL brackets.
+
+    For environment values (compose ``HOST_IP``), socket probes and plain
+    displays.  Anything that is not an IPv6 literal (or not an exact str)
+    is returned unchanged.
+    """
+    if type(host) is not str:
+        return host
+    return _ipv6_literal(host) or host
+
+
+def url_host(host: Any) -> Any:
+    """*host* for the host part of a URL: an IPv6 literal goes in brackets.
+
+    ``http://{host}:{port}`` with a bare ``fd00::20`` is not a URL.  A zone
+    (``fe80::1%en0``) is written ``%25en0`` inside the brackets (RFC 6874).
+    Names, IPv4 addresses and anything that is not an exact str are returned
+    unchanged, so each caller's own junk handling still applies.
+    """
+    if type(host) is not str:
+        return host
+    inner = _ipv6_literal(host)
+    if not inner or host.startswith("["):
+        # Already bracketed: as given, so a second call never re-encodes a zone.
+        return host
+    address, sep, zone = inner.partition("%")
+    return f"[{address}%25{zone}]" if sep else f"[{inner}]"
+
+
 def host_ip() -> str:
-    """Return the configured host or the currently detected LAN address."""
+    """Return the configured host or the currently detected LAN address.
+
+    An IPv6 address comes back bare even when it was configured in brackets:
+    callers building a URL wrap it with :func:`url_host`.
+    """
     value = configured_host()
     if value.lower() not in _AUTO_VALUES:
-        return value
+        return bare_host(value)
     return detect_lan_ip()
 
 
@@ -555,7 +601,21 @@ def resolve_template(value: str | None, extra: dict[str, Any] | None = None) -> 
     if "{" not in value:
         return _as_text(value)
     variables = template_variables(extra)
-    return _as_text(_VAR_RE.sub(lambda match: variables.get(match.group(1), match.group(0)), value))
+
+    def substitute(match: re.Match) -> str:
+        name = match.group(1)
+        if name not in variables:
+            return match.group(0)
+        found = variables[name]
+        # Right after ``scheme://`` (or ``user@`` there) the value is a URL
+        # host, so an IPv6 address needs brackets; elsewhere (an env value,
+        # a ``[{host}]`` the template bracketed itself) it stays bare.
+        before = value[:match.start()]
+        if before.endswith("//") or (before.endswith("@") and "//" in before):
+            return url_host(found)
+        return found
+
+    return _as_text(_VAR_RE.sub(substitute, value))
 
 
 def resolve_value(value: Any, extra: dict[str, Any] | None = None, *, _depth: int = 0) -> Any:

@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from hub.errors import api_error
-from hub.host_address import default_interface, host_ip
+from hub.host_address import default_interface, host_ip, url_host
 from hub.util import LazyPool, port_open, sh
 
 _pool = LazyPool(3, "hub-power")
@@ -271,7 +271,7 @@ def screensharing_status() -> dict:
         "running": running,
         "port": VNC_PORT,
         "host": host,
-        "vnc_url": f"vnc://{host}:{VNC_PORT}",
+        "vnc_url": f"vnc://{url_host(host)}:{VNC_PORT}",
         "hint": (
             "Enabled: click \u201cRemote Connect\u201d to connect with the built-in Screen Sharing app"
             if running

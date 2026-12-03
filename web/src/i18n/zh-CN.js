@@ -1322,6 +1322,7 @@ export default {
     apply_update: '安装更新',
     confirm_apply: '从 GitHub 安装 ServerHub {v}？面板会短暂重启。',
     apply_started: '更新任务已开始',
+    apply_finished: '更新任务已完成',
     stash_and_update: '暂存本地修改并安装',
     confirm_stash_apply: '未提交的修改会先暂存为 serverhub-pre-update，再从 GitHub 安装 ServerHub {v}。面板会重启。之后可用 git stash pop 取回修改。',
     dirty_hint: '工作区有未提交修改。安装发行版需要干净树，或先暂存。',

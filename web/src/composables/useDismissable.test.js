@@ -303,3 +303,83 @@ describe('useDismissable stacking', () => {
     expect(document.body.style.overflow).toBe('')
   })
 })
+
+describe('useDismissable re-reads of an open dialog', () => {
+  function makeDataHost(withKey) {
+    return defineComponent({
+      setup() {
+        const entry = ref(null)
+        const panel = ref(null)
+        useDismissable(
+          () => entry.value,
+          () => { entry.value = null },
+          panel,
+          withKey ? { focusKey: () => entry.value?.id } : {},
+        )
+        return { entry, panel }
+      },
+      render() {
+        return h('div', [
+          h('button', { id: 'trigger' }, 'open'),
+          this.entry
+            ? h('div', { ref: 'panel', role: 'dialog' }, [
+                h('button', { id: 'first' }, 'first'),
+                h('input', { id: 'field' }),
+              ])
+            : null,
+        ])
+      },
+    })
+  }
+
+  async function settle() {
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    document.body.style.removeProperty('overflow')
+  })
+
+  it('without a focus key a fresh object re-focuses the first control (unchanged)', async () => {
+    const wrapper = mount(makeDataHost(false), { attachTo: document.body })
+    wrapper.vm.entry = { id: 'a' }
+    await settle()
+    document.getElementById('field').focus()
+    wrapper.vm.entry = { id: 'a' }
+    await settle()
+    expect(document.activeElement).toBe(document.getElementById('first'))
+    wrapper.unmount()
+  })
+
+  it('with a focus key the same key keeps the caret and a new key moves focus in', async () => {
+    const wrapper = mount(makeDataHost(true), { attachTo: document.body })
+    wrapper.vm.entry = { id: 'a' }
+    await settle()
+    expect(document.activeElement).toBe(document.getElementById('first'))
+    document.getElementById('field').focus()
+    wrapper.vm.entry = { id: 'a', fresh: true }
+    await settle()
+    expect(document.activeElement).toBe(document.getElementById('field'))
+    wrapper.vm.entry = { id: 'b' }
+    await settle()
+    expect(document.activeElement).toBe(document.getElementById('first'))
+    wrapper.unmount()
+  })
+
+  it('returns focus to the element focused before the first open, not one inside the dialog', async () => {
+    const wrapper = mount(makeDataHost(false), { attachTo: document.body })
+    const trigger = document.getElementById('trigger')
+    trigger.focus()
+    wrapper.vm.entry = { id: 'a' }
+    await settle()
+    wrapper.vm.entry = { id: 'a' }
+    await settle()
+    press('Escape')
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+  })
+})

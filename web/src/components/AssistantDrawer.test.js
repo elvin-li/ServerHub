@@ -286,4 +286,25 @@ describe('AssistantDrawer', () => {
     expect(wrapper.find('[data-test="assistant-stop"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('aborts an in-flight ask and drops its reply when unmounted', async () => {
+    let signal
+    let resolveAsk
+    askAssistant.mockImplementation((_query, opts) => {
+      signal = opts.signal
+      return new Promise((resolve) => { resolveAsk = resolve })
+    })
+    const wrapper = mountDrawer()
+    await wrapper.get('[data-test="assistant-brief"]').trigger('click')
+    await flushPromises()
+    const turns = wrapper.vm.turns
+    const pendingTurn = turns[turns.length - 1]
+    expect(pendingTurn.pending).toBe(true)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    resolveAsk({ ok: true, kind: 'brief', text: 'late', used_llm: false })
+    await flushPromises()
+    expect(pendingTurn.pending).toBe(true)
+    expect(pendingTurn.content).not.toBe('late')
+  })
 })

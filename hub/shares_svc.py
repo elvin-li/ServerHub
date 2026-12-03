@@ -21,7 +21,7 @@ from uuid import uuid4
 from xml.parsers.expat import ExpatError
 
 from hub.config import cfg
-from hub.host_address import host_ip, resolve_value
+from hub.host_address import host_ip, resolve_value, url_host
 from hub.macos_admin import run_admin, run_admin_sequence
 from hub.paths import BASE, STATE_ROOT, user_home
 from hub.util import fan_out, iter_capped_lines, port_open, safe_json_loads, sh, ttl_memo, utf8_env
@@ -745,7 +745,7 @@ def _dir_size_mb(path: str) -> float | None:
 def _connection_url(smb_name: str | None) -> str | None:
     if not smb_name:
         return None
-    return f"smb://{host_ip()}/{smb_name}"
+    return f"smb://{url_host(host_ip())}/{smb_name}"
 
 
 def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
@@ -1161,7 +1161,7 @@ def file_services() -> list[dict]:
     # password is not visible inside a worker thread.
     reachable = fan_out(_probe_port, [service["port"] for service in services])
     for service, up in zip(services, reachable):
-        service["url"] = links.get(service["name"], f"http://{host}:{service['port']}")
+        service["url"] = links.get(service["name"], f"http://{url_host(host)}:{service['port']}")
         service["state"] = "ok" if up else "down"
         service["detail"] = f"port :{service['port']} " + ("reachable" if up else "unreachable")
     return services
@@ -1399,8 +1399,8 @@ def shares_overview() -> dict:
         "host": {
             "name": hostname,
             "address": host,
-            "smb_url": f"smb://{host}",
-            "vnc_url": f"vnc://{host}:{VNC_PORT}",
+            "smb_url": f"smb://{url_host(host)}",
+            "vnc_url": f"vnc://{url_host(host)}:{VNC_PORT}",
         },
         "system_services": services,
         "smb": smb,

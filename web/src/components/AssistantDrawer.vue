@@ -82,7 +82,7 @@
 </template>
 
 <script setup>
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { askAssistant } from '../api/client'
 import { injectI18n } from '../i18n'
@@ -108,6 +108,13 @@ let abortCtrl = null
 let sendGeneration = 0
 
 useDismissable(() => props.open, () => emit('close'), panel)
+
+// Unmounted while a reply is in flight (the shell tears the drawer down): stop
+// the request and let its answer be dropped instead of written to a dead instance.
+onBeforeUnmount(() => {
+  sendGeneration += 1
+  abortCtrl?.abort()
+})
 
 watch(() => props.open, async (isOpen) => {
   if (!isOpen) {

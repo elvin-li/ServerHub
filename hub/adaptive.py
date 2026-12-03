@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hub.host_address import host_ip as resolved_host_ip
+from hub.host_address import host_ip as resolved_host_ip, url_host
 from hub.group_rules import configured_group_rules, resolve_group
 from hub.libproc_listen import listen_rows
 from hub.paths import user_home
@@ -490,7 +490,8 @@ def guess_http_url(port: int) -> str | None:
         if head:
             _mark_not_http(port)
         return None
-    hip = host_ip()
+    # Only ever the host part of the URLs built below.
+    hip = url_host(host_ip())
     if proto == "http":
         code = _status_from_head(head)
         # A TLS-only nginx port replies to a plaintext request with a plaintext
@@ -722,7 +723,8 @@ def discover_orphan_listeners(known_ports: set[int], known_names: set[str]) -> l
             continue
         by_pid.setdefault(info["pid"], []).append((port, info))
 
-    hip = host_ip()
+    # Only ever the host part of the URLs built below.
+    hip = url_host(host_ip())
     extras = configured_signatures()
     rules = configured_group_rules()
     items = []
@@ -864,6 +866,9 @@ def scan_new_compose_projects() -> list[dict]:
 #: `listen 80;` / `listen 127.0.0.1:8080;` / `listen [::]:443 ssl;`
 #: Leading `#` comments are excluded by the `^` + MULTILINE start.
 _NGINX_LISTEN_RE = re.compile(r"^\s*listen\s+(\S+)", re.MULTILINE)
+#: An nginx comment: ``#`` where a token starts (line start, after blank space
+#: or ``;``/``{``/``}``) to the end of the line, as nginx's own tokenizer reads it.
+_NGINX_COMMENT_RE = re.compile(r"(^|[\s;{}])#[^\n]*", re.MULTILINE)
 
 
 def _nginx_listen_ports(text: str) -> list[int]:
@@ -929,7 +934,9 @@ def nginx_sites() -> list[dict]:
                 "listens": _nginx_listen_ports(text),
                 "server_names": [
                     _utf8_text(s.strip())
-                    for s in re.findall(r"server_name\s+([^;]+);", text)
+                    # Commented-out ``# server_name old.example;`` lines and
+                    # trailing comments are not names the site answers to.
+                    for s in re.findall(r"server_name\s+([^;]+);", _NGINX_COMMENT_RE.sub(r"\1", text))
                 ],
                 "upstreams": [
                     _utf8_text(p.strip())
