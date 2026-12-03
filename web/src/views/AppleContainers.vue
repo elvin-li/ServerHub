@@ -145,7 +145,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import {
   appleAction,
   appleInventory,
@@ -176,6 +176,9 @@ const error = ref('')
 // first load rendered "nothing here" (and a failed one did too).
 const loaded = ref(false)
 let loadGeneration = 0
+// Replies that land after the user left the page must not write refs on the
+// dead instance (same guard as Containers.vue).
+let pageAlive = true
 
 function stateLabel(state) {
   if (state === 'running') return t('apple_container.running')
@@ -208,9 +211,9 @@ async function request(task) {
   try {
     await task()
   } catch (err) {
-    error.value = finiteText(err?.message || String(err), '')
+    if (pageAlive) error.value = finiteText(err?.message || String(err), '')
   } finally {
-    busy.value = false
+    if (pageAlive) busy.value = false
   }
 }
 
@@ -221,7 +224,7 @@ async function refreshRows(force = false) {
     appleXiaomiHubStatus(force).catch(() => null),
   ])
   // A slower answer for the tab the user already left must not overwrite this one.
-  if (generation !== loadGeneration) return
+  if (!pageAlive || generation !== loadGeneration) return
   rows.value = asArray(inv.items)
   loaded.value = true
   if (xh) xiaomihub.value = xh
@@ -243,6 +246,7 @@ function selectTab(tab) {
 function showLogs(name) {
   return request(async () => {
     const { logs: output } = await appleLogs(name)
+    if (!pageAlive) return
     logs.value = { name, text: stripAnsi(output) }
   })
 }
@@ -250,6 +254,7 @@ function showLogs(name) {
 function showXiaomiLogs() {
   return request(async () => {
     const { logs: output } = await appleXiaomiHubLogs(80)
+    if (!pageAlive) return
     logs.value = { name: 'XiaomiHub', text: stripAnsi(output) }
   })
 }
@@ -281,7 +286,11 @@ function toggle(row) {
   })
 }
 
-onMounted(() => load(false))
+onMounted(() => { pageAlive = true; load(false) })
+onUnmounted(() => {
+  pageAlive = false
+  loadGeneration += 1
+})
 </script>
 
 <style scoped>
