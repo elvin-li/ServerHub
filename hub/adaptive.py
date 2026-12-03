@@ -866,6 +866,9 @@ def scan_new_compose_projects() -> list[dict]:
 #: `listen 80;` / `listen 127.0.0.1:8080;` / `listen [::]:443 ssl;`
 #: Leading `#` comments are excluded by the `^` + MULTILINE start.
 _NGINX_LISTEN_RE = re.compile(r"^\s*listen\s+(\S+)", re.MULTILINE)
+#: An nginx comment: ``#`` where a token starts (line start, after blank space
+#: or ``;``/``{``/``}``) to the end of the line, as nginx's own tokenizer reads it.
+_NGINX_COMMENT_RE = re.compile(r"(^|[\s;{}])#[^\n]*", re.MULTILINE)
 
 
 def _nginx_listen_ports(text: str) -> list[int]:
@@ -931,7 +934,9 @@ def nginx_sites() -> list[dict]:
                 "listens": _nginx_listen_ports(text),
                 "server_names": [
                     _utf8_text(s.strip())
-                    for s in re.findall(r"server_name\s+([^;]+);", text)
+                    # Commented-out ``# server_name old.example;`` lines and
+                    # trailing comments are not names the site answers to.
+                    for s in re.findall(r"server_name\s+([^;]+);", _NGINX_COMMENT_RE.sub(r"\1", text))
                 ],
                 "upstreams": [
                     _utf8_text(p.strip())
