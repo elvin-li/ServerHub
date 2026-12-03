@@ -35,6 +35,9 @@ MAX_HOST_IP = 253
 _HOST_AUTO_VALUES = frozenset({"", "auto", "automatic", "dhcp", "dynamic"})
 #: One DNS label (RFC 1123): letters, digits and inner hyphens, 1-63 long.
 _HOST_LABEL_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+#: An IPv6 zone (``fe80::1%en0``) is an interface name.  ``ipaddress`` takes any
+#: characters after ``%``, so ``fe80::1%@evil.com`` made links that open evil.com.
+_SCOPE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,15}\Z")
 
 
 def validate_host_ip(value) -> str:
@@ -43,7 +46,8 @@ def validate_host_ip(value) -> str:
     ``host_ip`` becomes ``{host}`` in bookmark and compose URLs, so it must be
     an automatic selector, an IP literal (IPv6 bare or in brackets) or a DNS
     hostname.  A port, scheme, path, space or underscore made links that no
-    browser could open.  A dotted name whose last label is all digits
+    browser could open.  An IPv6 zone must be an interface-like name
+    (``%en0``): other text after ``%`` could point a link at another host.  A dotted name whose last label is all digits
     (``999.1.1.1``, ``1.2.3``) is a mistyped IPv4 address, not a hostname.
     """
     text = _as_text(value).strip()
@@ -55,6 +59,9 @@ def validate_host_ip(value) -> str:
     except ValueError:
         address = None
     if address is not None:
+        scope = getattr(address, "scope_id", None)
+        if scope is not None and not _SCOPE_ID_RE.match(scope):
+            raise api_error("settings.invalid_host_ip", host=text[:80])
         if literal is None or address.version == 6:
             return text
     elif literal is None and len(text) <= MAX_HOST_IP:

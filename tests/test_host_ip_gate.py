@@ -25,13 +25,16 @@ from hub.routers import settings_api  # noqa: E402
 _GOOD = (
     "", "auto", "AUTO", "dhcp", "192.168.1.20", "10.0.0.9", "fd00::20",
     "[fd00::20]", "nas", "nas.local", "mac-mini.lan", "server1.example.com",
-    "xn--bcher-kva.example",
+    "xn--bcher-kva.example", "fe80::1%en0", "[fe80::1%en0]", "fe80::1%utun3.v-1_",
 )
 _BAD = (
     "nas.local:8086", "192.168.1.20:8086", "http://nas", "nas/path", "a b",
     "na\ts", "-nas", "nas-", "nas..local", ".nas", "nas_box", "999.1.1.1",
     "1.2.3", "a" * 64 + ".lan", "user@nas", "nas?x", "[nas]", "[10.0.0.1]",
     "na\x00s", "nas\ud800",
+    # RSEC2 T1: ``ipaddress`` takes any scope id text after ``%``.
+    'fe80::1%x"><img src=x onerror=alert(1)>', "fe80::1%a b", "fe80::1%a\r\nHost: evil",
+    "fe80::1%@evil.com", "[fe80::1%@evil.com]", "fe80::1%" + "a" * 16,
 )
 
 
@@ -76,6 +79,11 @@ class SettingsPutTests(unittest.TestCase):
         self.assertEqual(exc.detail["code"], "settings.invalid_host_ip")
         saved.assert_not_called()
 
+    def test_scope_id_that_steers_a_link_is_refused_before_the_write(self):
+        exc, saved = self._put("fe80::1%@evil.com")
+        self.assertEqual(exc.detail["code"], "settings.invalid_host_ip")
+        saved.assert_not_called()
+
     def test_good_host_is_saved_stripped(self):
         exc, saved = self._put(" 192.168.1.20 ")
         self.assertIsNone(exc)
@@ -100,6 +108,16 @@ class IdentityPutTests(unittest.TestCase):
         self.assertIsNotNone(exc)
         self.assertEqual(exc.detail["code"], "settings.invalid_host_ip")
         saved.assert_not_called()
+
+    def test_scope_id_that_steers_a_link_is_refused_before_the_write(self):
+        exc, saved = self._set("fe80::1%a\r\nHost: evil")
+        self.assertEqual(exc.detail["code"], "settings.invalid_host_ip")
+        saved.assert_not_called()
+
+    def test_interface_scope_id_is_saved(self):
+        exc, saved = self._set("fe80::1%en0")
+        self.assertIsNone(exc)
+        saved.assert_called_once_with({"host_ip": "fe80::1%en0"})
 
     def test_good_host_is_saved(self):
         exc, saved = self._set("nas.local")
