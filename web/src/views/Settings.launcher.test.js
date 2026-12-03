@@ -53,6 +53,7 @@ vi.mock('vue-router', () => ({
 }))
 
 import Settings from './Settings.vue'
+import './Settings.preload.js'
 
 async function selectTab(id) {
   route.query = { ...route.query, tab: id }
