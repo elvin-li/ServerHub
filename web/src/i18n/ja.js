@@ -2787,6 +2787,7 @@ export default {
       confirm_required: 'この操作には確認が必要です',
       missing_token: '{name} は空にできません。Cloudflare Zero Trust から実際のトークンを貼り付けてください',
       missing_var: '必須変数 {name} がありません',
+      bad_port: '{name} は 1〜65535 のホストポートである必要があります',
       bad_var_value: '{name} に改行を含めることはできません',
       not_installed: '未インストール: {id}',
       port_claimed: 'ホストポート {port} はインストール済みスタック {stack} が使用しています',

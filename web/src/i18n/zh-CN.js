@@ -2789,6 +2789,7 @@ export default {
       confirm_required: '此操作需要确认',
       missing_token: '{name} 不能留空，请从 Cloudflare Zero Trust 复制真实 Token',
       missing_var: '缺少必填变量 {name}',
+      bad_port: '{name} 必须是 1 到 65535 之间的主机端口',
       bad_var_value: '{name} 不能包含换行',
       not_installed: '未安装：{id}',
       port_claimed: '主机端口 {port} 已被已安装的栈 {stack} 占用',

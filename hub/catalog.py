@@ -70,6 +70,10 @@ CODES.setdefault(
     (409, "host port {port} is already in use on this machine"),
 )
 CODES.setdefault(
+    "catalog.bad_port",
+    (400, "{name} must be a host port from 1 to 65535"),
+)
+CODES.setdefault(
     "catalog.port_claimed",
     (409, "host port {port} is already claimed by the installed stack {stack}"),
 )
@@ -1463,7 +1467,11 @@ def _install_compose_template(
             if explicit:
                 # An explicit choice is a requirement, not a hint: silently moving it
                 # would leave the operator with an app on a port they did not pick.
-                if wanted and _port_taken(wanted, port_claims):
+                if not 1 <= wanted <= 65535:
+                    # "abc" read as 0 (docker then binds a random port) and
+                    # 70000 slipped past the bind probe into the compose file.
+                    raise api_error("catalog.bad_port", name=name)
+                if _port_taken(wanted, port_claims):
                     owner = port_claims.get(wanted)
                     if owner:
                         raise api_error("catalog.port_claimed", port=wanted, stack=owner)

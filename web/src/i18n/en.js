@@ -2793,6 +2793,7 @@ export default {
       confirm_required: 'Confirmation is required for this action',
       missing_token: '{name} cannot be blank — paste the real token from Cloudflare Zero Trust',
       missing_var: 'Missing required variable {name}',
+      bad_port: '{name} must be a host port from 1 to 65535',
       bad_var_value: '{name} may not contain line breaks',
       not_installed: 'Not installed: {id}',
       port_claimed: 'Host port {port} is already claimed by the installed stack {stack}',
