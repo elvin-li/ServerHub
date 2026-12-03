@@ -374,7 +374,7 @@
 
     <!-- Create / run container -->
     <div ref="runPanel" v-if="showRun" class="modal-bg" @click.self="showRun=false" role="presentation">
-      <div class="modal" style="max-width:520px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="ctr-run-title">
+      <div class="modal" style="max-width:520px" role="dialog" aria-modal="true" aria-labelledby="ctr-run-title">
         <div class="row" style="margin-bottom:12px">
           <span id="ctr-run-title" class="name">{{ t('docker.create_run') }}</span>
           <button class="tiny" @click="showRun=false">{{ t('common.close') }}</button>
