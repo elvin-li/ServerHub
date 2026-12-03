@@ -2,7 +2,9 @@ from __future__ import annotations
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
+import re
 import time
+from urllib.parse import urlsplit
 from typing import Any, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -899,11 +901,44 @@ _EXPORT_REDACT_KEYS = frozenset({
 _SECRET_NAMES = frozenset({
     "password", "passwd", "pass", "secret", "token", "api_key", "apikey",
     "private_key", "preshared_key", "psk", "sendkey",
+    # Env spellings (security review R5).  Bare ``pwd`` stays out: PWD is the
+    # working directory.
+    "pgpassword", "mysql_pwd", "secret_key", "access_key",
 })
 _SECRET_SUFFIXES = (
     "_password", "_passwd", "_pass", "_secret", "_token", "_api_key", "_apikey",
-    "_private_key", "_key_secret",
+    "_private_key", "_key_secret", "_key", "_access_key", "_pwd",
 )
+_REDACTED = "***redacted***"
+#: ``NAME=value`` list items (compose-style env lists).
+_ENV_ITEM_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_.-]*)=(.*)\Z", re.S)
+
+
+def _redact_url_password(text: str) -> str:
+    """*text* with the password of a ``scheme://user:pw@host`` URL redacted."""
+    if "@" not in text or "://" not in text:
+        return text
+    try:
+        parts = urlsplit(text)
+        password = parts.password
+    except ValueError:
+        return text
+    if not password or not parts.netloc:
+        return text
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    user = userinfo.split(":", 1)[0]
+    return text.replace(parts.netloc, f"{user}:{_REDACTED}@{hostport}", 1)
+
+
+def _redact_export_text(text: str, *, in_list: bool) -> str:
+    if in_list:
+        m = _ENV_ITEM_RE.match(text)
+        if m:
+            name, value = m.groups()
+            if value and _secret_key_name(name):
+                return f"{name}={_REDACTED}"
+            return f"{name}={_redact_url_password(value)}"
+    return _redact_url_password(text)
 
 
 def _secret_key_name(key: str) -> bool:
@@ -937,9 +972,13 @@ def _redact_export(node, depth: int = 0):
                 out[k] = _redact_export(v, depth + 1)
         return out
     if _isa(node, list):
-        return [_redact_export(v, depth + 1) for v in node]
+        return [
+            _redact_export_text(_utf8_text(v), in_list=True) if _isa(v, str)
+            else _redact_export(v, depth + 1)
+            for v in node
+        ]
     if _isa(node, str):
-        return _utf8_text(node)
+        return _redact_export_text(_utf8_text(node), in_list=False)
     return node
 
 
