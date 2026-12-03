@@ -66,6 +66,11 @@ _ALWAYS = frozenset({
     "pkill", "killall", "kill", "shutdown", "reboot", "halt", "osascript",
     "terminal-notifier",
 })
+#: ``brew`` verbs that change installed packages, taps or the Homebrew tree.
+_BREW_MUTATING = frozenset({
+    "install", "uninstall", "remove", "rm", "reinstall", "upgrade", "link", "unlink",
+    "tap", "untap", "pin", "unpin", "cleanup", "autoremove", "update", "bundle",
+})
 #: ``brew services`` sub-verbs that read only.
 _BREW_SERVICES_READ = frozenset({"list", "info"})
 
@@ -135,8 +140,12 @@ def mutates_host(argv) -> bool:
     if base == "launchctl":
         return len(words) > 1 and words[1] not in _LAUNCHCTL_READ
     if base == "brew":
-        return (len(words) > 2 and words[1] == "services"
-                and words[2] not in _BREW_SERVICES_READ)
+        verbs = [w for w in words[1:] if not w.startswith("-")]
+        if not verbs:
+            return False
+        if verbs[0] == "services":
+            return len(verbs) > 1 and verbs[1] not in _BREW_SERVICES_READ
+        return verbs[0] in _BREW_MUTATING
     if base == "pmset":
         return len(words) > 1 and words[1] != "-g"
     return False

@@ -55,7 +55,13 @@ class ClassifierTests(unittest.TestCase):
             ["/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now"],
             ["/bin/sh", "-c", "launchctl bootout gui/502/x; true"],
             "brew services restart nginx",
-        ):
+            ["/opt/homebrew/bin/brew", "install", "rclone"],
+            ["brew", "--quiet", "uninstall", "--force", "x"],
+            ["brew", "services", "restart", "ollama"],
+            "brew update && true",
+            ["/bin/sh", "-c", "brew cleanup"],
+            ["/usr/bin/sudo", "-n", "brew", "upgrade"],
+        ) + tuple(["brew", verb, "x"] for verb in sorted(_host_guard._BREW_MUTATING)):
             with self.subTest(argv=argv):
                 self.assertTrue(_host_guard.mutates_host(argv))
 
@@ -68,6 +74,11 @@ class ClassifierTests(unittest.TestCase):
             ["/bin/ps", "aux"],
             ["/usr/bin/sudo", "-n", "/usr/local/libexec/serverhub/wg", "show", "all", "dump"],
             ["/bin/sh", "-c", "launchctl list | grep x"],
+            ["/opt/homebrew/bin/brew", "list", "--formula"],
+            ["brew", "--prefix"],
+            ["brew", "info", "--json=v2", "rclone"],
+            ["brew", "outdated"],
+            ["brew", "services", "info", "ollama"],
             [],
         ):
             with self.subTest(argv=argv):
@@ -77,6 +88,14 @@ class ClassifierTests(unittest.TestCase):
         import tempfile
         fake = os.path.join(tempfile.gettempdir(), "bin", "launchctl")
         self.assertFalse(_host_guard.mutates_host([fake, "bootout", "gui/502/x"]))
+        fake_brew = os.path.join(tempfile.gettempdir(), "bin", "brew")
+        self.assertFalse(_host_guard.mutates_host([fake_brew, "install", "rclone"]))
+
+    def test_a_real_brew_install_is_refused_before_it_runs(self):
+        argv = ["/opt/homebrew/bin/brew", "install", "serverhub-tests-never-a-formula"]
+        with self.assertRaises(PermissionError):
+            subprocess.run(argv, capture_output=True, check=False)
+        self.assertIn(tuple(argv), _host_guard.refused)
 
 
 class HostProbeTests(unittest.TestCase):
