@@ -189,6 +189,13 @@ def _mapping_get(mapping, key, default=None):
         return default
 
 
+def _valid_ipv4(value: str) -> bool:
+    """The alias routes' own dotted-quad gate (lazy: network_svc is heavy)."""
+    from hub.network_svc import _valid_ip
+
+    return _valid_ip(value)
+
+
 def _merged_section(name: str, patch: dict) -> dict:
     """Stored *name* section with *patch* laid over it, bomb-key safe.
 
@@ -727,24 +734,37 @@ def put_settings(body: SettingsPatch, request: Request = None):
                 raise api_error("settings.invalid_density", density=body.ui.density)
             ui_patch["density"] = body.ui.density
         if ui_patch:
-            # merge with existing ui
-            cur = dict(settings_section("ui"))
-            cur.update(ui_patch)
-            patch["ui"] = cur
+            # Only the changed keys: update_settings deep-merges onto the
+            # on-disk config under the write lock.  Copying this process's
+            # cached section back in (``dict(settings_section(...))`` +
+            # update) re-wrote every sibling key from a snapshot read
+            # outside that lock, so a concurrent save of another key in the
+            # same section (a second tab, the alias-auto route) was reverted.
+            patch["ui"] = ui_patch
     if body.adaptive is not None:
         patch["adaptive"] = bool(body.adaptive)
     if body.thresholds is not None:
         th = {k: v for k, v in body.thresholds.model_dump().items() if v is not None}
         if th:
-            cur_th = dict(settings_section("thresholds"))
-            cur_th.update(th)
-            patch["thresholds"] = cur_th
+            # Changed keys only (see the ui branch): no stale sibling copy.
+            patch["thresholds"] = th
     if body.ip_aliases is not None:
         al = {k: v for k, v in body.ip_aliases.model_dump().items() if v is not None}
+        # Same gate as PUT /api/system/network/alias/auto: only dotted-quad
+        # IPv4 literals are stored.  This branch used to write ``ips`` /
+        # ``netmask`` unchecked, so junk ("abc", "-1.2.3.4") reached
+        # services.yaml through the generic settings save.
+        if "ips" in al:
+            al["ips"] = [x.strip() for x in al["ips"] if _valid_ipv4(x.strip())]
+        if "netmask" in al:
+            netmask = al["netmask"].strip()
+            if _valid_ipv4(netmask):
+                al["netmask"] = netmask
+            else:
+                del al["netmask"]
         if al:
-            cur_al = dict(settings_section("ip_aliases"))
-            cur_al.update(al)
-            patch["ip_aliases"] = cur_al
+            # Changed keys only (see the ui branch): no stale sibling copy.
+            patch["ip_aliases"] = al
     if body.terminal is not None:
         tm = {k: v for k, v in body.terminal.model_dump().items() if v is not None}
         if tm:

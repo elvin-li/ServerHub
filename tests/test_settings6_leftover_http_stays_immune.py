@@ -191,7 +191,10 @@ class WireSurrogateUnconstrainedPutTests(_AppSandbox):
         )
         self.assertEqual(response.status_code, 200, response.text[:200])
         aliases = self.stored()["settings"]["ip_aliases"]
-        self.assertEqual(aliases["ips"], ["10.0.0.\ud800", "10.0.0.9"])
+        # Not a dotted-quad literal, so the alias gate drops it on the way in
+        # (tests/test_settings_put_lost_update.py); the clean sibling stays.
+        self.assertEqual(aliases["ips"], ["10.0.0.9"])
+        self.assertNotIn("netmask", aliases)
         body = self.assert_reads_stay_clean()
         # The scrubbed read keeps the clean sibling entry.
         self.assertIn("10.0.0.9", body["ip_aliases"]["ips"])
