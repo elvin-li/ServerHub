@@ -1364,7 +1364,9 @@ def _gpu_model(entry: dict) -> str | None:
         raw = entry.get(key)
         if raw is None:
             continue
-        text = _utf8_text(raw).strip()
+        # An Intel Mac's ``model`` is CFData holding a C string: the bytes
+        # end in NUL, which used to ride into the JSON as ``\u0000``.
+        text = _utf8_text(raw).split("\x00", 1)[0].strip()
         if text and text != "IOAccelerator":
             return text[:80]
     return None
