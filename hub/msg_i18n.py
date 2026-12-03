@@ -18,10 +18,26 @@ from hub.health_i18n import _param
 
 #: Namespace of these keys in the SPA dictionaries.
 PREFIX = "netmsg."
+#: Namespace of :func:`text_keys` (messages and details of other pages).
+TEXT_PREFIX = "bemsg."
 
 
 def message_keys(key: str, **params) -> dict:
     out = {"message_key": PREFIX + key}
+    if params:
+        out["params"] = {str(k): _param(v) for k, v in params.items()}
+    return out
+
+
+def text_keys(key: str, *, field: str = "message", **params) -> dict:
+    """Key fields for the English *field* (``message``, ``detail``) of a row.
+
+    ``text_keys("port_up", field="detail", port=8125)`` ->
+    ``{"detail_key": "bemsg.port_up", "params": {"port": "8125"}}``.  Same
+    contract as :func:`message_keys`; only the field and the dictionary group
+    (``bemsg``) differ.
+    """
+    out = {f"{field}_key": TEXT_PREFIX + key}
     if params:
         out["params"] = {str(k): _param(v) for k, v in params.items()}
     return out

@@ -247,6 +247,24 @@ class RenderedRowsTests(unittest.TestCase):
             with mock.patch("hub.worker_health.snapshot", return_value=rows), \
                  mock.patch("hub.worker_health.problems", return_value=dead):
                 self.check_rows(h._worker_checks(), f"workers dead={bool(dead)}")
+        # Real problems: each detail item renders its own English line, and the
+        # joined lines are the row's English detail.
+        rows = [
+            {"name": "alerter", "alive": False, "stale": False},
+            {"name": "sampler", "alive": True, "stale": True, "age_sec": 120.4, "interval": 60},
+        ]
+        with mock.patch("hub.worker_health.snapshot", return_value=rows):
+            (row,) = h._worker_checks()
+        self.check_rows([row], "workers real problems")
+        lines = []
+        for item in row["detail_items"]:
+            suffix = item["detail_key"][len("healthchk."):]
+            for locale, entries in DICT.items():
+                for ph in PLACEHOLDER.findall(entries[suffix]):
+                    self.assertIn(ph, item["params"], f"{locale}.{suffix} wants {{{ph}}}")
+            lines.append(render(DICT["en"][suffix], item["params"]))
+            self.seen.setdefault(suffix, set()).add("workers.detail_items")
+        self.assertEqual("; ".join(lines)[:160], row["detail"])
 
     def test_stale_runtime(self):
         from hub import health_svc as h, stale_runtime

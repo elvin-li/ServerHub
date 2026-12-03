@@ -1337,24 +1337,56 @@ def utm_vm_running(vm_uuid: str) -> bool:
     return False
 
 
-def _utm_restart_async(name: str) -> dict:
-    def job():
-        # _spawn over sh(), not bare subprocess.run: a TimeoutExpired from
-        # stop/start escaped this worker thread, abandoning the restart
-        # halfway with the VM left stopped.  sh() bounds every call and
-        # reports failure as a return code instead of raising — and _spawn
-        # keeps a leftover raising runner from crashing the worker between
-        # the stop and the start for the same abandoned-halfway result.
-        _spawn([UTMCTL, "stop", name, "--force"], 180)
-        for _ in range(40):
-            _, out, _ = _spawn([UTMCTL, "status", name], 10)
-            if _as_text(out).strip() == "stopped":
-                break
-            time.sleep(2)
-        _spawn([UTMCTL, "start", name], 90)
-        _invalidate()
+#: VMs with a restart worker running.  Every POST used to start its own worker
+#: (``utmctl stop --force`` plus up to 40 status polls), so a double click or a
+#: looping script stacked threads that all force-stopped the same machine.
+_restarting: set[str] = set()
+_restart_lock = threading.Lock()
 
-    threading.Thread(target=job, daemon=True).start()
+
+def claim_restart(name: str) -> bool:
+    """True when the caller may start a restart worker for *name*."""
+    with _restart_lock:
+        if name in _restarting:
+            return False
+        _restarting.add(name)
+        return True
+
+
+def release_restart(name: str) -> None:
+    with _restart_lock:
+        _restarting.discard(name)
+
+
+def _utm_restart_async(name: str) -> dict:
+    if not claim_restart(name):
+        return {"ok": True, "action": "restart", "id": name, "message": "Restart already in progress (takes about 1–2 minutes)"}
+
+    def job():
+        try:
+            # _spawn over sh(), not bare subprocess.run: a TimeoutExpired from
+            # stop/start escaped this worker thread, abandoning the restart
+            # halfway with the VM left stopped.  sh() bounds every call and
+            # reports failure as a return code instead of raising — and _spawn
+            # keeps a leftover raising runner from crashing the worker between
+            # the stop and the start for the same abandoned-halfway result.
+            _spawn([UTMCTL, "stop", name, "--force"], 180)
+            for _ in range(40):
+                _, out, _ = _spawn([UTMCTL, "status", name], 10)
+                if _as_text(out).strip() == "stopped":
+                    break
+                time.sleep(2)
+            _spawn([UTMCTL, "start", name], 90)
+            _invalidate()
+        finally:
+            release_restart(name)
+
+    try:
+        threading.Thread(target=job, daemon=True).start()
+    except BaseException:
+        # Out of threads: free the slot, or this VM could never restart again.
+        release_restart(name)
+        raise
     return {"ok": True, "action": "restart", "id": name, "message": "Restart started (takes about 1–2 minutes)"}
 
 

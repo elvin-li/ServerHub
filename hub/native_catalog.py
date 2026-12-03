@@ -26,6 +26,7 @@ from hub.errors import CODES, api_error
 from hub.host_address import host_ip, url_host
 from hub.launchd_cache import invalidate_launchd
 from hub.launchd_cache import running_labels as launchd_running_labels
+from hub.msg_i18n import text_keys
 # One definition, in hub.paths: it tries `which brew` before the two standard
 # prefixes. The app store is the worst place to disagree about where brew is --
 # every install and uninstall goes through it.
@@ -1553,13 +1554,15 @@ def _launchctl_load(label: str, plist: Path) -> dict:
     dom = f"gui/{UID}"
     target = f"{dom}/{label}"
     if not _exists(plist):
-        return {"ok": False, "message": f"plist not found: {plist}"}
+        return {"ok": False, "message": f"plist not found: {plist}",
+                **text_keys("nc_plist_not_found", plist=plist)}
 
     # If already loaded, prefer kickstart -k (restart in place)
     if _launchctl_is_loaded(label):
         rc, out, err = sh(["/bin/launchctl", "kickstart", "-k", target], timeout=20)
         if _rc_int(rc) == 0:
-            return {"ok": True, "message": f"kickstart ok · {label}"}
+            return {"ok": True, "message": f"kickstart ok · {label}",
+                    **text_keys("nc_kickstart_ok", label=label)}
         # fall through to re-bootstrap
         sh(["/bin/launchctl", "bootout", target], timeout=10)
 
@@ -1669,6 +1672,7 @@ def _enable_screen_sharing() -> dict:
             return {
                 "ok": True,
                 "message": "Screen Sharing enabled (or already running)\n" + "\n".join(logs)[-1500:],
+                **text_keys("nc_screen_sharing_on", output="\n".join(logs)[-1500:]),
                 "url": None,
             }
     # last resort message
@@ -1679,6 +1683,7 @@ def _enable_screen_sharing() -> dict:
             "Go to: System Settings → General → Sharing → Screen Sharing.\n"
             + "\n".join(logs)[-1200:]
         ),
+        **text_keys("nc_screen_sharing_enable_failed", output="\n".join(logs)[-1200:]),
         "url": None,
     }
 
@@ -1956,6 +1961,7 @@ def _install_filebrowser(app: dict, app_id: str, logs: list[str]) -> dict:
             return {
                 "ok": False,
                 "message": "FileBrowser installation failed.\n" + "\n".join(logs)[-1200:],
+                **text_keys("nc_filebrowser_install_failed", output="\n".join(logs)[-1200:]),
                 "kind": "native",
                 "stack_id": app_id,
                 "notes": app.get("notes") or "",
@@ -1965,6 +1971,7 @@ def _install_filebrowser(app: dict, app_id: str, logs: list[str]) -> dict:
         return {
             "ok": False,
             "message": "filebrowser binary not found.\n" + "\n".join(logs)[-800:],
+            **text_keys("nc_filebrowser_binary_missing", output="\n".join(logs)[-800:]),
             "kind": "native",
             "stack_id": app_id,
         }
@@ -1976,6 +1983,7 @@ def _install_filebrowser(app: dict, app_id: str, logs: list[str]) -> dict:
         return {
             "ok": False,
             "message": "home directory is unavailable",
+            **text_keys("nc_home_unavailable"),
             "kind": "native",
             "stack_id": app_id,
         }
@@ -2004,6 +2012,7 @@ def _install_filebrowser(app: dict, app_id: str, logs: list[str]) -> dict:
     return {
         "ok": _exists(bin_path),
         "message": "FileBrowser is ready\n" + "\n".join(logs)[-1800:],
+        **text_keys("nc_filebrowser_ready", output="\n".join(logs)[-1800:]),
         "path": str(dest),
         "kind": "native",
         "url": url,
@@ -2024,6 +2033,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
         return {
             "ok": False,
             "message": "home directory is unavailable",
+            **text_keys("nc_home_unavailable"),
             "kind": "native",
             "stack_id": app_id,
         }
@@ -2048,6 +2058,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
                 "ok": False,
                 "message": "No Python interpreter was found for the Home Assistant venv\n"
                 + "\n".join(logs)[-1500:],
+                **text_keys("nc_ha_no_python", output="\n".join(logs)[-1500:]),
                 "kind": "native",
                 "stack_id": app_id,
             }
@@ -2057,6 +2068,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
             return {
                 "ok": False,
                 "message": "Failed to create venv\n" + "\n".join(logs)[-1500:],
+                **text_keys("nc_ha_venv_failed", output="\n".join(logs)[-1500:]),
                 "kind": "native",
                 "stack_id": app_id,
             }
@@ -2071,6 +2083,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
                 return {
                     "ok": False,
                     "message": "pip install homeassistant failed\n" + "\n".join(logs)[-2000:],
+                    **text_keys("nc_ha_pip_failed", output="\n".join(logs)[-2000:]),
                     "kind": "native",
                     "stack_id": app_id,
                 }
@@ -2078,6 +2091,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
             return {
                 "ok": False,
                 "message": "hass executable not found after install\n" + "\n".join(logs)[-1500:],
+                **text_keys("nc_ha_hass_missing", output="\n".join(logs)[-1500:]),
                 "kind": "native",
                 "stack_id": app_id,
             }
@@ -2138,6 +2152,7 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
     return {
         "ok": _is_file(hass),
         "message": "Home Assistant Core is ready\n" + "\n".join(logs)[-2000:],
+        **text_keys("nc_ha_ready", output="\n".join(logs)[-2000:]),
         "path": str(ha_dir),
         "kind": "native",
         "url": url,
@@ -2164,6 +2179,7 @@ def _disable_screen_sharing() -> dict:
             return {
                 "ok": True,
                 "message": "Screen Sharing disabled\n" + "\n".join(logs)[-1200:],
+                **text_keys("nc_screen_sharing_off", output="\n".join(logs)[-1200:]),
             }
     return {
         "ok": not _screen_sharing_on(),
@@ -2172,6 +2188,7 @@ def _disable_screen_sharing() -> dict:
             "Go to: System Settings → General → Sharing → Screen Sharing.\n"
             + "\n".join(logs)[-1000:]
         ),
+        **text_keys("nc_screen_sharing_disable_failed", output="\n".join(logs)[-1000:]),
     }
 
 
@@ -2258,7 +2275,8 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
         _launchctl_unload("local.filebrowser")
         dest = SERVICES_ROOT / "filebrowser"
         if not _exists(dest):
-            return {"ok": True, "message": "~/Services/filebrowser not found", "kind": "native", "stack_id": app_id}
+            return {"ok": True, "message": "~/Services/filebrowser not found", "kind": "native", "stack_id": app_id,
+                    **text_keys("nc_filebrowser_dir_missing")}
         if remove_data:
             try:
                 shutil.rmtree(dest)
@@ -2272,6 +2290,7 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
                 return {
                     "ok": True,
                     "message": f"deleted {dest}",
+                    **text_keys("nc_filebrowser_deleted", path=dest),
                     "kind": "native",
                     "stack_id": app_id,
                 }
@@ -2282,6 +2301,7 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
         return {
             "ok": True,
             "message": 'FileBrowser stopped. ~/Services/filebrowser was kept (check "Also delete data" to remove it).',
+            **text_keys("nc_filebrowser_stopped_kept"),
             "kind": "native",
             "stack_id": app_id,
         }
@@ -2311,12 +2331,14 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
             return {
                 "ok": True,
                 "message": "Stopped Home Assistant and deleted its data directory\n" + "\n".join(logs),
+                **text_keys("nc_ha_deleted", output="\n".join(logs)),
                 "kind": "native",
                 "stack_id": app_id,
             }
         return {
             "ok": True,
             "message": 'Home Assistant stopped (config kept in ~/Services/homeassistant). Check "Also delete data" to remove it.',
+            **text_keys("nc_ha_stopped_kept"),
             "kind": "native",
             "stack_id": app_id,
         }
