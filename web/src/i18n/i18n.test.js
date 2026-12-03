@@ -257,9 +257,9 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
    * directory detail) are covered by tests/test_health_i18n_keys.py, which
    * renders real rows.
    */
-  function healthKeySuffixes(text) {
+  function callKeySuffixes(text, callPattern) {
     const out = new Set()
-    for (const call of text.matchAll(/\b_(?:health_)?keys\(/g)) {
+    for (const call of text.matchAll(callPattern)) {
       let depth = 1
       let i = call.index + call[0].length
       let quote = ''
@@ -286,6 +286,11 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
         i += 1
       }
     }
+    return out
+  }
+
+  function healthKeySuffixes(text) {
+    const out = callKeySuffixes(text, /\b_(?:health_)?keys\(/g)
     for (const table of text.matchAll(/^_[A-Z_]*KEYS = \{([\s\S]*?)^\}/gm)) {
       for (const m of table[1].matchAll(/:\s*"([a-z][a-z0-9_]*)"/g)) out.add(m[1])
     }
@@ -304,6 +309,26 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
       const have = flatten(dict)
       const missing = [...suffixes].filter((k) => !have.has(`healthchk.${k}`)).sort()
       expect(missing, `healthchk keys the backend ships but ${name}.js lacks`).toEqual([])
+    }
+  })
+
+  it('every netmsg key the backend ships resolves in every locale', () => {
+    // hub.msg_i18n.message_keys("suffix", ...), the `label_key="suffix"` of a
+    // profile step and the ok-key argument of network_svc._write_result.
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const suffixes = new Set()
+    for (const name of readdirSync(hubDir)) {
+      if (!name.endsWith('.py') || name === 'msg_i18n.py') continue
+      const text = readFileSync(join(hubDir, name), 'utf8')
+      for (const k of callKeySuffixes(text, /\bmessage_keys\(/g)) suffixes.add(k)
+      for (const k of callKeySuffixes(text, /\b_write_result\(/g)) suffixes.add(k)
+      for (const m of text.matchAll(/\blabel_key="([a-z][a-z0-9_]*)"/g)) suffixes.add(m[1])
+    }
+    expect(suffixes.size).toBeGreaterThan(15)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...suffixes].filter((k) => !have.has(`netmsg.${k}`)).sort()
+      expect(missing, `netmsg keys the backend ships but ${name}.js lacks`).toEqual([])
     }
   })
 

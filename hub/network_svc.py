@@ -19,6 +19,7 @@ from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
 from hub.host_address import invalidate_routing
 from hub.libproc_listen import lsof_text
+from hub.msg_i18n import message_keys
 from hub.service_signatures import unescape_proc_name
 from hub.util import LazyPool, fan_out, sh, strftime_now, ttl_memo
 
@@ -767,17 +768,34 @@ def _service_actions(name: str, info: dict, disabled: bool) -> list:
     return acts
 
 
-def _write_message(rc, out, err, timeout: int, ok_text: str) -> str:
-    """The answer text for a networksetup write.
+def _write_outcome(rc, out, err, timeout: int, ok_text: str, ok_key: str,
+                   **ok_params) -> tuple[str, dict]:
+    """``(message, key fields)`` for a networksetup write.
 
     ``sh`` reports a timeout as the bare word "timeout", which the Network page
     toasted as is.  networksetup is killed at the deadline, possibly after
     configd committed the change, so the text says it may have landed.
+
+    The key fields (``message_key`` / ``params``) are present only when the text
+    is ours: the tool's own output, when it printed any, has nothing to translate.
     """
     if _as_rc(rc) == -1 and _as_text(err).strip() == "timeout" and not _as_text(out).strip():
         return (f"networksetup timed out after {timeout}s; the change may have been "
-                "applied, refresh to see the current state")
-    return out or err or (ok_text if _as_rc(rc) == 0 else f"exit {rc}")
+                "applied, refresh to see the current state",
+                message_keys("timed_out", timeout=timeout))
+    said = out or err
+    if said:
+        return said, {}
+    if _as_rc(rc) == 0:
+        return ok_text, message_keys(ok_key, **ok_params)
+    return f"exit {rc}", message_keys("exit_code", code=rc)
+
+
+def _write_result(rc, out, err, timeout: int, ok_text: str, ok_key: str,
+                  **ok_params) -> dict:
+    """``{"message": ..., "message_key": ..., "params": ...}`` of a write."""
+    message, keys = _write_outcome(rc, out, err, timeout, ok_text, ok_key, **ok_params)
+    return {"message": message, **keys}
 
 
 def set_service_dhcp(service: str) -> dict:
@@ -785,7 +803,7 @@ def set_service_dhcp(service: str) -> dict:
     rc, out, err = _sh([NS, "-setdhcp", service], timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Switched to DHCP")}
+    return {"ok": rc == 0, **_write_result(rc, out, err, 15, "Switched to DHCP", "dhcp_set")}
 
 
 def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> dict:
@@ -803,7 +821,7 @@ def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> 
     rc, out, err = _sh(args, timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Static IP configured")}
+    return {"ok": rc == 0, **_write_result(rc, out, err, 15, "Static IP configured", "static_set")}
 
 
 def _valid_dns_server(value: str) -> bool:
@@ -828,7 +846,7 @@ def set_service_dns(service: str, servers: list[str] | None = None) -> dict:
         rc, out, err = _sh([NS, "-setdnsservers", service, *servers], timeout=10)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": _write_message(rc, out, err, 10, "DNS updated")}
+    return {"ok": rc == 0, **_write_result(rc, out, err, 10, "DNS updated", "dns_updated")}
 
 
 def _wifi_devices() -> list[str]:
@@ -850,7 +868,8 @@ def _wifi_devices() -> list[str]:
 def wifi_power_status() -> dict:
     devices = _wifi_devices()
     if not devices:
-        return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found"}
+        return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found",
+                **message_keys("no_wifi")}
     device = devices[0]
     # configd's dynamic store holds the field networksetup prints; reading it
     # in-process saves a spawn on every failover tick.  None means "could not
@@ -862,6 +881,7 @@ def wifi_power_status() -> dict:
             "on": native,
             "device": device,
             "message": f"Wi-Fi Power ({device}): {'On' if native else 'Off'}",
+            **message_keys("wifi_power_on" if native else "wifi_power_off", device=device),
         }
     rc, out, err = _sh([NS, "-getairportpower", device], timeout=8)
     if rc != 0:
@@ -873,6 +893,7 @@ def wifi_power_status() -> dict:
         "on": match.group(1).lower() == "on" if match else None,
         "device": device,
         "message": message or f"exit {rc}",
+        **({} if message else message_keys("exit_code", code=rc)),
     }
 
 
@@ -888,7 +909,8 @@ def set_wifi_power(on: bool) -> dict:
             # on the empty-listing failure path only, and a listing that
             # names ports (just no Wi-Fi one) keeps the honest answer.
             raise api_error("network.networksetup_missing")
-        return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found"}
+        return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found",
+                **message_keys("no_wifi")}
     device = devices[0]
     rc, out, err = _sh([NS, "-setairportpower", device, arg], timeout=10)
     if rc != 0:
@@ -905,7 +927,7 @@ def set_wifi_power(on: bool) -> dict:
         "ok": rc == 0,
         "on": on if rc == 0 else None,
         "device": device,
-        "message": _write_message(rc, out, err, 10, f"Wi-Fi {arg}"),
+        **_write_result(rc, out, err, 10, f"Wi-Fi {arg}", f"wifi_{arg}"),
     }
 
 
@@ -920,7 +942,10 @@ def set_service_enabled(service: str, enabled: bool) -> dict:
     _bust()
     return {
         "ok": rc == 0,
-        "message": _write_message(rc, out, err, 15, f"{'Enabled' if enabled else 'Disabled'} {service}"),
+        **_write_result(
+            rc, out, err, 15, f"{'Enabled' if enabled else 'Disabled'} {service}",
+            "service_enabled" if enabled else "service_disabled", service=service,
+        ),
     }
 
 
@@ -955,7 +980,7 @@ def set_service_order(services: list[str]) -> dict:
     return {
         "ok": rc == 0,
         "order": cleaned,
-        "message": _write_message(rc, out, err, 20, "Service order updated"),
+        **_write_result(rc, out, err, 20, "Service order updated", "order_updated"),
     }
 
 
@@ -1090,8 +1115,17 @@ def switch_profile(profile: str) -> dict:
     steps: list[dict] = []
     order_names: list[str] = []
 
-    def record(label: str, result: dict, *, critical: bool = True) -> None:
+    def record(label: str, result: dict, *, critical: bool = True,
+               label_key: str = "", **label_params) -> None:
+        # ``step_key`` names the label, ``message_key`` the result's own text;
+        # both share one ``params`` (label params: ``name``; results use other
+        # names), so the SPA can rebuild the "label: message; ..." line.
         step = {"step": label, "critical": critical, **result}
+        if label_key:
+            step["step_key"] = "netmsg." + label_key
+            merged = {k: str(v) for k, v in label_params.items()}
+            merged.update(result.get("params") or {})
+            step["params"] = merged
         steps.append(step)
         logs.append(f"{label}: {result.get('message') or ''}".rstrip())
 
@@ -1103,14 +1137,16 @@ def switch_profile(profile: str) -> dict:
         Mac with no enabled link at all, this panel unreachable with it.
         """
         if any(step.get("ok") is False and step.get("critical", True) for step in steps):
-            for label in labels:
+            for label, service in zip(labels, services):
                 record(label, {
                     "ok": False,
                     "message": "skipped: the link this profile keeps did not come up",
-                })
+                    **message_keys("skipped_link"),
+                }, label_key="step_disable", name=service["name"])
             return
         for label, service in zip(labels, services):
-            record(label, set_service_enabled(service["name"], False))
+            record(label, set_service_enabled(service["name"], False),
+                   label_key="step_disable", name=service["name"])
 
     missing_kind = None
     if profile in ("ethernet", "wired", "lan", "ethernet_only", "wired_only") and not eth:
@@ -1127,36 +1163,43 @@ def switch_profile(profile: str) -> dict:
             "steps": [],
             "alias_rebind": None,
             "message": f"No usable {missing_kind} network service found; network configuration unchanged",
+            **(message_keys("no_usable_wired") if missing_kind == "wired"
+               else message_keys("no_usable_wifi")),
         }
 
     if profile in ("ethernet", "wired", "lan"):
         # Prefer wired, keep Wi-Fi as fallback.
         order_names = [s["name"] for s in eth] + [s["name"] for s in wifi] + [s["name"] for s in other]
         for s in eth:
-            record(f"enable {s['name']}", set_service_enabled(s["name"], True))
+            record(f"enable {s['name']}", set_service_enabled(s["name"], True),
+                   label_key="step_enable", name=s["name"])
     elif profile in ("ethernet_only", "wired_only"):
         order_names = [s["name"] for s in eth] + [s["name"] for s in other] + [s["name"] for s in wifi]
         for s in eth:
-            record(f"enable {s['name']}", set_service_enabled(s["name"], True))
+            record(f"enable {s['name']}", set_service_enabled(s["name"], True),
+                   label_key="step_enable", name=s["name"])
         _disable_unless_stranded([f"disable {s['name']}" for s in wifi], wifi)
     elif profile in ("wifi", "wireless"):
         order_names = [s["name"] for s in wifi] + [s["name"] for s in eth] + [s["name"] for s in other]
         for s in wifi:
-            record(f"enable {s['name']}", set_service_enabled(s["name"], True))
-        record("enable Wi-Fi radio", set_wifi_power(True), critical=False)
+            record(f"enable {s['name']}", set_service_enabled(s["name"], True),
+                   label_key="step_enable", name=s["name"])
+        record("enable Wi-Fi radio", set_wifi_power(True), critical=False,
+               label_key="step_wifi_radio")
     elif profile == "wifi_only":
         order_names = [s["name"] for s in wifi] + [s["name"] for s in other] + [s["name"] for s in eth]
         for s in wifi:
-            record(f"enable {s['name']}", set_service_enabled(s["name"], True))
+            record(f"enable {s['name']}", set_service_enabled(s["name"], True),
+                   label_key="step_enable", name=s["name"])
         # Critical here, and before Ethernet goes away: Wi-Fi is the only link
         # this profile keeps, so a radio that stays off strands the host.
-        record("enable Wi-Fi radio", set_wifi_power(True))
+        record("enable Wi-Fi radio", set_wifi_power(True), label_key="step_wifi_radio")
         _disable_unless_stranded([f"disable {s['name']}" for s in eth], eth)
     else:
         raise api_error("network.bad_profile")
 
     ord_r = set_service_order(order_names)
-    record("set service order", ord_r)
+    record("set service order", ord_r, label_key="step_order")
     _bust()
 
     # After path change, rebind managed IP aliases onto the new preferred NIC.
@@ -1171,7 +1214,7 @@ def switch_profile(profile: str) -> dict:
         # the service listing succeeded), and str() on that renders the
         # detail dict's Python repr into this non-critical step's message.
         alias_r = {"ok": False, "message": exc_detail(e)}
-    record("rebind aliases", alias_r, critical=False)
+    record("rebind aliases", alias_r, critical=False, label_key="step_rebind")
 
     return {
         "ok": all(
@@ -1262,7 +1305,11 @@ def add_ip_alias(device: str, ip: str, netmask: str = "255.255.255.255") -> dict
     if rc != 0 and ("password" in (msg or "").lower() or "sudo" in (msg or "").lower()):
         msg = (msg or "") + " · requires passwordless sudo for ifconfig; or run manually in a terminal: sudo ifconfig " \
             f"{device} alias {ip} netmask {netmask}"
-    return {"ok": rc == 0, "device": device, "ip": ip, "netmask": netmask, "message": msg or ("Alias added" if rc == 0 else f"exit {rc}")}
+    return {
+        "ok": rc == 0, "device": device, "ip": ip, "netmask": netmask,
+        "message": msg or ("Alias added" if rc == 0 else f"exit {rc}"),
+        **({} if msg else message_keys("alias_added") if rc == 0 else message_keys("exit_code", code=rc)),
+    }
 
 
 def remove_ip_alias(device: str, ip: str) -> dict:
@@ -1277,7 +1324,11 @@ def remove_ip_alias(device: str, ip: str) -> dict:
     msg = out or err
     if rc != 0:
         msg = (msg or "") + f" · run manually: sudo ifconfig {device} -alias {ip}"
-    return {"ok": rc == 0, "device": device, "ip": ip, "message": msg or ("Alias removed" if rc == 0 else f"exit {rc}")}
+    return {
+        "ok": rc == 0, "device": device, "ip": ip,
+        "message": msg or ("Alias removed" if rc == 0 else f"exit {rc}"),
+        **({} if msg else message_keys("alias_removed") if rc == 0 else message_keys("exit_code", code=rc)),
+    }
 
 
 # ---------- Auto-bind managed IP aliases to preferred active NIC ----------
@@ -1662,9 +1713,11 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
     if not conf["auto_bind"] and not force:
         result["skipped"] = True
         result["message"] = "Auto-bind is disabled"
+        result.update(message_keys("autobind_disabled"))
         return result
     if not conf["ips"]:
         result["message"] = "No managed IPs configured (settings.ip_aliases.ips)"
+        result.update(message_keys("autobind_no_ips"))
         return result
     if not preferred:
         # "Check the Ethernet cable" is only honest while the listing tools
@@ -1680,6 +1733,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
             raise api_error("network.networksetup_missing")
         result["ok"] = False
         result["message"] = "No usable preferred network (check the Ethernet cable / Wi-Fi)"
+        result.update(message_keys("autobind_no_preferred"))
         return result
 
     target = preferred["device"]
@@ -1784,6 +1838,10 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
         f"Preferred interface {target} ({preferred.get('service')}) · "
         + ("done" if result["ok"] else "partially failed")
     )
+    result.update(message_keys(
+        "autobind_done" if result["ok"] else "autobind_partial",
+        target=target, service=preferred.get("service"),
+    ))
     # Only after a pass that changed something (add/remove already bust on
     # their own; this keeps the sweep after the last one).  The loop runs a
     # pass every ``ip_aliases.interval``, and almost every pass finds the

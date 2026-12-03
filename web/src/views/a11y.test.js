@@ -2576,7 +2576,8 @@ describe('leftover Infinity interpolations', () => {
     expect(network).not.toMatch(/\{\{\s*data\.wstunnel\.client_command\s*\}\}/)
     expect(network).toMatch(/finiteText\(data\.wstunnel\.client_command\)/)
     expect(network).not.toMatch(/msg\.value = j\.message \|\| ''/)
-    expect(network).toMatch(/msg\.value = finiteText\(j\.message, ''\)/)
+    // netText() reads the message key first and the English `message` second.
+    expect(network).toMatch(/msg\.value = finiteText\(netText\(j\), ''\)/)
   })
 
   it('Containers leftover engine figures go through finiteN', () => {
