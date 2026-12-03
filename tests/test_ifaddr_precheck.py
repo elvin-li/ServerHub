@@ -23,6 +23,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from hub import host_address  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 _ON_MAC = sys.platform == "darwin" and os.path.exists("/usr/sbin/ipconfig")
 
@@ -41,6 +42,7 @@ class _CheckOn(unittest.TestCase):
 
 
 @unittest.skipUnless(_ON_MAC, "needs macOS ipconfig")
+@_host_guard.allow_real("ipconfig")
 class SameAnswerAsIpconfigTests(_CheckOn):
     def test_every_interface_without_ipv4_gets_an_empty_ipconfig_answer(self):
         names = [name for _index, name in socket.if_nameindex()] + ["zz9"]

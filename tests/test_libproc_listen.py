@@ -23,6 +23,7 @@ sys.path.insert(0, str(BASE))
 
 from hub import adaptive, libproc_listen, network_svc, tools_svc  # noqa: E402
 from hub.libproc_listen import Listener  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 _ON_MAC = sys.platform == "darwin" and os.path.exists("/usr/sbin/lsof")
 
@@ -53,6 +54,7 @@ class _NativeOn(unittest.TestCase):
 
 
 @unittest.skipUnless(_ON_MAC, "needs macOS lsof")
+@_host_guard.allow_real("lsof")
 class SameRowsAsLsofTests(_NativeOn):
     def test_the_snapshot_holds_lsofs_rows_without_spawning_it(self):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -83,6 +85,7 @@ class SameRowsAsLsofTests(_NativeOn):
 
 
 @unittest.skipUnless(_ON_MAC, "needs macOS lsof")
+@_host_guard.allow_real("lsof")
 class ReadersParseTheSameTextTests(_NativeOn):
     """/api/tools/ports and the Network page parse lsof_text() like lsof's."""
 

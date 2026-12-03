@@ -22,6 +22,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from hub import macos_sysctl, metrics, sensors_svc, system  # noqa: E402
+from tests import _host_guard  # noqa: E402
 
 PRINTED = (
     "The system has 34359738368 (2097152 pages with a page size of 16384).\n"
@@ -55,6 +56,7 @@ class MemoryLevelTests(unittest.TestCase):
         sys.platform == "darwin" and os.path.exists("/usr/bin/memory_pressure"),
         "needs macOS memory_pressure",
     )
+    @_host_guard.allow_real("memory_pressure")
     def test_the_native_value_is_what_memory_pressure_prints(self):
         pairs = []
         for _ in range(3):

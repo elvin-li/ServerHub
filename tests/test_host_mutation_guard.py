@@ -79,6 +79,66 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(_host_guard.mutates_host([fake, "bootout", "gui/502/x"]))
 
 
+class HostProbeTests(unittest.TestCase):
+    """Read-only host tools answer "not found" unless the test opts in."""
+
+    def test_an_unstubbed_probe_is_not_run_and_reads_as_missing(self):
+        with self.assertRaises(FileNotFoundError):
+            subprocess.run(["/bin/ps", "aux"], capture_output=True, check=False)
+        with self.assertRaises(FileNotFoundError):
+            subprocess.run("launchctl list | head -1", shell=True, capture_output=True)
+        with self.assertRaises(FileNotFoundError):
+            subprocess.run(["/usr/bin/sudo", "-n", "/usr/local/libexec/serverhub/wg", "show"],
+                           capture_output=True)
+
+    def test_hub_sh_reports_a_probe_as_a_failed_command(self):
+        from hub import util
+        with mock.patch.object(util, "_exe_missing", return_value=False):
+            rc, out, _err = util._sh_spawn(["/bin/launchctl", "list"])
+        self.assertEqual((rc, out), (-1, ""))
+
+    def test_local_tools_and_fake_binaries_still_run(self):
+        import tempfile
+        done = subprocess.run(["/bin/echo", "hi"], capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), "hi")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = os.path.join(tmp, "launchctl")
+            with open(fake, "w") as fh:
+                fh.write("#!/bin/sh\necho fake-list\n")
+            os.chmod(fake, 0o755)
+            done = subprocess.run([fake, "list"], capture_output=True, text=True)
+            self.assertEqual(done.stdout.strip(), "fake-list")
+
+    def test_allow_real_opens_one_tool_for_the_block_only(self):
+        self.assertTrue(_host_guard.is_host_probe(["/usr/bin/pgrep", "-x", "x"]))
+        with _host_guard.allow_real("pgrep"):
+            self.assertFalse(_host_guard.is_host_probe(["/usr/bin/pgrep", "-x", "x"]))
+            self.assertTrue(_host_guard.is_host_probe(["/bin/ps", "aux"]))
+            with _host_guard.allow_real("pgrep"):
+                pass
+            self.assertFalse(_host_guard.is_host_probe(["pgrep", "x"]))
+        self.assertTrue(_host_guard.is_host_probe(["/usr/bin/pgrep", "-x", "x"]))
+
+    def test_allow_real_as_a_decorator(self):
+        @_host_guard.allow_real("ps")
+        def probe():
+            return _host_guard.is_host_probe(["ps", "aux"])
+        self.assertFalse(probe())
+        self.assertTrue(_host_guard.is_host_probe(["ps", "aux"]))
+
+    def test_classifier(self):
+        for argv in (["/bin/launchctl", "list"], ["brew", "list", "--formula"],
+                     ["/usr/sbin/ipconfig", "getifaddr", "en0"], "ps aux | grep x",
+                     ["/bin/sh", "-c", "route -n get default"],
+                     ["/usr/bin/sudo", "-n", "/usr/local/libexec/serverhub/smartctl", "-a"]):
+            with self.subTest(argv=argv):
+                self.assertTrue(_host_guard.is_host_probe(argv))
+        for argv in (["/bin/echo", "x"], ["git", "status"], ["/bin/sh", "-c", "true"],
+                     ["/usr/bin/sudo", "-n", "/bin/echo"], []):
+            with self.subTest(argv=argv):
+                self.assertFalse(_host_guard.is_host_probe(argv))
+
+
 class ReportModeTests(unittest.TestCase):
     """SERVERHUB_TESTS_HOST_REPORT lists real spawns, lookups and local connects."""
 

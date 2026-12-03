@@ -298,6 +298,12 @@ class RunRouteLeftoverBodyPinTests(_TerminalSandbox):
         # The cwd is spliced into the exec's shell string; the surrogate makes
         # the spawn unrepresentable, and the echoed-back cwd must be scrubbed.
         self._cfg()
+        # A docker CLI that exists (the test's own stub), so the answer does not
+        # depend on whether this host has one.  The spawn never gets that far.
+        docker = self.dir / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n")
+        docker.chmod(0o755)
+        self.enterContext(mock.patch.object(terminal_svc, "DOCKER", str(docker)))
         resp = self._post_raw(
             "/api/terminal/run",
             '{"command":"true","target":"container","container":"app","cwd":"\\ud800"}',
