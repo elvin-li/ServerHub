@@ -111,6 +111,36 @@ class StreamDeadlineInsideRead(unittest.TestCase):
         self.assertTrue(last.get("error"))
         self.assertTrue(last.get("done"))
 
+    def test_chunk_size_line_trickle_is_cut_at_the_deadline(self):
+        # RSEC2 T3: the body is chunked, and ``read1`` reads the chunk-size
+        # line with ``readline(65537)``.  A peer trickling hex digits of that
+        # line every 20 ms (each recv inside the read timeout) held one read
+        # for up to 65 536 timeouts; the deadline timer must cut it.
+        peer = _Peer(b"", b"1", 0.02)
+        out, elapsed = self._drain_in_thread(peer, deadline=0.5, read_timeout=5.0)
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(len(out), 1, out)
+        self.assertEqual(out[-1], ollama_svc._STREAM_CUT)
+
+    def test_finished_stream_cancels_the_deadline_timer(self):
+        line = b'{"message":{"content":""},"done":true}\n'
+        body = b"%x\r\n" % len(line) + line + b"\r\n0\r\n\r\n"
+        peer = _Peer(body, None, 10.0)
+        timers = []
+        real = ollama_svc._arm_stream_deadline
+
+        def spy(*a, **kw):
+            t = real(*a, **kw)
+            timers.append(t)
+            return t
+
+        with mock.patch.object(ollama_svc, "_arm_stream_deadline", spy):
+            out, _ = self._drain_in_thread(peer, deadline=30.0, read_timeout=5.0)
+        self.assertEqual(out, [line])
+        self.assertEqual(len(timers), 1)
+        timers[0].join(2)
+        self.assertFalse(timers[0].is_alive(), "timer left running after the stream")
+
     def test_lines_split_across_reads_are_reassembled(self):
         lines = [b'{"message":{"content":"he"},"done":false}\n',
                  b'{"message":{"content":"llo"},"done":false}\n',
