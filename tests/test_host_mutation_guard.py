@@ -79,5 +79,57 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(_host_guard.mutates_host([fake, "bootout", "gui/502/x"]))
 
 
+class ReportModeTests(unittest.TestCase):
+    """SERVERHUB_TESTS_HOST_REPORT lists real spawns, lookups and local connects."""
+
+    CHILD = (
+        "import socket, subprocess, sys, unittest\n"
+        "import tests\n"
+        "from unittest import mock\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_real(self):\n"
+        "        subprocess.run(['/usr/bin/true', 'one', 'two', 'three'])\n"
+        "        try: socket.getaddrinfo('report-mode.invalid', 80)\n"
+        "        except OSError: pass\n"
+        "        s = socket.socket(); s.settimeout(0.5)\n"
+        "        try: s.connect(('127.0.0.1', 9))\n"
+        "        except OSError: pass\n"
+        "        s.close()\n"
+        "    def test_stubbed(self):\n"
+        "        with mock.patch('socket.getaddrinfo', return_value=[]):\n"
+        "            socket.getaddrinfo('stubbed.invalid', 80)\n"
+        "r = unittest.TextTestRunner(stream=open('/dev/null', 'w')).run(\n"
+        "    unittest.defaultTestLoader.loadTestsFromTestCase(T))\n"
+        "sys.exit(0 if r.wasSuccessful() else 1)\n"
+    )
+
+    def test_report_lists_each_real_contact_once_with_its_test(self):
+        import subprocess
+        import sys
+        import tempfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not os.path.exists("/usr/bin/true"):
+            self.skipTest("no /usr/bin/true")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "out", "report.tsv")
+            env = dict(os.environ, SERVERHUB_TESTS_HOST_REPORT=report)
+            done = subprocess.run([sys.executable, "-c", self.CHILD], cwd=root,
+                                  env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            with open(report, encoding="utf-8") as fh:
+                lines = [ln.rstrip("\n").split("\t") for ln in fh]
+        tests = {"spawn": [], "dns": [], "connect": []}
+        for kind, test, detail in lines:
+            tests[kind].append((test, detail))
+        self.assertIn(("__main__.T.test_real", "/usr/bin/true one two"), tests["spawn"])
+        self.assertEqual(tests["dns"], [("__main__.T.test_real", "report-mode.invalid")])
+        self.assertEqual(tests["connect"], [("__main__.T.test_real", "127.0.0.1:9")])
+
+    @unittest.skipIf(os.environ.get(_host_guard.REPORT_ENV), "this run is in report mode")
+    def test_off_by_default(self):
+        self.assertFalse(os.environ.get(_host_guard.REPORT_ENV))
+        self.assertEqual(_host_guard._report_path, "")
+
+
 if __name__ == "__main__":
     unittest.main()
