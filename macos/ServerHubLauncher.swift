@@ -473,7 +473,19 @@ private final class ServiceManager: @unchecked Sendable {
     }
 
     private func xmlEscaped(_ value: String) -> String {
-        value.replacingOccurrences(of: "&", with: "&amp;")
+        // XML 1.0 has no representation for C0 controls other than tab, LF and
+        // CR (nor for U+FFFE/U+FFFF), not even as character references: one such
+        // byte in an environment value makes launchd reject the whole plist.
+        var legal = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x09, 0x0A, 0x0D, 0x20...0xD7FF, 0xE000...0xFFFD, 0x10000...0x10FFFF:
+                legal.append(scalar)
+            default:
+                break
+            }
+        }
+        return String(legal).replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
     }
