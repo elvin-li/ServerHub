@@ -220,6 +220,32 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
     expect(unresolved, 'quoted keys with no dictionary entry').toEqual([])
   })
 
+  it('every i18n key the backend ships in its JSON resolves', () => {
+    // Tools tiles and the nav shortcut list are built in Python and carry the
+    // dictionary key (`label_key`, `desc_key`, `hint_key`, `tagline_key`); the
+    // SPA calls t() on whatever arrives. Read them out of the Python source so
+    // a renamed or deleted entry cannot ship as a raw key path.
+    const hubDir = join(HERE, '..', '..', '..', 'hub')
+    const pyFiles = []
+    for (const dir of [hubDir, join(hubDir, 'routers')]) {
+      for (const name of readdirSync(dir)) if (name.endsWith('.py')) pyFiles.push(join(dir, name))
+    }
+    const keys = new Set()
+    for (const file of pyFiles) {
+      const text = readFileSync(file, 'utf8')
+      for (const m of text.matchAll(/["'](?:label|desc|hint|tagline)_key["']\s*:\s*["']([a-z][a-z0-9_]*(?:\.[A-Za-z0-9_]+)+)["']/g)) {
+        keys.add(m[1])
+      }
+    }
+    // The scan must have found the tile table, or the check below is vacuous.
+    expect(keys.size).toBeGreaterThan(20)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...keys].filter((k) => !have.has(k)).sort()
+      expect(missing, `backend-supplied keys missing from ${name}.js`).toEqual([])
+    }
+  })
+
   it('every t(`prefix${…}`) family has members in every locale', () => {
     const prefixes = new Map()
     for (const file of SOURCES) {

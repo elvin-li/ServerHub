@@ -16,10 +16,8 @@ const api = vi.hoisted(() => ({
 vi.mock('../api/client', () => api)
 vi.mock('../i18n', () => ({
   injectI18n: () => ({
-    t: (key, params = {}) => Object.entries(params).reduce(
-      (text, [name, value]) => text.replace(`{${name}}`, value),
-      key,
-    ),
+    // Params are appended so a translated value passed *into* a message is visible.
+    t: (key, params = {}) => [key, ...Object.values(params)].join('|'),
   }),
 }))
 vi.mock('../lib/poll', () => ({ startVisibleInterval: () => () => {} }))
@@ -52,6 +50,7 @@ describe('MainArray enum labels', () => {
     const text = w.text()
     expect(text).toContain('main_extra.kind_cache_system')
     expect(text).toContain('main_extra.kind_data')
+    expect(text).toContain('main_extra.array_state|main_extra.array_started')
     expect(text).toContain('main_extra.vol_system')
     expect(text).toContain('main_extra.vol_external')
     expect(text).not.toMatch(/Cache\/System|\bexternal\b/)

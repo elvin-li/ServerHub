@@ -307,7 +307,7 @@
                 <summary>{{ t('shares.acl_current', { n: finiteN(asArray(asRecord(acl).entries).length) }) }}</summary>
                 <code v-for="entry in asArray(asRecord(acl).entries)" :key="finiteN(asRecord(entry).index)" class="acl-entry mono">
                   {{ finiteN(asRecord(entry).index) }}: {{ finiteText(asRecord(entry).kind) }}:{{ finiteText(asRecord(entry).name) }}
-                  {{ asRecord(entry).inherited ? 'inherited ' : '' }}{{ finiteText(asRecord(entry).effect) }}
+                  {{ asRecord(entry).inherited ? t('shares.acl_inherited') + ' ' : '' }}{{ finiteText(asRecord(entry).effect) }}
                   {{ asArray(asRecord(entry).perms).map(p => finiteText(p, '')).filter(Boolean).join(',') }}
                 </code>
               </details>

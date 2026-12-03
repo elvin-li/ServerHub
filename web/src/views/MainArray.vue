@@ -9,7 +9,7 @@
         {{ t('main_extra.summary_counts', { disks: asArray(recGet(data, 'power_disks')).length, vols: asArray(recGet(data, 'volumes')).length }) }}
       </span>
       <span v-if="recGet(data, 'array')" class="badge" :class="recGet(recGet(data, 'array'), 'status') === 'started' ? 'ok' : 'warn'">
-        {{ t('main_extra.array_state', { state: finiteText(recGet(recGet(data, 'array'), 'status')) }) }}
+        {{ t('main_extra.array_state', { state: arrayStatus(recGet(recGet(data, 'array'), 'status')) }) }}
       </span>
     </div>
 
@@ -1338,6 +1338,10 @@ function toggleSmartDetail(diskId) {
   smartExpanded.value = s
 }
 
+// The array status is a fixed token (`started`); keep an unknown one verbatim.
+function arrayStatus(status) {
+  return status === 'started' ? t('main_extra.array_started') : finiteText(status)
+}
 function smartKindName(kind) {
   const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
   return map[kind] || finiteText(kind)

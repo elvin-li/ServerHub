@@ -316,7 +316,7 @@
               </td>
               <td class="col-hide-m">{{ a.run_at_load ? '✓' : '—' }}</td>
               <td class="col-hide-m">{{ a.keep_alive ? '✓' : '—' }}</td>
-              <td class="mono">{{ finiteN(a.interval_sec, null) ? withUnit(a.interval_sec, 's') : (a.calendar ? 'cal' : '—') }}</td>
+              <td class="mono">{{ finiteN(a.interval_sec, null) ? withUnit(a.interval_sec, 's') : (a.calendar ? t('settings.interval_calendar') : '—') }}</td>
               <td class="mono col-hide-m" style="max-width:280px;overflow:hidden;text-overflow:ellipsis" :title="finiteText(a.program)">{{ finiteText(a.program) }}</td>
             </tr>
             <tr v-if="!asArray(agents.agents).length">

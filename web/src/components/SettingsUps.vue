@@ -113,7 +113,7 @@
             {{ asRecord(s).running ? t('settings.ups_step_stop') : t('settings.ups_step_skip') }}
           </span>
           <span class="mono">{{ finiteText(asRecord(s).name, '') || finiteText(asRecord(s).id) }}</span>
-          <span class="sub">{{ asRecord(s).kind === 'stack' ? 'compose' : 'service' }}</span>
+          <span class="sub">{{ asRecord(s).kind === 'stack' ? 'compose' : t('settings.ups_kind_service') }}</span>
         </div>
       </div>
 
