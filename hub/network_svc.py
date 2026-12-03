@@ -1082,6 +1082,23 @@ def switch_profile(profile: str) -> dict:
         steps.append(step)
         logs.append(f"{label}: {result.get('message') or ''}".rstrip())
 
+    def _disable_unless_stranded(labels: list[str], services: list[dict]) -> None:
+        """Disable the other link only once every step bringing the kept one up worked.
+
+        The *_only profiles used to disable first and report later: a failed
+        enable (or, for wifi_only, a radio that would not power on) left the
+        Mac with no enabled link at all, this panel unreachable with it.
+        """
+        if any(step.get("ok") is False and step.get("critical", True) for step in steps):
+            for label in labels:
+                record(label, {
+                    "ok": False,
+                    "message": "skipped: the link this profile keeps did not come up",
+                })
+            return
+        for label, service in zip(labels, services):
+            record(label, set_service_enabled(service["name"], False))
+
     missing_kind = None
     if profile in ("ethernet", "wired", "lan", "ethernet_only", "wired_only") and not eth:
         missing_kind = "wired"
@@ -1108,8 +1125,7 @@ def switch_profile(profile: str) -> dict:
         order_names = [s["name"] for s in eth] + [s["name"] for s in other] + [s["name"] for s in wifi]
         for s in eth:
             record(f"enable {s['name']}", set_service_enabled(s["name"], True))
-        for s in wifi:
-            record(f"disable {s['name']}", set_service_enabled(s["name"], False))
+        _disable_unless_stranded([f"disable {s['name']}" for s in wifi], wifi)
     elif profile in ("wifi", "wireless"):
         order_names = [s["name"] for s in wifi] + [s["name"] for s in eth] + [s["name"] for s in other]
         for s in wifi:
@@ -1119,9 +1135,10 @@ def switch_profile(profile: str) -> dict:
         order_names = [s["name"] for s in wifi] + [s["name"] for s in other] + [s["name"] for s in eth]
         for s in wifi:
             record(f"enable {s['name']}", set_service_enabled(s["name"], True))
-        for s in eth:
-            record(f"disable {s['name']}", set_service_enabled(s["name"], False))
-        record("enable Wi-Fi radio", set_wifi_power(True), critical=False)
+        # Critical here, and before Ethernet goes away: Wi-Fi is the only link
+        # this profile keeps, so a radio that stays off strands the host.
+        record("enable Wi-Fi radio", set_wifi_power(True))
+        _disable_unless_stranded([f"disable {s['name']}" for s in eth], eth)
     else:
         raise api_error("network.bad_profile")
 
