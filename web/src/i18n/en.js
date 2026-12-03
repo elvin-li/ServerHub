@@ -1326,6 +1326,7 @@ export default {
     apply_update: 'Install update',
     confirm_apply: 'Install ServerHub {v} from GitHub? The panel will restart briefly.',
     apply_started: 'Update job started',
+    apply_finished: 'Update job finished',
     stash_and_update: 'Stash local changes and install',
     confirm_stash_apply: 'Local uncommitted changes will be stashed as serverhub-pre-update, then ServerHub {v} will be installed from GitHub. The panel will restart. Recover with git stash pop afterwards.',
     dirty_hint: 'This checkout has local changes. Installing a release needs a clean tree, or stash first.',
