@@ -526,11 +526,17 @@ def _parse_ups_thresholds(text: str) -> dict | None:
     """pmset -g ups -> the system's shutdown thresholds, or None when unset.
 
     Values of -1 mean "not configured" and are omitted, so the UI can render
-    only the thresholds that actually exist.
+    only the thresholds that actually exist.  pmset prints each line as
+    ``haltlevel  on  20`` (name, on/off, value); an ``off`` threshold is not
+    configured either.  The bare ``name value`` form is still read.
     """
     out: dict = {}
     for line in _as_text(text).splitlines():
         parts = line.strip().split()
+        if len(parts) == 3 and parts[1].lower() in ("on", "off"):
+            if parts[1].lower() == "off":
+                continue
+            parts = [parts[0], parts[2]]
         if len(parts) == 2 and parts[0] in ("haltlevel", "haltafter", "haltremain"):
             try:
                 value = int(parts[1])

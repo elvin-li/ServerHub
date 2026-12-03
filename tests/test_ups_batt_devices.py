@@ -83,3 +83,26 @@ class OneDevicePerRow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HaltThresholdColumns(unittest.TestCase):
+    """``pmset -g ups`` prints ``name  on|off  value``; only the 2-column form parsed.
+
+    With the on/off column every line split into three fields and was skipped,
+    so ``halt_levels`` was None on a host with a configured haltlevel.  Shape
+    from a published ``pmset -g ups`` transcript (famlog.jp, 2011).
+    """
+
+    def test_three_column_form_reports_enabled_levels_only(self):
+        text = (
+            "UPS settings:\n"
+            "  haltlevel\ton\t20\n"
+            "  haltafter\toff\t0\n"
+            "  haltremain\ton\t10\n"
+        )
+        self.assertEqual(ups_svc._parse_ups_thresholds(text),
+                         {"haltlevel": 20, "haltremain": 10})
+
+    def test_all_off_is_none(self):
+        text = "UPS settings:\nhaltlevel     off     0\nhaltafter     off     0\nhaltremain    off     0\n"
+        self.assertIsNone(ups_svc._parse_ups_thresholds(text))
