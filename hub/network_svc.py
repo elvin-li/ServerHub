@@ -767,12 +767,25 @@ def _service_actions(name: str, info: dict, disabled: bool) -> list:
     return acts
 
 
+def _write_message(rc, out, err, timeout: int, ok_text: str) -> str:
+    """The answer text for a networksetup write.
+
+    ``sh`` reports a timeout as the bare word "timeout", which the Network page
+    toasted as is.  networksetup is killed at the deadline, possibly after
+    configd committed the change, so the text says it may have landed.
+    """
+    if _as_rc(rc) == -1 and _as_text(err).strip() == "timeout" and not _as_text(out).strip():
+        return (f"networksetup timed out after {timeout}s; the change may have been "
+                "applied, refresh to see the current state")
+    return out or err or (ok_text if _as_rc(rc) == 0 else f"exit {rc}")
+
+
 def set_service_dhcp(service: str) -> dict:
     service = _validate_service(service)
     rc, out, err = _sh([NS, "-setdhcp", service], timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("Switched to DHCP" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Switched to DHCP")}
 
 
 def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> dict:
@@ -790,7 +803,7 @@ def set_service_manual(service: str, ip: str, subnet: str, router: str = "") -> 
     rc, out, err = _sh(args, timeout=15)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("Static IP configured" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 15, "Static IP configured")}
 
 
 def _valid_dns_server(value: str) -> bool:
@@ -815,7 +828,7 @@ def set_service_dns(service: str, servers: list[str] | None = None) -> dict:
         rc, out, err = _sh([NS, "-setdnsservers", service, *servers], timeout=10)
     _raise_if_networksetup_vanished(rc, out, err)
     _bust()
-    return {"ok": rc == 0, "message": out or err or ("DNS updated" if rc == 0 else f"exit {rc}")}
+    return {"ok": rc == 0, "message": _write_message(rc, out, err, 10, "DNS updated")}
 
 
 def _wifi_devices() -> list[str]:
@@ -892,7 +905,7 @@ def set_wifi_power(on: bool) -> dict:
         "ok": rc == 0,
         "on": on if rc == 0 else None,
         "device": device,
-        "message": out or err or f"Wi-Fi {arg}",
+        "message": _write_message(rc, out, err, 10, f"Wi-Fi {arg}"),
     }
 
 
@@ -907,7 +920,7 @@ def set_service_enabled(service: str, enabled: bool) -> dict:
     _bust()
     return {
         "ok": rc == 0,
-        "message": out or err or (f"{'Enabled' if enabled else 'Disabled'} {service}"),
+        "message": _write_message(rc, out, err, 15, f"{'Enabled' if enabled else 'Disabled'} {service}"),
     }
 
 
@@ -942,7 +955,7 @@ def set_service_order(services: list[str]) -> dict:
     return {
         "ok": rc == 0,
         "order": cleaned,
-        "message": out or err or ("Service order updated" if rc == 0 else f"exit {rc}"),
+        "message": _write_message(rc, out, err, 20, "Service order updated"),
     }
 
 
