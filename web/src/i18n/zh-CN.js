@@ -2912,6 +2912,9 @@ export default {
     offline: '无法连接服务器，请检查网络',
     session_expired: '会话已过期，请重新登录',
     page_error: '页面出现错误，详情见浏览器控制台',
+    request: {
+      too_large: '请求内容过大',
+    },
     auth: {
       password_reused: '新密码不能与当前密码相同',
       already_setup: '管理员密码已设置',
@@ -2977,6 +2980,7 @@ export default {
       permission_denied: '无权限读取：{path}',
       unknown_root: '未知根目录：{root_id}',
       upload_too_large: '超过上传限制 {max_mb}MB',
+      bad_upload_form: '无法读取上传内容，请重试',
       upload_would_overwrite: '已存在同名文件 {name}',
       upload_write_failed: '上传的文件无法写入磁盘：{error}',
     },

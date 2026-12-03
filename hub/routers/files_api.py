@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hub import audit, auth, files_svc
+from hub.errors import api_error
 
 router = APIRouter(tags=["files"])
 
@@ -102,12 +103,10 @@ async def files_upload(request: Request):
     """
     try:
         form = await request.form(max_files=1, max_fields=8)
-    except HTTPException:
-        raise
     except Exception as exc:
-        # Same answer FastAPI gave for a body it could not parse (a junk
-        # multipart raises python-multipart's own error, not Starlette's).
-        raise HTTPException(400, "There was an error parsing the body") from exc
+        # A junk multipart raises python-multipart's own error, not
+        # Starlette's: a coded 400, as FastAPI answered 400 before.
+        raise api_error("files.bad_upload_form") from exc
     try:
         path = form.get("path")
         root_id = form.get("root_id")

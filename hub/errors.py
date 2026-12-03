@@ -135,6 +135,7 @@ CODES: dict[str, tuple[int, str]] = {
     "files.file_only": (400, "only files can be downloaded"),
     "files.dest_not_a_dir": (400, "destination is not a directory"),
     "files.upload_too_large": (400, "exceeds the {max_mb}MB upload limit"),
+    "files.bad_upload_form": (400, "the upload could not be read"),
     "files.upload_would_overwrite": (409, "a file named {name} already exists"),
     "files.bad_filename": (400, "invalid file name"),
     # The disk write itself failed mid-upload (ENOSPC on a full volume, EIO

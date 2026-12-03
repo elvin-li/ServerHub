@@ -2916,6 +2916,9 @@ export default {
     offline: 'Cannot reach the server — check the network',
     session_expired: 'Session expired — please sign in again',
     page_error: 'Something went wrong on this page — details are in the browser console',
+    request: {
+      too_large: 'The request is too large',
+    },
     auth: {
       password_reused: 'The new password must differ from the current one',
       already_setup: 'Administrator password is already set',
@@ -2981,6 +2984,7 @@ export default {
       permission_denied: 'Permission denied: {path}',
       unknown_root: 'Unknown root: {root_id}',
       upload_too_large: 'Exceeds the {max_mb}MB upload limit',
+      bad_upload_form: 'The upload could not be read — try again',
       upload_would_overwrite: 'A file named {name} already exists',
       upload_write_failed: 'The uploaded file could not be written: {error}',
     },
