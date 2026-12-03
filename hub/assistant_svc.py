@@ -21,6 +21,7 @@ from hub.util import read_text_capped, safe_json_loads
 
 CODES.setdefault("assistant.query_required", (400, "a question or page name is required"))
 CODES.setdefault("assistant.bad_action", (400, "action must be auto, find, brief, ask, or page"))
+CODES.setdefault("ollama.prompt_too_long", (400, "the prompt exceeds {max} characters"))
 
 ACTIONS = frozenset({"auto", "find", "brief", "ask", "page"})
 MAX_QUERY_CHARS = 500

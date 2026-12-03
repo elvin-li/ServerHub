@@ -3,30 +3,54 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import sys
 import threading
 import time
 
 from hub import proc_names
-from hub.util import run_capped
+from hub.util import run_capped, sh
 
 log = logging.getLogger("serverhub.apple_container")
 
 _INV_TTL = 15.0
 _snap_lock = threading.Lock()
 _snap_cache: dict[str, tuple[float, list]] = {}
+_snap_generation = 0
+_inflight_locks: dict[str, threading.Lock] = {}
+_ORIG_WHICH = shutil.which
+_cached_exe: str | None = None
+
+
+def _kind_lock(kind: str) -> threading.Lock:
+    with _snap_lock:
+        lk = _inflight_locks.get(kind)
+        if lk is None:
+            lk = threading.Lock()
+            _inflight_locks[kind] = lk
+        return lk
 
 
 def invalidate() -> None:
+    global _snap_generation
     with _snap_lock:
+        _snap_generation += 1
         _snap_cache.clear()
 
 
 def executable() -> str | None:
-    if sys.platform == "darwin":
+    global _cached_exe
+    if sys.platform != "darwin":
+        return None
+    if shutil.which is not _ORIG_WHICH:
         return shutil.which("container", path="/opt/homebrew/bin:/usr/local/bin")
-    return None
+    exe = _cached_exe
+    if exe and os.path.isfile(exe) and os.access(exe, os.X_OK):
+        return exe
+    resolved = shutil.which("container", path="/opt/homebrew/bin:/usr/local/bin")
+    _cached_exe = resolved
+    return resolved
 
 
 def run(*args: str, timeout: int = 10, cap: int = 2 * 1024 * 1024) -> tuple[int, str]:
@@ -36,8 +60,17 @@ def run(*args: str, timeout: int = 10, cap: int = 2 * 1024 * 1024) -> tuple[int,
     return run_capped([binary, *args], timeout=timeout, cap=cap)
 
 
+_ORIG_RUN = run
+
+
 def read(*args: str):
-    code, output = run(*args, "--format", "json")
+    if run is not _ORIG_RUN:
+        code, output = run(*args, "--format", "json")
+    else:
+        binary = executable()
+        if not binary:
+            return None
+        code, output, _err = sh([binary, *args, "--format", "json"], timeout=10)
     if code:
         return None
     try:
@@ -53,53 +86,65 @@ def inventory(kind: str, *, force: bool = False) -> list | None:
             cached = _snap_cache.get(kind)
             if cached is not None and (now - cached[0]) < _INV_TTL:
                 return [dict(item) for item in cached[1]]
-    if kind == "containers":
-        rows = read("ls", "-a")
-    else:
-        rows = read(kind, "ls")
-    if not isinstance(rows, list):
-        return None
-    result = []
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-            return None
-        cfg = row.get("configuration")
-        status = row.get("status")
-        if cfg is None:
-            cfg = {}
-        if status is None:
-            status = {}
-        if not isinstance(cfg, dict) or not isinstance(status, dict):
-            return None
-        if kind == "containers":
-            resources = cfg.get("resources")
-            if not isinstance(resources, dict):
-                resources = {}
-            image = cfg.get("image")
-            image_ref = image.get("reference") if isinstance(image, dict) else None
-            raw_nets = status.get("networks")
-            nets = [n for n in raw_nets if isinstance(n, dict)] if isinstance(raw_nets, list) else []
-            result.append({
-                "name": row["id"], "image": image_ref,
-                "state": status.get("state"), "cpus": resources.get("cpus"),
-                "memory": resources.get("memoryInBytes"),
-                "networks": [network.get("network") for network in nets],
-                "addresses": [net["ipv4Address"] for net in nets if net.get("ipv4Address")],
-            })
+    with _kind_lock(kind):
+        if not force:
+            now = time.monotonic()
+            with _snap_lock:
+                cached = _snap_cache.get(kind)
+                if cached is not None and (now - cached[0]) < _INV_TTL:
+                    return [dict(item) for item in cached[1]]
+                began = _snap_generation
         else:
-            descriptor = cfg.get("descriptor")
-            digest = descriptor.get("digest") if isinstance(descriptor, dict) else None
-            result.append({
-                "name": cfg.get("name") or row["id"],
-                "detail": {
-                    "image": digest,
-                    "volume": cfg.get("driver"),
-                    "network": status.get("ipv4Subnet"),
-                }[kind],
-            })
-    with _snap_lock:
-        _snap_cache[kind] = (time.monotonic(), [dict(item) for item in result])
-    return result
+            with _snap_lock:
+                began = _snap_generation
+        if kind == "containers":
+            rows = read("ls", "-a")
+        else:
+            rows = read(kind, "ls")
+        if not isinstance(rows, list):
+            return None
+        result = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                return None
+            cfg = row.get("configuration")
+            status = row.get("status")
+            if cfg is None:
+                cfg = {}
+            if status is None:
+                status = {}
+            if not isinstance(cfg, dict) or not isinstance(status, dict):
+                return None
+            if kind == "containers":
+                resources = cfg.get("resources")
+                if not isinstance(resources, dict):
+                    resources = {}
+                image = cfg.get("image")
+                image_ref = image.get("reference") if isinstance(image, dict) else None
+                raw_nets = status.get("networks")
+                nets = [n for n in raw_nets if isinstance(n, dict)] if isinstance(raw_nets, list) else []
+                result.append({
+                    "name": row["id"], "image": image_ref,
+                    "state": status.get("state"), "cpus": resources.get("cpus"),
+                    "memory": resources.get("memoryInBytes"),
+                    "networks": [network.get("network") for network in nets],
+                    "addresses": [net["ipv4Address"] for net in nets if net.get("ipv4Address")],
+                })
+            else:
+                descriptor = cfg.get("descriptor")
+                digest = descriptor.get("digest") if isinstance(descriptor, dict) else None
+                result.append({
+                    "name": cfg.get("name") or row["id"],
+                    "detail": {
+                        "image": digest,
+                        "volume": cfg.get("driver"),
+                        "network": status.get("ipv4Subnet"),
+                    }[kind],
+                })
+        with _snap_lock:
+            if _snap_generation == began:
+                _snap_cache[kind] = (time.monotonic(), [dict(item) for item in result])
+        return result
 
 
 def _buildkit_runtime_age() -> float | None:

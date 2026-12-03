@@ -468,8 +468,14 @@ def collect_system():
         else _pool.submit(sh, ["/usr/bin/memory_pressure", "-Q"], timeout=4)
     )
     f_hw = _pool.submit(_ncpu_and_memsize)
+    def _smart_root():
+        rc_s, out_s, err_s = sh([SMARTCTL, "-a", "/dev/disk0"], timeout=10)
+        if rc_s == 0 or "SMART/Health Information" in (out_s or ""):
+            return rc_s, out_s, err_s
+        return sh(["/usr/bin/sudo", "-n", SMARTCTL, "-a", "/dev/disk0"], timeout=10)
+
     f_smart = (
-        _pool.submit(sh, ["/usr/bin/sudo", "-n", SMARTCTL, "-a", "/dev/disk0"], timeout=10)
+        _pool.submit(_smart_root)
         if smart_due
         else None
     )

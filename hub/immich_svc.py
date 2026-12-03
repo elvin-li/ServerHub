@@ -259,7 +259,14 @@ def _http(url: str, timeout: float = 3.0):
         with _OPENER.open(req, timeout=timeout) as r:
             return r.status, _as_text(r.read(4096))
     except urllib.error.HTTPError as e:
-        return e.code, ""
+        code = e.code
+        close = getattr(e, "close", None)
+        if callable(close):
+            try:
+                close()
+            except BaseException:
+                pass
+        return code, ""
     except RedirectRefused as e:
         return None, _utf8_text(e)
     except _CONTROL_FLOW:
@@ -327,6 +334,45 @@ def worker_pid() -> int | None:
     return pid
 
 
+_ORIG_WORKER_PID = worker_pid
+
+
+def _worker_proc() -> tuple[int | None, str | None]:
+    """Single ``ps`` spawn returning ``(pid, etime)`` when ``worker_pid`` is unpatched."""
+    if worker_pid is not _ORIG_WORKER_PID:
+        pid = worker_pid()
+        return pid, (_worker_uptime(pid) if pid else None)
+    try:
+        raw = read_text_capped(WORKER_PID, 256, encoding="utf-8", errors="replace")
+        lines = raw.splitlines()
+        line = lines[0].strip()
+    except (OSError, ValueError, IndexError, TypeError):
+        return None, None
+    if isinstance(line, float) and (line != line or line in (float("inf"), float("-inf"))):
+        return None, None
+    try:
+        pid = int(line)
+    except (TypeError, ValueError, OverflowError):
+        return None, None
+    if pid <= 1:
+        return None, None
+    rc, out, _ = sh(["/bin/ps", "-o", "lstart=,etime=,command=", "-p", str(pid)], timeout=4)
+    line = _as_text(out).strip()
+    if rc != 0 or not line or len(line) <= 24:
+        return None, None
+    started, rest = line[:24].strip(), line[24:].strip()
+    parts = rest.split(None, 1)
+    if len(parts) < 2:
+        return None, None
+    etime, cmd = parts[0].strip(), parts[1].strip()
+    if cmd != "immich" and "dist/main.js" not in cmd:
+        return None, None
+    recorded = lines[1].strip() if len(lines) > 1 else ""
+    if recorded and started and recorded != started:
+        return None, None
+    return pid, (etime or "?")
+
+
 def _worker_uptime(pid: int) -> str:
     rc, out, _ = sh(["/bin/ps", "-o", "etime=", "-p", str(pid)], timeout=4)
     text = _as_text(out).strip()
@@ -337,7 +383,7 @@ def _worker_uptime(pid: int) -> str:
 WORKER_LABEL = "Native worker (transcode/ML queue)"
 
 
-def _worker_check(pid: int | None, quarantined: bool) -> dict:
+def _worker_check(pid: int | None, quarantined: bool, *, uptime: str | None = None) -> dict:
     """The worker's health check — four states, not two.
 
     A stopped worker is only a fault when nobody meant to stop it.  While the
@@ -358,7 +404,7 @@ def _worker_check(pid: int | None, quarantined: bool) -> dict:
     if pid and not quarantined:
         return _check(
             "immich_worker", WORKER_LABEL, "error", True,
-            f"pid={pid} up {_worker_uptime(pid)}",
+            f"pid={pid} up {uptime or _worker_uptime(pid)}",
             i18n=_keys("immich_worker_name"),
         )
     if pid:
@@ -490,7 +536,8 @@ def run_checks(force: bool = False) -> dict:
     # Failure prose lives in errors.CODES + the SPA's err.* i18n keys (the
     # panel translates codes like api_error payloads); hub/ must not grow
     # hardcoded user-facing Chinese.
-    checks.append(_worker_check(worker_pid(), _path_is_file(QUARANTINE)))
+    wpid, wup = _worker_proc()
+    checks.append(_worker_check(wpid, _path_is_file(QUARANTINE), uptime=wup))
 
     # --- native ML ---
     status, body = _http(f"http://127.0.0.1:{ML_PORT}/ping", timeout=3)

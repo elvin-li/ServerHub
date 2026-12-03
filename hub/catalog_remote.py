@@ -160,14 +160,23 @@ class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        def _refuse(reason: str):
+            close = getattr(fp, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except BaseException:
+                    pass
+            raise urllib.error.URLError(reason)
+
         src = urllib.parse.urlsplit(getattr(req, "full_url", "") or "")
         dest = urllib.parse.urlsplit(newurl)
         if dest.scheme != "https":
-            raise urllib.error.URLError("redirect left https")
+            _refuse("redirect left https")
         if dest.username is not None or dest.password is not None:
-            raise urllib.error.URLError("redirect has credentials")
+            _refuse("redirect has credentials")
         if dest.netloc.lower() != src.netloc.lower():
-            raise urllib.error.URLError("redirect left origin")
+            _refuse("redirect left origin")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -188,12 +197,12 @@ def _fetch(url: str, max_bytes: int) -> bytes:
     except (
         urllib.error.URLError, http.client.HTTPException, OSError, ValueError,
     ) as exc:
-        # http.client.HTTPException is neither OSError nor ValueError:
-        # ``InvalidURL`` (a nonnumeric port such as ``https://[::1]:x``, or a
-        # space / %00-unquoted control byte in the host or path) propagates
-        # raw out of ``urlopen`` — one stored junk URL used to 500 every
-        # POST /api/catalog/remote/check, and one hostile manifest entry
-        # path used to 500 the whole sync instead of costing only itself.
+        close = getattr(exc, "close", None)
+        if callable(close):
+            try:
+                close()
+            except BaseException:
+                pass
         raise _FetchError(_as_text(exc)) from exc
     if len(data) > max_bytes:
         raise _TooLargeError(f"response exceeds {max_bytes} bytes")

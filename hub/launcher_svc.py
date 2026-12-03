@@ -18,7 +18,7 @@ from typing import Literal
 from hub.errors import soft_fail
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import BASE, user_home
-from hub.util import LazyPool, sh, utf8_env
+from hub.util import LazyPool, reap_async, sh, utf8_env
 
 _pool = LazyPool(4, "hub-launcher")
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
@@ -401,7 +401,7 @@ def schedule_panel_action(action: Literal["restart", "stop"]) -> dict:
     # replace or unload that job.
     script = "sleep 0.6; exec " + shlex.join(command)
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             ["/bin/sh", "-c", script],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -410,6 +410,7 @@ def schedule_panel_action(action: Literal["restart", "stop"]) -> dict:
             close_fds=True,
             env=utf8_env(),
         )
+        reap_async(proc)
     except (OSError, ValueError, TypeError) as exc:
         # Leftover ``\\ud800`` in the launchctl label UnicodeEncodeError'd Popen
         # (ValueError, not OSError) and 500'd POST /api/launcher/panel.

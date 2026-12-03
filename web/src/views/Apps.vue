@@ -193,7 +193,7 @@
         :busy="loading"
       />
       <SkeletonLoader v-if="!managedLoaded" :cols="7" :rows="8" />
-      <div v-else class="managed-table-wrap">
+      <div v-else class="managed-table-wrap" tabindex="0" role="region" :aria-label="t('apps.tab_managed')">
         <table class="managed-table">
           <thead>
             <tr>
@@ -311,7 +311,7 @@
       <template v-else>
       <div v-for="grp in asArray(autostartGroups)" :key="finiteText(grp)" class="auto-group">
         <h2 class="section-title">{{ finiteText(grp) }}</h2>
-        <div class="managed-table-wrap" style="margin-bottom:14px">
+        <div class="managed-table-wrap" tabindex="0" role="region" :aria-label="finiteText(grp)" style="margin-bottom:14px">
           <table class="managed-table">
             <thead>
               <tr>
@@ -415,7 +415,7 @@
           <h3 id="apps-log-title" class="modal-title">📋 {{ finiteText(logTitle) }}</h3>
           <button type="button" @click="closeJobLog">{{ t('common.close') }}</button>
         </div>
-        <pre class="install-log">{{ finiteText(logText) }}</pre>
+        <pre class="install-log" role="log" aria-live="polite" tabindex="0">{{ finiteText(logText) }}</pre>
       </div>
     </div>
   </div>
@@ -1822,8 +1822,16 @@ function closeJobLog() {
   stopJobPolling()
 }
 
+function onPtrRefresh() {
+  if (tab.value === 'managed') void loadManaged(true)
+  else if (tab.value === 'autostart') void loadAutostart(true)
+  else if (tab.value === 'catalog') void loadCatalog()
+  else void refresh(true)
+}
+
 onMounted(() => {
   pageAlive = true
+  window.addEventListener('ptr-refresh', onPtrRefresh)
   loadManaged()
   loadCatalog()
   // The first load counts as user-initiated: with no stacks fetched yet there
@@ -1839,6 +1847,7 @@ onUnmounted(() => {
   pageAlive = false
   managedGeneration += 1
   appsDataGeneration += 1
+  window.removeEventListener('ptr-refresh', onPtrRefresh)
   // closeDetail / closeJobLog bump their own generations.  Leave used to
   // invalidate only the list/catalog counters, so a late getManagedAppDetail
   // / saveAppCredential / getManagedAppLogs still wrote into the unmounted
@@ -2197,7 +2206,7 @@ provide('appsDrawer', {
 /* Modal */
 
 .install-modal {
-  max-height: 85vh;
+  max-height: 85dvh;
   max-width: min(560px, 100%);
   overflow: auto;
   color: var(--txt);

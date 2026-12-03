@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import signal
@@ -611,11 +612,14 @@ def _save_update_status(data: dict) -> None:
     if not _isinst(payload, dict):
         payload = {}
     try:
+        encoded = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        try:
+            if UPDATE_STATUS_PATH.is_file() and UPDATE_STATUS_PATH.read_bytes() == encoded:
+                return
+        except OSError:
+            pass
         UPDATE_STATUS_PATH.parent.mkdir(exist_ok=True)
-        replace_bytes(
-            UPDATE_STATUS_PATH,
-            json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"),
-        )
+        replace_bytes(UPDATE_STATUS_PATH, encoded, fsync=False)
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
         # RecursionError: leftover nested update status after _jsonable is not
         # OSError; a leftover file occupying the parent used to 500 docker check.
@@ -1039,7 +1043,90 @@ def _fetch_stats(running_names: list[str]) -> dict:
     return stats
 
 
+def _fmt_bytes_mib(value) -> str:
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if n < 0 or not math.isfinite(n):
+        return ""
+    if n >= 1024 ** 3:
+        return f"{n / (1024 ** 3):.2f}GiB"
+    return f"{n / (1024 ** 2):.1f}MiB"
+
+
+def _list_apple_containers(with_stats: bool) -> dict:
+    from hub import apple_container
+    inv = apple_container.inventory("containers")
+    if inv is None:
+        return {"engine_up": False, "containers": [], "stats": {}, "projects": []}
+    items = []
+    for row in inv:
+        if not _isinst(row, dict):
+            continue
+        name = _as_text(row.get("name")).strip()
+        if not name:
+            continue
+        ov = override(name)
+        if _isinst(ov, dict) and ov.get("hide"):
+            continue
+        raw_st = _as_text(row.get("state") or "stopped").lower()
+        state = "ok" if raw_st == "running" else ("stopped" if raw_st in ("stopped", "created") else "down")
+        url = resolve_value(ov.get("url")) if _isinst(ov, dict) and ov.get("url") else None
+        items.append({
+            "id": name,
+            "name": _as_text(ov.get("name")) if _isinst(ov, dict) and ov.get("name") else name,
+            "image": _as_text(row.get("image") or ""),
+            "state": state,
+            "raw_state": raw_st,
+            "status": "Up" if raw_st == "running" else raw_st.capitalize(),
+            "url": _as_text(url) if url else None,
+            "project": "apple",
+        })
+    stats = {}
+    if with_stats and any(it.get("raw_state") == "running" for it in items):
+        raw_stats = apple_container.read("stats", "--no-stream")
+        if _isinst(raw_stats, list):
+            for srow in raw_stats:
+                if not _isinst(srow, dict):
+                    continue
+                sid = _as_text(srow.get("id")).strip()
+                if not sid:
+                    continue
+                cpu_u = srow.get("cpuUtilization")
+                used = srow.get("memoryUsageBytes")
+                limit = srow.get("memoryLimitBytes")
+                try:
+                    cpu_str = f"{float(cpu_u) * 100:.1f}%" if cpu_u is not None else "0.0%"
+                except (TypeError, ValueError, OverflowError):
+                    cpu_str = "—"
+                mem_used = _fmt_bytes_mib(used)
+                mem_lim = _fmt_bytes_mib(limit)
+                mem_str = f"{mem_used} / {mem_lim}" if mem_used and mem_lim else (mem_used or "—")
+                try:
+                    mem_pct = f"{float(used) / float(limit) * 100:.1f}%" if used is not None and limit else ""
+                except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+                    mem_pct = ""
+                stats[sid] = {"cpu": cpu_str, "mem": mem_str, "mem_pct": mem_pct}
+    running_n = sum(1 for it in items if it.get("raw_state") == "running")
+    projects = [{"name": "apple", "count": len(items), "running": running_n}] if items else []
+    return {
+        "engine_up": True,
+        "containers": items,
+        "stats": stats,
+        "projects": projects,
+    }
+
+
 def list_containers(with_stats: bool = True) -> dict:
+    try:
+        raw_settings = cfg().get("settings")
+        if _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple":
+            return _list_apple_containers(with_stats)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     # The laundered views rebuild fresh scrubbed rows per call, so a caller
     # that edits a row -- or a serialiser that adds to it -- still cannot
     # reach into the shared cache, and a leftover planted in either memo

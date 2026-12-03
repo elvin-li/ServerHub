@@ -1716,11 +1716,21 @@ def _backup_immich_native() -> dict:
         _discard(dest)
         return {"ok": False, "message": (err_text or "immich dump failed")[:500]}
     except _CONTROL_FLOW:
+        _discard(dest)
         raise
     except BaseException as exc:
         _discard(dest)
         return {"ok": False, "message": (err_text or _as_text(exc))[:500]}
     finally:
+        # Close stdout on every exit path (including gzip.open PermissionError
+        # or disk-full write errors that skip stream.close() above), avoiding
+        # leaked pipe FDs / ResourceWarning and unblocking any child write via
+        # EPIPE before _kill_tree reaps pg_dump.
+        if dump is not None:
+            stdout = getattr(dump, "stdout", None)
+            if stdout is not None:
+                with contextlib.suppress(Exception):
+                    stdout.close()
         # A write error leaves pg_dump holding a connection to the live
         # database; without this it outlives the request that started it.
         if dump is not None and dump.poll() is None:

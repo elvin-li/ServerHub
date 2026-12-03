@@ -395,6 +395,11 @@ useDismissable(() => props.service, () => emit('close'), panel, {
   font-weight: 500; transition: border-color .12s, box-shadow .12s;
 }
 .chip-ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.chip-warn {
+  background: color-mix(in srgb, var(--warn) 16%, var(--card));
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  color: var(--warn-text);
+}
 .chip-muted { opacity: .85; }
 /* Ink, so the AA tint — raw --accent is 2.3-4.0:1 on --card in most themes. */
 .chip-sig {

@@ -494,6 +494,12 @@ def invalidate_status():
             _cache_publish(_status_cache, t=0, v=_mapping_get(_status_cache, "v"))
     # Related discovery caches so next full_status sees fresh data
     try:
+        apple_container.invalidate()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
+    try:
         from hub.discovery.containers import invalidate_containers
 
         invalidate_containers()

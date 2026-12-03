@@ -69,6 +69,9 @@ validate_web_bundle() {  # validate_web_bundle <directory>
   grep -Eq "const CACHE_NAME = 'serverhub-[[:xdigit:]]{16}'" "$directory/sw.js"
 }
 
+TMP_PLIST=""
+PF_STAGED=""
+
 finish_install() {
   local status=$?
   set +e
@@ -85,10 +88,14 @@ finish_install() {
     rm -f "$STATIC_PENDING"
   fi
   rm -rf "$STATIC_NEXT"
+  [[ -n "$TMP_PLIST" ]] && rm -f "$TMP_PLIST"
+  [[ -n "$PF_STAGED" ]] && rm -f "$PF_STAGED"
   trap - EXIT
   exit "$status"
 }
 trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── preflight ────────────────────────────────────────────────────────────────
 [[ "$(uname -s)" == "Darwin" ]] || die "ServerHub targets macOS (found $(uname -s))."
@@ -489,7 +496,9 @@ fi
 # Install / refresh sudoers rules for passwordless privileged operations
 if [[ -x "$BASE/deploy/install-sudoers.sh" ]]; then
   say "Installing sudoers rules"
-  "$BASE/deploy/install-sudoers.sh"
+  if ! "$BASE/deploy/install-sudoers.sh"; then
+    warn "sudoers rules were not installed (optional; install smartmontools & wireguard-tools and re-run deploy/install-sudoers.sh for passwordless sudo)"
+  fi
 fi
 
 # ── verify ───────────────────────────────────────────────────────────────────

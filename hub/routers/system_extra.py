@@ -324,9 +324,21 @@ def _host_snapshot() -> dict:
     f_hostname = _HOST_POOL.submit(sh, ["/bin/hostname"], timeout=3)
     f_model = _HOST_POOL.submit(sh, ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], timeout=3)
     f_hw = _HOST_POOL.submit(_ncpu_and_memsize)
+    try:
+        from hub.config import cfg
+        raw_settings = cfg().get("settings")
+        apple_eng = isinstance(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        apple_eng = False
     # Low mode: host identity does not need a live docker info (272–946ms
     # on this machine). Reuse the last probe; high mode still asks.
-    f_engine = _HOST_POOL.submit(engine_up) if is_high() else None
+    if apple_eng:
+        from hub import apple_container
+        f_engine = _HOST_POOL.submit(lambda: apple_container.inventory("containers") is not None)
+    else:
+        f_engine = _HOST_POOL.submit(engine_up) if is_high() else None
     # route lookup → per-interface lookups, kept together in one branch.
     f_ifaces = _HOST_POOL.submit(lambda: _iface_addresses(default_interface()))
 

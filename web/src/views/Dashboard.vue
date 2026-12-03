@@ -170,7 +170,7 @@
       </div>
       <div class="host-pills">
         <span class="pill" :class="engineUp ? 'ok' : 'down'">
-          OrbStack {{ engineUp ? t('common.on') : t('common.off') }}
+          {{ isAppleEngine ? 'Apple container' : 'OrbStack' }} {{ engineUp ? t('common.on') : t('common.off') }}
         </span>
         <span class="pill" :class="healthOk ? 'ok' : 'down'">
           {{ healthSummary }}
@@ -575,10 +575,10 @@
         </div>
       </div>
 
-      <!-- ===== Docker ===== -->
+      <!-- ===== Docker / Apple container ===== -->
       <div class="tile span-4">
         <h3>
-          Docker
+          {{ isAppleEngine ? 'Apple container' : 'Docker' }}
           <span class="badge">{{ containers ? asArray(containers).length : '—' }}</span>
           <span v-if="cstatsStale" class="badge warn" :title="t('dashboard.stats_stale_hint')">
             {{ t('dashboard.stats_stale') }}
@@ -905,6 +905,7 @@ const thermal = computed(() => asRecord(cpu.value?.thermal || sensors.value?.the
 const smartDisks = computed(() => asArray(storage.value?.disks))
 const topProcs = computed(() => asArray(sensors.value?.top_processes))
 const engineUp = computed(() => !!status.value?.engine_up)
+const isAppleEngine = computed(() => status.value?.container_engine === 'apple')
 const ss = computed(() => asRecord(powerData.value?.screen_sharing))
 const ncpu = computed(() => finiteN(cpu.value.ncpu || sys.value.ncpu || host.value?.ncpu, 1))
 

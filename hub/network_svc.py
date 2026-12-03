@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from hub import cli_args, icmp_native, ifstate_native, route_native, wifi_native
+from hub.config import cfg
 from hub.docker_cli import docker, engine_up, inspect_object
 from hub.errors import api_error, exc_detail
 from hub.host_address import default_route as host_default_route
@@ -2530,9 +2531,19 @@ def dns_resolve(host: str) -> dict:
 
 # ---------- Docker networking ----------
 
+def _is_apple_engine() -> bool:
+    try:
+        raw_settings = cfg().get("settings")
+        return _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+
+
 def docker_published_ports() -> list:
     """All container host port mappings."""
-    if not engine_up():
+    if _is_apple_engine() or not engine_up():
         return []
     rc, out, err = docker(
         "ps", "-a",
@@ -2605,7 +2616,7 @@ def _parse_ports_field(ports: str) -> list:
 
 
 def docker_networks_detail() -> list:
-    if not engine_up():
+    if _is_apple_engine() or not engine_up():
         return []
     rc, out, err = docker("network", "ls", "--format", "{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}", timeout=12)
     if rc != 0:
@@ -2856,7 +2867,11 @@ def _build_overview(force_services: bool = False) -> dict:
     f_dnets = _overview_pool.submit(_safe, docker_networks_detail, [])
     f_alias = _overview_pool.submit(_safe, alias_auto_status, None)
     f_failover = _overview_pool.submit(_safe, network_failover_status, None)
-    f_engine = _overview_pool.submit(engine_up)
+    if _is_apple_engine():
+        from hub import apple_container
+        f_engine = _overview_pool.submit(lambda: apple_container.inventory("containers") is not None)
+    else:
+        f_engine = _overview_pool.submit(engine_up)
     f_wstunnel = _overview_pool.submit(_safe, _wstunnel_snapshot, None)
     f_wifi = _overview_pool.submit(_safe, wifi_power_status, dict(_wifi_power_unknown))
 

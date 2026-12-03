@@ -173,6 +173,12 @@ class RedirectRefused(urllib.error.URLError):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        close = getattr(fp, "close", None)
+        if callable(close):
+            try:
+                close()
+            except BaseException:
+                pass
         raise RedirectRefused(f"redirect to {newurl} refused")
 
 
@@ -373,6 +379,8 @@ def is_allowed_notify_host(host: str, *, resolve_required: bool = False) -> bool
     ip = _ip_from_host(host)
     if ip is not None:
         return not _webhook_ip_blocked(ip)
+    if is_numeric_host(host):
+        return False
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
@@ -387,7 +395,7 @@ def is_allowed_notify_host(host: str, *, resolve_required: bool = False) -> bool
         # ha.lan are allowed without DNS — Home Assistant lives there.
         if resolve_required and not (
             host.endswith(_PRIVATE_SUFFIXES)
-            or ("." not in host and ":" not in host and any(c.isalpha() for c in host))
+            or ("." not in host and ":" not in host and any(c.isalpha() for c in host) and not is_numeric_host(host))
         ):
             return False
         return True
@@ -412,6 +420,8 @@ def local_connect_peer(host: str) -> str | None:
     ip = _ip_from_host(host)
     if ip is not None:
         return format(ip) if _ip_is_local(ip) else None
+    if is_numeric_host(host):
+        return None
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError, ValueError):
@@ -422,7 +432,7 @@ def local_connect_peer(host: str) -> str | None:
     real = [a for a in answers if not _is_fake_ip_answer(a)]
     if not real:
         if host.endswith(_PRIVATE_SUFFIXES) or (
-            "." not in host and ":" not in host and any(c.isalpha() for c in host)
+            "." not in host and ":" not in host and any(c.isalpha() for c in host) and not is_numeric_host(host)
         ):
             return host
         return None
@@ -458,13 +468,15 @@ def notify_connect_peer(host: str) -> str | None:
     ip = _ip_from_host(host)
     if ip is not None:
         return None if _webhook_ip_blocked(ip) else format(ip)
+    if is_numeric_host(host):
+        return None
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError, ValueError):
         infos = []
     if not infos:
         if host.endswith(_PRIVATE_SUFFIXES) or (
-            "." not in host and ":" not in host and any(c.isalpha() for c in host)
+            "." not in host and ":" not in host and any(c.isalpha() for c in host) and not is_numeric_host(host)
         ):
             return host
         return None
@@ -489,11 +501,20 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self._dest_ip = dest_ip
 
     def connect(self):
-        self.sock = socket.create_connection(
+        sock = socket.create_connection(
             (self._dest_ip or self.host, self.port), self.timeout,
         )
-        if self._tunnel_host:
-            self._tunnel()
+        try:
+            self.sock = sock
+            if self._tunnel_host:
+                self._tunnel()
+        except BaseException:
+            self.sock = None
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -507,12 +528,20 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         sock = socket.create_connection(
             (self._dest_ip or self.host, self.port), self.timeout,
         )
-        if self._tunnel_host:
-            self.sock = sock
-            self._tunnel()
-            sock = self.sock
-        context = self._context or ssl.create_default_context()
-        self.sock = context.wrap_socket(sock, server_hostname=self.host)
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                sock = self.sock
+            context = self._context or ssl.create_default_context()
+            self.sock = context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            self.sock = None
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
 
 
 class PinnedHTTPHandler(urllib.request.HTTPHandler):

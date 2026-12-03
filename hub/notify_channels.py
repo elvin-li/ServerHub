@@ -1306,11 +1306,25 @@ def _smtp_connect(host: str, port: int, timeout: float, *, use_ssl=False, dest_i
     def _get_socket(_sock_host, sock_port, sock_timeout):
         raw = socket.create_connection((dest_ip, sock_port), sock_timeout)
         if use_ssl and ctx is not None:
-            return ctx.wrap_socket(raw, server_hostname=host)
+            try:
+                return ctx.wrap_socket(raw, server_hostname=host)
+            except BaseException:
+                try:
+                    raw.close()
+                except OSError:
+                    pass
+                raise
         return raw
 
     smtp._get_socket = _get_socket
-    smtp.connect(host, port)
+    try:
+        smtp.connect(host, port)
+    except BaseException:
+        try:
+            smtp.close()
+        except BaseException:
+            pass
+        raise
     return smtp
 
 
@@ -1428,6 +1442,11 @@ def _send_email(ch: dict, secrets: dict, title: str, message: str, **_) -> dict:
                 raise
             except BaseException:
                 pass
+            finally:
+                try:
+                    smtp.close()
+                except BaseException:
+                    pass
     except _CONTROL_FLOW:
         raise
     except BaseException as e:

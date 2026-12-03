@@ -21,16 +21,16 @@
         <option value="">{{ t('sites.all_sources') }}</option>
         <option v-for="s in sourceIds" :key="s" :value="s">{{ sourceLabel(s) }}</option>
       </select>
-      <span v-if="loaded" class="sub" data-test="sites-count">{{ t('sites.count', { n: sites.length }) }}</span>
+      <span v-if="loaded" class="sub" role="status" data-test="sites-count">{{ (query.trim() || source) ? `${shown.length} / ${sites.length}` : t('sites.count', { n: sites.length }) }}</span>
     </div>
 
     <LoadFailure v-if="loadError" :detail="loadError" :retry="() => load(true)" :busy="loading" />
-    <p v-for="n in failedSources" :key="n.id" class="sub sites-note" data-test="source-note">
+    <p v-for="n in failedSources" :key="n.id" class="sub sites-note" role="alert" data-test="source-note">
       ⚠ {{ t('sites.source_failed', { source: sourceLabel(n.id), error: n.error }) }}
     </p>
 
     <SkeletonLoader v-if="!loaded" :cols="5" :rows="6" />
-    <div v-else class="table-wrap">
+    <div v-else-if="sites.length || !loadError" class="table-wrap">
       <table class="dense fit-m">
         <thead>
           <tr>
@@ -44,7 +44,7 @@
         <tbody>
           <tr v-for="s in shown" :key="s.id" data-test="site-row">
             <td>
-              <strong>{{ s.name }}</strong>
+              <strong>{{ finiteText(s.name) }}</strong>
               <div class="mono sub">
                 <a v-if="s.url" :href="s.url" target="_blank" rel="noopener noreferrer">{{ s.url }}</a>
               </div>
@@ -76,10 +76,10 @@
     <div ref="configPanel" v-if="config" class="modal-bg" role="presentation" @click.self="closeConfig">
       <div class="modal sites-modal" role="dialog" aria-modal="true" aria-labelledby="sites-config-title">
         <div class="modal-head">
-          <h3 id="sites-config-title" class="modal-title">{{ t('sites.config_title', { path: config.path }) }}</h3>
+          <h3 id="sites-config-title" class="modal-title">{{ t('sites.config_title', { path: finiteText(config.path, '') }) }}</h3>
           <button type="button" @click="closeConfig">{{ t('common.close') }}</button>
         </div>
-        <pre class="sites-config" data-test="site-config">{{ config.content }}</pre>
+        <pre class="sites-config" tabindex="0" role="region" :aria-label="t('sites.config_title', { path: finiteText(config.path, '') })" data-test="site-config">{{ finiteText(config.content, '') }}</pre>
       </div>
     </div>
   </div>
@@ -280,8 +280,13 @@ async function reloadConf() {
 
 useDismissable(config, closeConfig, configPanel)
 
+function onPtrRefresh() {
+  void load(true)
+}
+
 onMounted(() => {
   pageAlive = true
+  window.addEventListener('ptr-refresh', onPtrRefresh)
   // Opening the page is a refresh too: discovery runs again (a short
   // server-side cache only absorbs double loads within a few seconds).
   void load(true)
@@ -289,6 +294,7 @@ onMounted(() => {
 onUnmounted(() => {
   pageAlive = false
   loadSeq += 1
+  window.removeEventListener('ptr-refresh', onPtrRefresh)
 })
 </script>
 

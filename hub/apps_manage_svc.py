@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from hub import cli_args
+from hub.config import cfg
 from hub.docker_cli import (
     _jsonable, cli_on_disk, docker, engine_up, inspect_object,
     looks_cli_vanished, looks_engine_down,
@@ -2100,8 +2101,10 @@ def _collect(entry):
     """
     which, argument = entry
     try:
+        raw_settings = cfg().get("settings")
+        apple_eng = _isa(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
         if which == "docker":
-            return _docker_stacks()
+            return [] if apple_eng else _docker_stacks()
         if which == "native":
             return _native_apps(force=bool(argument))
         if which == "launchd":
@@ -2109,6 +2112,9 @@ def _collect(entry):
         if which == "vms":
             return _vms()
         if which == "engine":
+            if apple_eng:
+                from hub import apple_container
+                return apple_container.inventory("containers") is not None
             return engine_up()
         return _host_ip()
     except _CONTROL_FLOW:

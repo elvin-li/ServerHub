@@ -121,7 +121,7 @@ useDismissable(() => true, () => emit('close'), panel)
 /* Modal */
 
 .install-modal {
-  max-height: 85vh;
+  max-height: 85dvh;
   max-width: min(560px, 100%);
   overflow: auto;
   color: var(--txt);

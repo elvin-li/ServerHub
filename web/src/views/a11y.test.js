@@ -2001,7 +2001,9 @@ describe('operations polling and submission guards', () => {
     const settings = readSettings()
     const drawer = readFileSync(resolve(SRC, 'components/ServiceDetailDrawer.vue'), 'utf8')
     const poll = readFileSync(resolve(SRC, 'lib/poll.js'), 'utf8')
-    const client = readFileSync(resolve(SRC, 'api/client.js'), 'utf8')
+    const client = ['api/client.js', 'api/core.js', 'api/domains.js']
+      .map((rel) => readFileSync(resolve(SRC, rel), 'utf8'))
+      .join('\n')
     expect(dismiss).toContain('function stillOn')
     expect(dismiss).toMatch(/await Promise\.resolve\(\)\s*\n\s*if \(!stillOn\(generation\)\) return/)
     expect(dismiss).toMatch(/onBeforeUnmount\(\(\) => \{[\s\S]*pageAlive = false[\s\S]*loadGeneration \+= 1/)
@@ -3981,6 +3983,7 @@ describe('leftover Infinity interpolations', () => {
       'views/Tools.vue', 'views/Backups.vue', ...SETTINGS_FILES, 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
       'views/PhotosHub.vue', 'views/Pool.vue', 'views/Services.vue',
+      'views/AppleContainers.vue', 'views/Sites.vue',
       'components/ServiceDetailDrawer.vue', 'components/NotifyChannels.vue',
       'components/ServiceSignatures.vue', 'components/ServiceLogsModal.vue',
       'components/GroupRules.vue',
@@ -4011,6 +4014,7 @@ describe('leftover Infinity interpolations', () => {
       'views/Tools.vue', 'views/Backups.vue', ...SETTINGS_FILES, 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
       'views/PhotosHub.vue', 'views/Pool.vue', 'views/Services.vue',
+      'views/AppleContainers.vue', 'views/Sites.vue',
       'components/ServiceDetailDrawer.vue', 'components/NotifyChannels.vue',
       'components/ServiceSignatures.vue', 'components/ServiceLogsModal.vue',
       'components/GroupRules.vue',

@@ -1290,8 +1290,9 @@ def _run_pipe_bounded(
     )
     bufs = {"out": bytearray(), "err": bytearray()}
     truncated = False
-    sel = selectors.DefaultSelector()
+    sel = None
     try:
+        sel = selectors.DefaultSelector()
         if proc.stdout is not None:
             sel.register(proc.stdout, selectors.EVENT_READ, "out")
         if not merge_stderr and proc.stderr is not None:
@@ -1360,22 +1361,47 @@ def _run_pipe_bounded(
             pass
         raise
     finally:
-        for key in list(sel.get_map().values()):
-            try:
-                sel.unregister(key.fileobj)
-            except BaseException:
-                pass
-            try:
-                key.fileobj.close()
-            except OSError:
-                pass
-        sel.close()
+        if sel is not None:
+            for key in list(sel.get_map().values()):
+                try:
+                    sel.unregister(key.fileobj)
+                except BaseException:
+                    pass
+                try:
+                    key.fileobj.close()
+                except OSError:
+                    pass
+            sel.close()
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 try:
                     stream.close()
                 except OSError:
                     pass
+
+
+def reap_async(proc) -> None:
+    """Reap a detached background ``Popen`` on a daemon thread.
+
+    Prevents ``ResourceWarning: subprocess ... is still running`` at GC time
+    and keeps exited fire-and-forget helpers from lingering as ``<defunct>``
+    zombies.  Skipped for unit-test doubles whose ``pid`` is not a real ``int``.
+    """
+    pid = getattr(proc, "pid", None)
+    wait = getattr(proc, "wait", None)
+    if type(pid) is not int or pid <= 0 or not callable(wait):
+        return
+
+    def _reap() -> None:
+        try:
+            wait()
+        except BaseException:
+            pass
+
+    try:
+        threading.Thread(target=_reap, daemon=True, name=f"reap-{pid}").start()
+    except BaseException:
+        pass
 
 
 def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):

@@ -35,9 +35,14 @@ from hub import nginx_svc
 from hub.errors import api_error
 from hub.msg_i18n import text_keys
 from hub.paths import DOCKER, user_home
-from hub.util import read_text_capped, sh, ttl_memo
+from hub.util import LazyPool, cached_snapshot, read_text_capped, sh
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
+_UNVERIFIED_TLS_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_UNVERIFIED_TLS_CTX.check_hostname = False
+_UNVERIFIED_TLS_CTX.verify_mode = ssl.CERT_NONE
+_SITES_POOL = LazyPool(7, "sites")
+_SITES_PROBE_POOL = LazyPool(16, "sites-probe")
 _TTL = 10.0
 _SOURCE_DEADLINE = 8.0
 _PROBE_TIMEOUT = 0.8
@@ -740,6 +745,15 @@ def parse_docker_ps(out: str) -> list[dict]:
 
 
 def _docker_source() -> list[dict]:
+    try:
+        from hub.config import cfg
+        raw_settings = cfg().get("settings")
+        if isinstance(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple":
+            return []
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     if not os.path.isfile(DOCKER):
         return []
     rc, out, _err = sh(
@@ -804,10 +818,7 @@ def _http_head(host: str, port: int, tls: bool, host_header: str | None,
     try:
         sock.settimeout(timeout)
         if tls:
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            sock = ctx.wrap_socket(sock, server_hostname=host_header or None)
+            sock = _UNVERIFIED_TLS_CTX.wrap_socket(sock, server_hostname=host_header or None)
         sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {hh}\r\nUser-Agent: serverhub-sites\r\n\r\n".encode())
         head = sock.recv(64)
     except _CONTROL_FLOW:
@@ -874,27 +885,24 @@ def merge_sites(by_source: dict[str, list[dict]]) -> list[dict]:
 def _run_sources(sources: dict) -> tuple[dict[str, list[dict]], list[dict]]:
     results: dict[str, list[dict]] = {}
     notes = []
-    pool = cf.ThreadPoolExecutor(max_workers=len(sources), thread_name_prefix="sites")
-    try:
-        futs = {name: pool.submit(fn) for name, fn in sources.items()}
-        deadline = time.monotonic() + _SOURCE_DEADLINE
-        for name, fut in futs.items():
-            try:
-                rows = fut.result(timeout=max(0.0, deadline - time.monotonic()))
-                rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-                results[name] = rows
-                notes.append({"id": name, "ok": True, "count": len(rows), "error": None})
-            except cf.TimeoutError:
-                results[name] = []
-                notes.append({"id": name, "ok": False, "count": 0, "error": "timeout"})
-            except _CONTROL_FLOW:
-                raise
-            except BaseException as exc:
-                results[name] = []
-                notes.append({"id": name, "ok": False, "count": 0,
-                              "error": _clean(type(exc).__name__)})
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    futs = {name: _SITES_POOL.submit(fn) for name, fn in sources.items()}
+    deadline = time.monotonic() + _SOURCE_DEADLINE
+    for name, fut in futs.items():
+        try:
+            rows = fut.result(timeout=max(0.0, deadline - time.monotonic()))
+            rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            results[name] = rows
+            notes.append({"id": name, "ok": True, "count": len(rows), "error": None})
+        except cf.TimeoutError:
+            fut.cancel()
+            results[name] = []
+            notes.append({"id": name, "ok": False, "count": 0, "error": "timeout"})
+        except _CONTROL_FLOW:
+            raise
+        except BaseException as exc:
+            results[name] = []
+            notes.append({"id": name, "ok": False, "count": 0,
+                          "error": _clean(type(exc).__name__)})
     return results, notes
 
 
@@ -913,8 +921,9 @@ def _sources() -> dict:
 def _probe_all(sites: list[dict]) -> None:
     if not sites:
         return
-    with cf.ThreadPoolExecutor(max_workers=min(16, len(sites)), thread_name_prefix="sites-probe") as pool:
-        list(pool.map(_probe_site, sites))
+    futs = [_SITES_PROBE_POOL.submit(_probe_site, s) for s in sites]
+    for fut in futs:
+        fut.result()
 
 
 def _collect() -> dict:
@@ -939,8 +948,8 @@ def _collect() -> dict:
     fresh = [c for c in candidates if c["port"] not in covered][:_MAX_LISTENER_PROBES]
     listeners = []
     if fresh:
-        with cf.ThreadPoolExecutor(max_workers=min(16, len(fresh)), thread_name_prefix="sites-lsof") as pool:
-            answers = list(pool.map(_speaks_http, fresh))
+        futs = [_SITES_PROBE_POOL.submit(_speaks_http, c) for c in fresh]
+        answers = [fut.result() for fut in futs]
         for cand, ans in zip(fresh, answers):
             if ans is None:
                 continue
@@ -968,16 +977,14 @@ def _collect() -> dict:
     return {"sites": out, "sources": notes, "count": len(out), "generated_at": time.time()}
 
 
-@ttl_memo(_TTL)
+@cached_snapshot(_TTL)
 def _cached() -> dict:
     return _collect()
 
 
 def list_sites(force: bool = False) -> dict:
-    if force:
-        _cached.invalidate()
     try:
-        return _cached()
+        return _cached(force=bool(force))
     except _CONTROL_FLOW:
         raise
     except BaseException:

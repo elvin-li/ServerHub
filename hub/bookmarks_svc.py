@@ -195,8 +195,15 @@ class _CheckedHTTPConnection(http.client.HTTPConnection):
 class _CheckedHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
         sock = _checked_connect(self.host, self.port, self.timeout)
-        context = getattr(self, "_context", None) or ssl.create_default_context()
-        self.sock = context.wrap_socket(sock, server_hostname=self.host)
+        try:
+            context = getattr(self, "_context", None) or ssl.create_default_context()
+            self.sock = context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
 
 
 class _CheckedHTTPHandler(urllib.request.HTTPHandler):
@@ -278,13 +285,21 @@ def _probe(url: str, timeout: float = 3.0) -> dict:
         ok = 200 <= code < 400
         return {"ok": ok, "status": code, "ms": ms, "error": None}
     except urllib.error.HTTPError as e:
-        ms = _probe_ms(t0)
-        # 401/403 still means service is up
-        ok = e.code in (401, 403)
-        # _error_text, not a bare exc_detail: a junk ``reason`` (a plain
-        # object riding a leftover HTTPError) rendered its default
-        # object.__repr__ — a raw heap address — verbatim into this cell.
-        return {"ok": ok, "status": e.code, "ms": ms, "error": _error_text(getattr(e, "reason", e), 120)}
+        try:
+            ms = _probe_ms(t0)
+            # 401/403 still means service is up
+            ok = e.code in (401, 403)
+            # _error_text, not a bare exc_detail: a junk ``reason`` (a plain
+            # object riding a leftover HTTPError) rendered its default
+            # object.__repr__ — a raw heap address — verbatim into this cell.
+            return {"ok": ok, "status": e.code, "ms": ms, "error": _error_text(getattr(e, "reason", e), 120)}
+        finally:
+            close = getattr(e, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except BaseException:
+                    pass
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
@@ -591,7 +606,17 @@ def _backend_index() -> dict:
         except BaseException:
             return []
 
+    try:
+        raw_settings = cfg().get("settings")
+        apple_eng = isinstance(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        apple_eng = False
+
     def orb_machines() -> list:
+        if apple_eng:
+            return []
         try:
             from hub import vms_svc
             return list(vms_svc.list_orb_machines() or [])
@@ -601,6 +626,22 @@ def _backend_index() -> dict:
             return []
 
     def containers() -> list:
+        if apple_eng:
+            try:
+                from hub import apple_container
+                inv = apple_container.inventory("containers") or []
+                return [
+                    {
+                        "id": row.get("name"),
+                        "name": row.get("name"),
+                        "state": "ok" if row.get("state") == "running" else "down",
+                    }
+                    for row in inv if isinstance(row, dict) and row.get("name")
+                ]
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                return []
         try:
             from hub.discovery.containers import discover_containers
             items, _ = discover_containers()

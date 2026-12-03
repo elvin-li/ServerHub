@@ -262,7 +262,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref } from 'vue'
 import { startVisibleInterval } from '../lib/poll'
 import {
   adoptService,
@@ -288,8 +288,11 @@ import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 import ServiceActions from '../components/ServiceActions.vue'
-import ServiceDetailDrawer from '../components/ServiceDetailDrawer.vue'
-import ServiceLogsModal from '../components/ServiceLogsModal.vue'
+
+const loadServiceDetailDrawer = () => import('../components/ServiceDetailDrawer.vue')
+const ServiceDetailDrawer = defineAsyncComponent(loadServiceDetailDrawer)
+const loadServiceLogsModal = () => import('../components/ServiceLogsModal.vue')
+const ServiceLogsModal = defineAsyncComponent(loadServiceLogsModal)
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -530,6 +533,7 @@ async function bulkAction(ids, action) {
 }
 
 async function openDetail(svc, silent = false) {
+  loadServiceDetailDrawer().catch(() => {})
   const generation = ++detailGeneration
   if (!silent) detailLog.value = null
   try {
@@ -693,6 +697,7 @@ async function hideService() {
 }
 
 async function openLogs(svc) {
+  loadServiceLogsModal().catch(() => {})
   const generation = ++logGeneration
   try {
     const result = await getServiceLogs(svc.id, 200)
@@ -725,8 +730,13 @@ async function loadDetailLogs() {
   }
 }
 
+function onPtrRefresh() {
+  void refresh(true)
+}
+
 onMounted(() => {
   pageAlive = true
+  window.addEventListener('ptr-refresh', onPtrRefresh)
   refresh()
   timer = startVisibleInterval(() => refresh(false), 15000)
 })
@@ -734,6 +744,7 @@ onUnmounted(() => {
   pageAlive = false
   detailGeneration += 1
   logGeneration += 1
+  window.removeEventListener('ptr-refresh', onPtrRefresh)
   if (typeof timer === 'function') timer()
   for (const id of refreshTimers) clearTimeout(id)
   refreshTimers.clear()

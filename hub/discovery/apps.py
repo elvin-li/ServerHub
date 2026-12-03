@@ -246,9 +246,12 @@ def collect_apps(engine_up):
         a = plan["app"]
         sid = plan["id"]
         if plan["kind"] == "engine":
-            items.append({"id": sid, "kind": "app-engine", "name": a.get("name", "OrbStack"),
+            raw_settings = cfg().get("settings")
+            apple_eng = _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+            default_name = "Apple Container" if apple_eng else "OrbStack"
+            items.append({"id": sid, "kind": "app-engine", "name": a.get("name", default_name),
                           "state": "ok" if engine_up else "down",
-                          "detail": "OrbStack engine running" if engine_up else "OrbStack engine not running",
+                          "detail": f"{default_name} engine running" if engine_up else f"{default_name} engine not running",
                           "url": a.get("url"),
                           "group": resolve_yaml_entry_group(a, fallback="Apps", rules=rules),
                           "actions": ["stop"] if engine_up else ["start"]})
@@ -306,7 +309,26 @@ def collect_scripts():
             out.append(p)
         return out
 
-    checks = [(i, port) for i, s in enumerate(scripts) for port in _ports(s)]
+    def _skip_port_probe(s) -> bool:
+        if dict.get(s, "apple_container") != "xiaomihub":
+            return False
+        raw_settings = cfg().get("settings")
+        if not (_isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"):
+            return False
+        try:
+            from hub import xiaomihub_svc
+            return bool(xiaomihub_svc.is_installed())
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            return False
+
+    checks = [
+        (i, port)
+        for i, s in enumerate(scripts)
+        if not _skip_port_probe(s)
+        for port in _ports(s)
+    ]
     states = list(fan_out(_probe_port, [port for _, port in checks]))
     # Gravity's watchdogs bounce :3001/:3010/:8765 for a few seconds.  One
     # missed connect used to paint 需关注 until the next poll.  Retry only

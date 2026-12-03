@@ -108,8 +108,22 @@ const routes = [
  * Failures are ignored on purpose — this is a prefetch, and the router will
  * request the chunk again (and surface a real error) when it actually navigates.
  */
+function resolveRouteLoader(pathname) {
+  let clean = typeof pathname === 'string' && pathname ? pathname : '/'
+  if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
+  for (let hop = 0; hop < 4; hop++) {
+    const hit = routes.find((r) => r.path === clean)
+    if (!hit) break
+    if (typeof hit.component === 'function') return hit.component
+    const next = typeof hit.redirect === 'string' ? hit.redirect : hit.redirect?.path
+    if (!next || next === clean) break
+    clean = next
+  }
+  return Dashboard
+}
+
 export function warmLandingChunk(pathname = window.location.pathname) {
-  const load = pathname === '/login' ? Login : Dashboard
+  const load = resolveRouteLoader(pathname)
   try {
     void load()?.catch?.(() => {})
   } catch {}
@@ -150,8 +164,12 @@ function barDone() {
   }, 250)
 }
 
-router.beforeEach(() => {
-  barStart()
+function isIntraPageQueryNav(to, from) {
+  return Boolean(from?.matched?.length && to.path === from.path && to.name !== 'login')
+}
+
+router.beforeEach((to, from) => {
+  if (!isIntraPageQueryNav(to, from)) barStart()
   return true
 })
 router.afterEach(() => {
@@ -170,7 +188,8 @@ router.onError((error) => {
   }
 })
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  if (isIntraPageQueryNav(to, from)) return true
   let state
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 5000)

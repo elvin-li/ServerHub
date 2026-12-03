@@ -64,7 +64,10 @@ def _home_sensitive_roots() -> tuple[Path, ...]:
     if home is None:
         return ()
     out: list[Path] = []
-    for parts in ((".ssh",), (".aws",), (".gnupg",), (".kube",), ("Library", "Keychains")):
+    for parts in (
+        (".ssh",), (".aws",), (".gnupg",), (".kube",),
+        ("Library", "Keychains"), ("Services", "backups"),
+    ):
         try:
             out.append(home.joinpath(*parts).resolve())
         except (OSError, RuntimeError, ValueError):
@@ -617,6 +620,11 @@ def _dns_sd_advertised(service_type: str, *, wait: float = 2.5) -> bool | None:
         # GET /api/shares used to 500 the Bonjour browse.
         return None
     if proc.stdout is None:
+        try:
+            proc.kill()
+            proc.wait(timeout=1)
+        except BaseException:
+            pass
         return None
     found = threading.Event()
 
@@ -634,27 +642,36 @@ def _dns_sd_advertised(service_type: str, *, wait: float = 2.5) -> bool | None:
             pass
 
     reader = threading.Thread(target=_scan, daemon=True, name="dns-sd-browse")
-    reader.start()
-    found.wait(wait)
     try:
+        reader.start()
+        found.wait(wait)
+    finally:
         try:
             pgid = os.getpgid(proc.pid)
         except (ProcessLookupError, PermissionError, OSError):
             pgid = None
-        if pgid is not None and pgid == proc.pid and pgid != os.getpgrp():
-            os.killpg(pgid, signal.SIGTERM)
-        else:
-            proc.kill()
-        proc.wait(timeout=2)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    reader.join(timeout=1)
-    close = getattr(proc.stdout, "close", None)
-    if close is not None:
-        try:
-            close()
-        except OSError:
-            pass
+        for sig, step_wait in ((signal.SIGTERM, 1.5), (signal.SIGKILL, 1.0)):
+            try:
+                if pgid is not None and pgid == proc.pid and pgid != os.getpgrp():
+                    os.killpg(pgid, sig)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=step_wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:
+                break
+        reader.join(timeout=1)
+        close = getattr(proc.stdout, "close", None)
+        if close is not None:
+            try:
+                close()
+            except (OSError, BufferError, RuntimeError, ValueError):
+                pass
     return bool(found.is_set())
 
 

@@ -602,11 +602,19 @@ def _clamp_lines(raw, default: int = 200) -> int:
     return max(10, min(value, 2000))
 
 
+_ORIG_LOG_SOURCES = log_sources
+
+
 def tail_log(source_id: str, lines: int = 200) -> dict:
     source_id = _lookup_id(source_id)
     if source_id is None:
         raise api_error("logs.unknown_source")
-    sources = {s["id"]: s for s in log_sources()}
+    if log_sources is _ORIG_LOG_SOURCES:
+        entries = _entries()
+        sources = {row["id"]: row for _, row in entries}
+    else:
+        entries = None
+        sources = {s["id"]: s for s in log_sources()}
     if source_id not in sources:
         raise api_error("logs.unknown_source")
     meta = sources[source_id]
@@ -617,18 +625,9 @@ def tail_log(source_id: str, lines: int = 200) -> dict:
         return {"id": _label_text(source_id), "name": name, "path": _label_text(path),
                 "exists": False, "size": 0, "log": "(file does not exist)", "lines": 0}
 
-    # Read through the raw Path the listing stat'ed, not the published text:
-    # the row's ``path`` is scrubbed for Starlette's UTF-8 encode, so a
-    # surrogateescape name (one non-UTF-8 byte in the filename) listed as
-    # ``exists: true`` yet its U+FFFD text named nothing — the tail answered
-    # "(file does not exist)" for a file the listing had just stat'ed.  The
-    # raw Path is taken only when its published row matches the looked-up
-    # one (same id, same path text); a caller that stubbed ``log_sources``
-    # keeps the historical text-derived behavior.  Last match wins, like
-    # the dict comprehension above.
     p = None
     meta_path = meta.get("path")
-    for raw, row in _entries():
+    for raw, row in (entries if entries is not None else _entries()):
         if row["id"] == source_id and row["path"] == meta_path:
             p = raw
     if p is None:

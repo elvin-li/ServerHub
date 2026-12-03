@@ -17,7 +17,7 @@
           <h2 id="apps-detail-title" class="drawer-title">{{ finiteText(recGet(detail, 'name')) }}</h2>
           <div class="app-badges" style="margin-top:6px">
             <span class="chip" :class="kindChip(recGet(detail, 'kind'))">{{ kindLabel(recGet(detail, 'kind')) }}</span>
-            <span class="chip" :class="recGet(detail, 'state') === 'ok' ? 'chip-ok' : 'chip-muted'">{{ stateLabel(recGet(detail, 'state')) }}</span>
+            <span class="chip" :class="recGet(detail, 'state') === 'ok' ? 'chip-ok' : (recGet(detail, 'state') === 'warn' ? 'chip-warn' : 'chip-muted')">{{ stateLabel(recGet(detail, 'state')) }}</span>
           </div>
         </div>
         <button type="button" @click="closeDetail">{{ t('common.close') }}</button>
@@ -427,6 +427,12 @@ useDismissable(detail, closeDetail, detailPanel, {
   background: color-mix(in srgb, var(--ok) 16%, var(--card));
   border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
   color: var(--ok-text);
+}
+
+.chip-warn {
+  background: color-mix(in srgb, var(--warn) 16%, var(--card));
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  color: var(--warn-text);
 }
 
 .chip-muted {

@@ -977,7 +977,7 @@ def _record_run(entry: dict) -> None:
             if not lines:
                 return
             payload = "\n".join(lines) + "\n"
-            secure_io.replace_bytes(RUNS_PATH, payload.encode("utf-8"))
+            secure_io.replace_bytes(RUNS_PATH, payload.encode("utf-8"), fsync=False)
         except OSError:
             pass
 

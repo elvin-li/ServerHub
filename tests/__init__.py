@@ -29,11 +29,28 @@ harness, or a developer pointing the suite somewhere deliberate) still wins.
 """
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import sys
 import tempfile
 from pathlib import Path
 
-_root = tempfile.mkdtemp(prefix="serverhub-tests-state-")
+_shared_dir = (
+    "/Users/Shared"
+    if sys.platform == "darwin" and os.path.isdir("/Users/Shared") and os.access("/Users/Shared", os.W_OK)
+    else None
+)
+_inherited_root = os.environ.get("_SERVERHUB_TEST_ROOT")
+if _inherited_root:
+    _root = _inherited_root
+else:
+    _root = tempfile.mkdtemp(prefix="serverhub-tests-state-", dir=_shared_dir)
+    os.environ["_SERVERHUB_TEST_ROOT"] = _root
+    _owner_pid = os.getpid()
+    atexit.register(
+        lambda r=_root, pid=_owner_pid: shutil.rmtree(r, ignore_errors=True) if os.getpid() == pid else None
+    )
 os.environ.setdefault("SERVERHUB_STATE_DIR", str(Path(_root) / "state"))
 # Stubbed subprocess answers must not leak between tests through hub.util.sh's
 # memo; tests/test_sh_memo.py turns it back on for itself.

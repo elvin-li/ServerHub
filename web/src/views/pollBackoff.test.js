@@ -85,6 +85,7 @@ describe('poll callbacks report a dead server to lib/poll.js', () => {
     { name: 'Dashboard', load: () => import('./Dashboard.vue'), pollers: 2 },
     { name: 'Services', load: () => import('./Services.vue'), pollers: 1 },
     { name: 'Containers', load: () => import('./Containers.vue'), pollers: 1 },
+    { name: 'AppleContainers', load: () => import('./AppleContainers.vue'), pollers: 1 },
     { name: 'Apps', load: () => import('./Apps.vue'), pollers: 1 },
     { name: 'VMs', load: () => import('./VMs.vue'), pollers: 1 },
     { name: 'WireGuard', load: () => import('./WireGuard.vue'), pollers: 1 },

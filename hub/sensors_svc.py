@@ -504,6 +504,10 @@ def _cpu_from_ticks() -> dict | None:
 
 
 _cache = {"t": 0.0, "v": None}
+_cache_lock = threading.Lock()
+_ORIG_SH = sh
+_ORIG_WHICH = shutil.which
+_which_memo: dict[str, tuple[float, str | None]] = {}
 # Above the Dashboard's 20s light poll: a shorter TTL expired every tick and
 # re-ran top (measured 1.6s here).  30s lets two UI polls share one sample.
 _TTL = 30.0
@@ -696,14 +700,16 @@ def _static_hw() -> dict:
     page_n = pgsz
     page_size = page_n if page_n else 16384
     try:
-        _static.update(t=now, ncpu=ncpu_i, mem_gb=mem_gb, page_size=page_size)
+        with _cache_lock:
+            _static.update(t=now, ncpu=ncpu_i, mem_gb=mem_gb, page_size=page_size)
     except _CONTROL_FLOW:
         raise
     except BaseException:
         # Same shadow-key insert-compare class as the top cache write.
         try:
-            _static.clear()
-            _static.update(t=now, ncpu=ncpu_i, mem_gb=mem_gb, page_size=page_size)
+            with _cache_lock:
+                _static.clear()
+                _static.update(t=now, ncpu=ncpu_i, mem_gb=mem_gb, page_size=page_size)
         except _CONTROL_FLOW:
             raise
         except BaseException:
@@ -1274,6 +1280,18 @@ def _network_rates() -> dict:
     }
 
 
+def _cached_which(name: str) -> str | None:
+    if shutil.which is not _ORIG_WHICH:
+        return shutil.which(name)
+    now = time.monotonic()
+    hit = _which_memo.get(name)
+    if hit is not None and (now - hit[0]) < 300.0:
+        return hit[1]
+    resolved = shutil.which(name)
+    _which_memo[name] = (now, resolved)
+    return resolved
+
+
 def _thermal() -> dict | None:
     """Best-effort CPU temperature plus Apple's thermal-pressure status.
 
@@ -1284,8 +1302,8 @@ def _thermal() -> dict | None:
     temp_c = None
     source = None
     helpers = [
-        (shutil.which("osx-cpu-temp"), []),
-        (shutil.which("istats"), ["cpu", "temp", "--value-only"]),
+        (_cached_which("osx-cpu-temp"), []),
+        (_cached_which("istats"), ["cpu", "temp", "--value-only"]),
     ]
     for binary, args in helpers:
         if not binary:
@@ -1300,8 +1318,12 @@ def _thermal() -> dict | None:
                     source = Path(binary).name
                     break
 
-    rc, out, _ = _sh_run(["/usr/sbin/sysctl", "-n", "machdep.xcpm.cpu_thermal_level"], timeout=2)
-    level_n = _sysctl_int(out) if _rc_int(rc) == 0 else None
+    if sh is _ORIG_SH:
+        from hub import macos_sysctl
+        level_n = macos_sysctl.sysctlbyname_int("machdep.xcpm.cpu_thermal_level")
+    else:
+        rc, out, _ = _sh_run(["/usr/sbin/sysctl", "-n", "machdep.xcpm.cpu_thermal_level"], timeout=2)
+        level_n = _sysctl_int(out) if _rc_int(rc) == 0 else None
     if level_n is not None:
         level = level_n
         return {
@@ -1788,7 +1810,8 @@ def _collect_sensors_uncached() -> dict:
     }
     v = _jsonable(v)
     try:
-        _cache.update(t=time.time(), v=v)
+        with _cache_lock:
+            _cache.update(t=time.time(), v=v)
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -1797,8 +1820,9 @@ def _collect_sensors_uncached() -> dict:
         # collection — pre-fix a raw 500 on GET /api/system/sensors.
         # clear() never compares keys, so evict the poison and rewrite.
         try:
-            _cache.clear()
-            _cache.update(t=time.time(), v=v)
+            with _cache_lock:
+                _cache.clear()
+                _cache.update(t=time.time(), v=v)
         except _CONTROL_FLOW:
             raise
         except BaseException:

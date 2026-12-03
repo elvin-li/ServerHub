@@ -16,7 +16,7 @@ from hub.docker_cli import _jsonable, engine_up
 from hub.errors import CODES, api_error
 from hub.launchd_cache import invalidate_launchd, loaded_labels
 from hub.util import (
-    cached_snapshot, fan_out, launchctl_timeout_text, read_bytes_capped, run_capped, sh,
+    cached_snapshot, fan_out, launchctl_timeout_text, read_bytes_capped, reap_async, run_capped, sh,
     strftime_now, utf8_env,
 )
 from hub.brew_cache import brew_services_list, invalidate_brew_services
@@ -774,6 +774,7 @@ def run_autostart_now() -> dict:
             start_new_session=True,
             env=utf8_env(_brew_env()),
         )
+        reap_async(p)
         return {"ok": True, "message": f"autostart.sh started in the background (pid {p.pid})"}
     except RecursionError:
         return {"ok": False, "message": "start failed"}

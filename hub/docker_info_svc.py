@@ -137,7 +137,58 @@ def _orb_version() -> str:
     return _as_text(orb_v) if rc == 0 else ""
 
 
+def _apple_engine_info() -> dict:
+    from hub import apple_container
+    exe = apple_container.executable() or "/opt/homebrew/bin/container"
+    status = apple_container.read("system", "status")
+    if not isinstance(status, dict) or status.get("status") != "running":
+        return _payload({
+            "engine_up": False,
+            "docker_cli": exe,
+            "orb_cli": "",
+            "message": "Apple container engine is not running",
+        })
+    host = status.get("host") if isinstance(status.get("host"), dict) else {}
+    paths = status.get("paths") if isinstance(status.get("paths"), dict) else {}
+    res = status.get("resources") if isinstance(status.get("resources"), dict) else {}
+    srv = status.get("server") if isinstance(status.get("server"), dict) else {}
+    cli = status.get("client") if isinstance(status.get("client"), dict) else {}
+    running = res.get("containersRunning") if isinstance(res.get("containersRunning"), int) else 0
+    total = res.get("containersTotal") if isinstance(res.get("containersTotal"), int) else running
+    return _payload({
+        "engine_up": True,
+        "docker_cli": exe,
+        "orb_cli": "",
+        "orb_version": f"Apple container {cli.get('version') or srv.get('version') or ''}".strip(),
+        "info": {
+            "ServerVersion": srv.get("version") or cli.get("version") or "",
+            "Name": "Apple Container",
+            "OperatingSystem": host.get("operatingSystem") or "",
+            "Architecture": host.get("architecture") or "",
+            "NCPU": host.get("cpus"),
+            "DockerRootDir": paths.get("appRoot") or "",
+            "Containers": total,
+            "ContainersRunning": running,
+            "ContainersStopped": max(0, total - running),
+            "Images": res.get("images") if isinstance(res.get("images"), int) else 0,
+        },
+        "version": {
+            "Client": {"Version": cli.get("version") or ""},
+            "Server": {"Version": srv.get("version") or ""},
+        },
+    })
+
+
 def engine_info() -> dict:
+    try:
+        from hub.config import cfg
+        raw_settings = cfg().get("settings")
+        if isinstance(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple":
+            return _apple_engine_info()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     try:
         up = bool(engine_up())
     except _CONTROL_FLOW:

@@ -23,7 +23,7 @@ from hub.config import settings_section
 from hub.errors import api_error, exc_detail
 from hub.host_address import host_ip, url_host
 from hub.paths import AGENTS_DIR, BASE, STATE_ROOT, UID, user_home
-from hub.util import launchctl_timeout_text, read_bytes_capped, sh, utf8_env
+from hub.util import launchctl_timeout_text, read_bytes_capped, reap_async, sh, utf8_env
 
 
 # Ctrl-C and interpreter teardown are the only BaseExceptions the new broad
@@ -63,6 +63,8 @@ PROTECTED_DIRS: tuple[Path, ...] = (
     # long-lived API tokens, session cookies, and browser profiles. File modes
     # are no defence here because the panel runs as the file owner.
     SERVICES_ROOT / "private_integration",
+    SERVICES_ROOT / "backups",
+    SERVICES_ROOT / "teslamate" / "backups",
 )
 
 #: Basenames that are never exposed, wherever they appear.
@@ -74,6 +76,7 @@ PROTECTED_NAMES: frozenset[str] = frozenset({
     "api-keys.json",
     "notify-credentials.json",
     "wireguard-peers.json",
+    "filebrowser.db",
     ".local-client-token",
     ".setup-token",
     "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
@@ -119,19 +122,28 @@ def _fold(value: str) -> str:
 
 def is_protected(p: Path) -> bool:
     """True when *p* is inside a protected subtree or is a protected file."""
-    folded = _fold(p)
+    candidates = [_fold(p)]
+    try:
+        resolved_p = _fold(p.resolve())
+        if resolved_p and resolved_p not in candidates:
+            candidates.append(resolved_p)
+    except (OSError, RuntimeError, ValueError):
+        pass
     for d in PROTECTED_DIRS:
+        dir_forms = [_fold(d)]
         try:
-            resolved_dir = d.resolve()
+            resolved_dir = _fold(d.resolve())
+            if resolved_dir and resolved_dir not in dir_forms:
+                dir_forms.append(resolved_dir)
         except (OSError, RuntimeError, ValueError):
-            continue
-        folded_dir = _fold(resolved_dir)
-        if folded == folded_dir:
-            return True
-        # Compare on the folded strings rather than Path.relative_to(): the
-        # trailing separator keeps `/a/bcd` from matching the parent `/a/bc`.
-        if folded.startswith(folded_dir.rstrip(os.sep) + os.sep):
-            return True
+            pass
+        for folded_dir in dir_forms:
+            if not folded_dir:
+                continue
+            prefix = folded_dir.rstrip(os.sep) + os.sep
+            for folded in candidates:
+                if folded == folded_dir or folded.startswith(prefix):
+                    return True
     name = _fold(p.name)
     if name in {_fold(n) for n in PROTECTED_NAMES}:
         return True
@@ -1032,10 +1044,11 @@ def mkdir(path: str, name: str, root_id: str | None = None) -> dict:
     name = _clean_component(name)
     if not name or name in (".", ".."):
         raise api_error("files.bad_name")
-    try:
-        dest = (parent / name).resolve()
-    except (OSError, ValueError, RuntimeError):
-        raise api_error("files.bad_name")
+    dest = parent / name
+    if is_protected(dest):
+        raise api_error("files.path_protected")
+    if os.path.lexists(dest):
+        raise api_error("files.exists")
     _resolve_safe(str(dest), root_id)  # re-check under root
     try:
         # O_EXCL equivalent: exists-then-mkdir raced and FileExistsError 500'd
@@ -1279,21 +1292,20 @@ def rename_path(path: str, new_name: str, root_id: str | None = None) -> dict:
     if not new_name or new_name in (".", ".."):
         raise api_error("files.bad_name")
     try:
-        dest = (p.parent / new_name).resolve()
+        dest = p.parent.resolve() / new_name
     except (OSError, ValueError, RuntimeError):
         raise api_error("files.bad_name")
+    if is_protected(dest):
+        raise api_error("files.path_protected")
     try:
-        os.stat(dest)
+        taken = os.path.lexists(dest)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise api_error("files.bad_name")
-    _resolve_safe(str(dest), root_id)
-    try:
-        taken = dest.exists()
-    except OSError:
         raise api_error("files.permission_denied", path=str(dest))
     if taken:
         raise api_error("files.dest_exists")
+    _resolve_safe(str(dest), root_id)
     try:
         _rename_no_clobber(p, dest)
     except FileExistsError:
@@ -1641,8 +1653,16 @@ def ensure_filebrowser() -> dict:
                 | getattr(os, "O_NONBLOCK", 0),
                 0o600,
             )
+            try:
+                if not stat.S_ISREG(os.fstat(log_fd).st_mode):
+                    raise OSError(errno.EINVAL, "not a regular log file")
+                if hasattr(os, "set_blocking"):
+                    os.set_blocking(log_fd, True)
+            except BaseException:
+                os.close(log_fd)
+                raise
             with os.fdopen(log_fd, "ab") as log:
-                subprocess.Popen(
+                fb_proc = subprocess.Popen(
                     [
                         str(FB_BIN), "-d", str(FB_DB), "-r", str(FB_ROOT_DEFAULT),
                         "-a", "127.0.0.1", "-p", str(FB_PORT),
@@ -1657,6 +1677,7 @@ def ensure_filebrowser() -> dict:
                     # 500 POST /api/files/filebrowser/ensure raw.
                     env=_spawn_env(),
                 )
+                reap_async(fb_proc)
         except (OSError, ValueError, TypeError):
             # Leftover ``\\ud800`` env/path UnicodeEncodeError is ValueError, not OSError.
             if not _fb_on_disk():

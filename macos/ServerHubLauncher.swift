@@ -365,9 +365,12 @@ private final class ServiceManager: @unchecked Sendable {
             isDirectory: true
         )
 
+        let existingPanel = Self.existingPanelHints(
+            agentsURL: home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        )
         if hasPackagedRuntime, let packagedRoot {
             root = packagedRoot
-            stateRoot = supportRoot
+            stateRoot = existingPanel.stateDir ?? supportRoot
             pythonURL = packagedRoot.appendingPathComponent("python/bin/python3")
             isBundledRuntime = true
         } else {
@@ -383,18 +386,49 @@ private final class ServiceManager: @unchecked Sendable {
                     )
                 }
             let fallback = supportRoot.appendingPathComponent("runtime", isDirectory: true)
-            let candidates = [savedRoot, recordedRoot, fallback].compactMap { $0 }
-            root = candidates.first(where: {
+            let candidates = [recordedRoot, existingPanel.workingDir, savedRoot, fallback].compactMap { $0 }
+            let resolvedRoot = candidates.first(where: {
                 FileManager.default.fileExists(atPath: $0.appendingPathComponent("app.py").path)
             }) ?? fallback
-            stateRoot = root
-            pythonURL = root.appendingPathComponent(".venv/bin/python")
+            root = resolvedRoot
+            stateRoot = existingPanel.stateDir ?? resolvedRoot
+            pythonURL = resolvedRoot.appendingPathComponent(".venv/bin/python")
             isBundledRuntime = false
         }
-        port = Self.validatedPort(ProcessInfo.processInfo.environment["SERVERHUB_PORT"])
+        let envPort = ProcessInfo.processInfo.environment["SERVERHUB_PORT"]
+        let rawPort = (envPort?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? envPort
+            : existingPanel.port
+        port = Self.validatedPort(rawPort)
         if UserDefaults.standard.string(forKey: "ServerHubInstallRoot") != root.path {
             UserDefaults.standard.set(root.path, forKey: "ServerHubInstallRoot")
         }
+    }
+
+    private static func existingPanelHints(agentsURL: URL) -> (workingDir: URL?, stateDir: URL?, port: String?) {
+        for label in ["com.elvin.serverhub", Labels.panel, "local.serverhub.panel"] {
+            let url = agentsURL.appendingPathComponent("\(label).plist")
+            guard let data = try? Data(contentsOf: url),
+                  let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+            else { continue }
+            let env = plist["EnvironmentVariables"] as? [String: Any]
+            let workPath = (plist["WorkingDirectory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let statePath = (env?["SERVERHUB_STATE_DIR"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let plistPort = (env?["SERVERHUB_PORT"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let workURL = (workPath?.isEmpty == false) ? URL(fileURLWithPath: workPath!, isDirectory: true) : nil
+            let candidateState = (statePath?.isEmpty == false)
+                ? URL(fileURLWithPath: statePath!, isDirectory: true)
+                : workURL
+            let verifiedState: URL?
+            if let candidateState,
+               FileManager.default.fileExists(atPath: candidateState.appendingPathComponent("data/.local-client-token").path) {
+                verifiedState = candidateState
+            } else {
+                verifiedState = nil
+            }
+            return (workURL, verifiedState, plistPort)
+        }
+        return (nil, nil, nil)
     }
 
     /// A TCP port, or the default, matching `app.py:_port()`.
@@ -431,7 +465,6 @@ private final class ServiceManager: @unchecked Sendable {
     private var agentsURL: URL { home.appendingPathComponent("Library/LaunchAgents", isDirectory: true) }
     private var logsURL: URL { home.appendingPathComponent("Library/Logs", isDirectory: true) }
     private var panelPlist: URL { agentsURL.appendingPathComponent("\(Labels.panel).plist") }
-    private var launcherPlist: URL { agentsURL.appendingPathComponent("\(Labels.launcher).plist") }
     private var domain: String { "gui/\(uid)" }
     private var localTokenURL: URL { stateRoot.appendingPathComponent("data/.local-client-token") }
     private var setupTokenURL: URL { stateRoot.appendingPathComponent("data/.setup-token") }
@@ -572,13 +605,15 @@ private final class ServiceManager: @unchecked Sendable {
     }
 
     func removeLegacyMenuBar() {
-        let legacyPlist = agentsURL.appendingPathComponent("local.serverhub-menubar.plist")
-        let target = "\(domain)/local.serverhub-menubar"
-        let hasPlist = FileManager.default.fileExists(atPath: legacyPlist.path)
-        guard hasPlist || run("/bin/launchctl", ["print", target]).status == 0 else { return }
-        _ = run("/bin/launchctl", ["bootout", target])
-        _ = run("/bin/launchctl", ["disable", target])
-        try? FileManager.default.removeItem(at: legacyPlist)
+        for legacy in ["local.serverhub-menubar", "local.serverhub.menubar", "com.elvin.serverhub-menubar"] {
+            let legacyPlist = agentsURL.appendingPathComponent("\(legacy).plist")
+            let target = "\(domain)/\(legacy)"
+            let hasPlist = FileManager.default.fileExists(atPath: legacyPlist.path)
+            guard hasPlist || run("/bin/launchctl", ["print", target]).status == 0 else { continue }
+            _ = run("/bin/launchctl", ["bootout", target])
+            _ = run("/bin/launchctl", ["disable", target])
+            try? FileManager.default.removeItem(at: legacyPlist)
+        }
     }
 
     /// Labels this host has used for the Python panel, preferred first.
@@ -633,20 +668,37 @@ private final class ServiceManager: @unchecked Sendable {
         return run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(Labels.panel)"])
     }
 
+    private var launcherLabelCandidates: [String] {
+        ["com.elvin.serverhub-launcher", Labels.launcher, "local.serverhub.launcher"]
+    }
+
+    private func resolvedLauncherLabel() -> String {
+        for label in launcherLabelCandidates {
+            if FileManager.default.fileExists(atPath: agentsURL.appendingPathComponent("\(label).plist").path) {
+                return label
+            }
+        }
+        return Labels.launcher
+    }
+
     func isLoginEnabled() -> Bool {
-        FileManager.default.fileExists(atPath: launcherPlist.path)
+        launcherLabelCandidates.contains { label in
+            FileManager.default.fileExists(atPath: agentsURL.appendingPathComponent("\(label).plist").path)
+        }
     }
 
     func setLoginEnabled(_ enabled: Bool) -> CommandResult {
         if enabled {
             do {
+                let activeLabel = resolvedLauncherLabel()
+                let activePlist = agentsURL.appendingPathComponent("\(activeLabel).plist")
                 try FileManager.default.createDirectory(at: agentsURL, withIntermediateDirectories: true)
                 try FileManager.default.createDirectory(at: logsURL, withIntermediateDirectories: true)
                 let plist = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
                 <plist version="1.0"><dict>
-                  <key>Label</key><string>\(Labels.launcher)</string>
+                  <key>Label</key><string>\(activeLabel)</string>
                   <key>ProgramArguments</key><array>
                     <string>/usr/bin/open</string><string>-gj</string><string>\(xmlEscaped(appURL.path))</string>
                   </array>
@@ -657,21 +709,21 @@ private final class ServiceManager: @unchecked Sendable {
                   <key>StandardErrorPath</key><string>\(xmlEscaped(logsURL.appendingPathComponent("serverhub-launcher.err.log").path))</string>
                 </dict></plist>
                 """
-                let target = "\(domain)/\(Labels.launcher)"
+                let target = "\(domain)/\(activeLabel)"
                 let loaded = run("/bin/launchctl", ["print", target])
                 let ownsCurrentProcess = loaded.output.contains("pid = \(getpid())")
-                let existingPlist = try? String(contentsOf: launcherPlist, encoding: .utf8)
+                let existingPlist = try? String(contentsOf: activePlist, encoding: .utf8)
                 let unchanged = existingPlist == plist
                 if !unchanged {
-                    try plist.write(to: launcherPlist, atomically: true, encoding: .utf8)
+                    try plist.write(to: activePlist, atomically: true, encoding: .utf8)
                 }
                 if ownsCurrentProcess || (unchanged && loaded.status == 0) {
                     return CommandResult(status: 0, output: "updated for next login")
                 }
                 _ = run("/bin/launchctl", ["bootout", target])
                 _ = run("/bin/launchctl", ["enable", target])
-                let result = run("/bin/launchctl", ["bootstrap", domain, launcherPlist.path])
-                if result.status != 0 && run("/bin/launchctl", ["print", "\(domain)/\(Labels.launcher)"]).status != 0 {
+                let result = run("/bin/launchctl", ["bootstrap", domain, activePlist.path])
+                if result.status != 0 && run("/bin/launchctl", ["print", target]).status != 0 {
                     return result
                 }
                 return CommandResult(status: 0, output: "enabled")
@@ -679,16 +731,24 @@ private final class ServiceManager: @unchecked Sendable {
                 return CommandResult(status: 1, output: error.localizedDescription)
             }
         }
-        _ = run("/bin/launchctl", ["bootout", "\(domain)/\(Labels.launcher)"])
-        _ = run("/bin/launchctl", ["disable", "\(domain)/\(Labels.launcher)"])
-        do {
-            try FileManager.default.removeItem(at: launcherPlist)
-            return CommandResult(status: 0, output: "disabled")
-        } catch CocoaError.fileNoSuchFile {
-            return CommandResult(status: 0, output: "disabled")
-        } catch {
-            return CommandResult(status: 1, output: error.localizedDescription)
+        var lastError: Error?
+        for label in launcherLabelCandidates {
+            let plistURL = agentsURL.appendingPathComponent("\(label).plist")
+            let target = "\(domain)/\(label)"
+            _ = run("/bin/launchctl", ["bootout", target])
+            _ = run("/bin/launchctl", ["disable", target])
+            do {
+                try FileManager.default.removeItem(at: plistURL)
+            } catch CocoaError.fileNoSuchFile {
+                continue
+            } catch {
+                lastError = error
+            }
         }
+        if let lastError {
+            return CommandResult(status: 1, output: lastError.localizedDescription)
+        }
+        return CommandResult(status: 0, output: "disabled")
     }
 
     private func loadLocalToken() -> String? {
@@ -805,6 +865,9 @@ private final class NonModalAlertSession: NSObject, NSWindowDelegate {
     func show() {
         if alert.buttons.isEmpty {
             alert.addButton(withTitle: localized("好", "OK", "OK"))
+        }
+        if alert.buttons.count > 1, let cancelButton = alert.buttons.last, cancelButton.keyEquivalent.isEmpty {
+            cancelButton.keyEquivalent = "\u{1b}"
         }
         alert.layout()
         for (index, button) in alert.buttons.enumerated() {
@@ -936,11 +999,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             }
             let setupToken = self.manager.setupToken()
             DispatchQueue.main.async {
-                self.finishLaunch(setupToken: setupToken)
+                self.finishLaunch(setupToken: setupToken, firstLaunch: firstLaunch)
             }
         }
-        startPollingTimer()
-        refreshStatus()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        NSWorkspace.shared.open(manager.panelURL)
+        return false
     }
 
     /// One-shot timer, re-armed after every completed refresh, so any refresh
@@ -1226,10 +1292,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         statusRow.title = summary
     }
 
-    private func finishLaunch(setupToken: String?) {
+    private func finishLaunch(setupToken: String?, firstLaunch: Bool) {
         refreshStatus(forceMenu: true)
         guard let setupToken else {
-            if !CommandLine.arguments.contains("--silent") {
+            if (firstLaunch || !NSApp.isHidden) && !CommandLine.arguments.contains("--silent") {
                 NSWorkspace.shared.open(manager.panelURL)
             }
             return
@@ -1265,6 +1331,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         setStatusIcon(warning: true)
         statusItem.button?.toolTip = unavailable
         applyMenuUpdate(status: nil, summary: unavailable)
+        startPollingTimer()
 
         let detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = detail.isEmpty

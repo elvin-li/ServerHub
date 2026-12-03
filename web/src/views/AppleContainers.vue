@@ -53,7 +53,7 @@
           <span class="meta-label">{{ t('apple_container.xh_hostd') }}</span>
           <strong>
             {{ xiaomihub.hostd?.running ? t('apple_container.running') : t('apple_container.stopped') }}
-            <template v-if="xiaomihub.hostd?.pid"> (PID {{ xiaomihub.hostd.pid }})</template>
+            <template v-if="xiaomihub.hostd?.pid"> (PID {{ finiteN(xiaomihub.hostd.pid) }})</template>
           </strong>
         </div>
         <div>
@@ -110,13 +110,13 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rows" :key="row.name">
-            <td>{{ row.name }}</td>
+          <tr v-for="row in rows" :key="finiteText(row.name)">
+            <td>{{ finiteText(row.name) }}</td>
             <template v-if="currentTab === 'containers'">
-              <td>{{ row.image }}</td>
+              <td>{{ finiteText(row.image) }}</td>
               <td><span class="badge" :class="{ ok: row.state === 'running' }">{{ stateLabel(row.state) }}</span></td>
-              <td>{{ [...asArray(row.networks), ...asArray(row.addresses)].map(value => finiteText(value, '')).join(' · ') || '—' }}</td>
-              <td>{{ row.cpus ?? '—' }} / {{ row.memory ? Math.round(row.memory / 1048576) + ' MiB' : '—' }}</td>
+              <td>{{ [...asArray(row.networks), ...asArray(row.addresses)].map(value => finiteText(value, '')).filter(Boolean).join(' · ') || '—' }}</td>
+              <td>{{ formatCpuMem(row) }}</td>
               <td class="actions">
                 <button type="button" :disabled="busy" @click="showLogs(row.name)">{{ t('docker.logs') }}</button>
                 <button
@@ -136,10 +136,10 @@
     </div>
     <section v-if="logs" class="log-panel">
       <div class="toolbar">
-        <h2>{{ logs.name }} · {{ t('docker.logs') }}</h2>
+        <h2>{{ finiteText(logs.name) }} · {{ t('docker.logs') }}</h2>
         <button type="button" @click="logs = null">{{ t('common.close') }}</button>
       </div>
-      <pre aria-live="polite">{{ logs.text || t('apple_container.empty') }}</pre>
+      <pre role="log" tabindex="0" aria-live="polite">{{ finiteText(logs.text, '') || t('apple_container.empty') }}</pre>
     </section>
   </section>
 </template>
@@ -154,7 +154,8 @@ import {
   appleXiaomiHubLogs,
   appleXiaomiHubStatus,
 } from '../api/client.js'
-import { asArray, finiteText, hrefText } from '../lib/finite.js'
+import { asArray, finiteN, finiteText, hrefText } from '../lib/finite.js'
+import { startVisibleInterval } from '../lib/poll.js'
 import { injectI18n } from '../i18n/index.js'
 import LoadFailure from '../components/LoadFailure.vue'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
@@ -179,6 +180,17 @@ let loadGeneration = 0
 // Replies that land after the user left the page must not write refs on the
 // dead instance (same guard as Containers.vue).
 let pageAlive = true
+let timer = null
+
+function formatCpuMem(row) {
+  const cpu = row.cpu_pct != null
+    ? finiteText(row.cpu_pct)
+    : (row.cpus != null ? String(finiteN(row.cpus)) : '—')
+  const mem = row.memory_used != null && row.memory
+    ? `${Math.round(finiteN(row.memory_used, 0) / 1048576)} / ${Math.round(finiteN(row.memory, 0) / 1048576)} MiB`
+    : (row.memory ? `${Math.round(finiteN(row.memory, 0) / 1048576)} MiB` : '—')
+  return `${cpu} / ${mem}`
+}
 
 function stateLabel(state) {
   if (state === 'running') return t('apple_container.running')
@@ -217,11 +229,11 @@ async function request(task) {
   }
 }
 
-async function refreshRows(force = false) {
+async function refreshRows(force = false, includeXiaomi = true) {
   const generation = ++loadGeneration
   const [inv, xh] = await Promise.all([
     appleInventory(currentTab.value, force),
-    appleXiaomiHubStatus(force).catch(() => null),
+    includeXiaomi ? appleXiaomiHubStatus(force).catch(() => null) : Promise.resolve(null),
   ])
   // A slower answer for the tab the user already left must not overwrite this one.
   if (!pageAlive || generation !== loadGeneration) return
@@ -230,8 +242,19 @@ async function refreshRows(force = false) {
   if (xh) xiaomihub.value = xh
 }
 
-function load(force = false) {
-  return request(() => refreshRows(force))
+function load(force = false, includeXiaomi = true) {
+  return request(() => refreshRows(force, includeXiaomi))
+}
+
+async function pollInventory() {
+  if (busy.value) return
+  try {
+    await refreshRows(false, currentTab.value === 'containers' || !xiaomihub.value)
+    if (pageAlive) error.value = ''
+  } catch (err) {
+    if (pageAlive) error.value = finiteText(err?.message || String(err), '')
+    return false
+  }
 }
 
 function selectTab(tab) {
@@ -240,7 +263,7 @@ function selectTab(tab) {
   rows.value = []
   loaded.value = false
   logs.value = null
-  return load(false)
+  return load(false, tab === 'containers' || !xiaomihub.value)
 }
 
 function showLogs(name) {
@@ -286,10 +309,21 @@ function toggle(row) {
   })
 }
 
-onMounted(() => { pageAlive = true; load(false) })
+function onPtrRefresh() {
+  void load(true)
+}
+
+onMounted(() => {
+  pageAlive = true
+  window.addEventListener('ptr-refresh', onPtrRefresh)
+  void load(false)
+  timer = startVisibleInterval(() => pollInventory(), 15000)
+})
 onUnmounted(() => {
   pageAlive = false
   loadGeneration += 1
+  window.removeEventListener('ptr-refresh', onPtrRefresh)
+  if (typeof timer === 'function') timer()
 })
 </script>
 
@@ -301,13 +335,12 @@ table { width: 100%; }
 td:nth-child(2) { overflow-wrap: anywhere; }
 .log-panel { margin-top: 1rem; }
 .log-panel pre { max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.xh-card { border: 1px solid var(--border, rgba(128, 128, 128, .25)); border-radius: 10px; padding: .85rem 1rem; margin: .75rem 0 1rem; background: var(--card, transparent); }
+.xh-card { border: 1px solid var(--line); border-radius: 10px; padding: .85rem 1rem; margin: .75rem 0 1rem; background: var(--card, transparent); }
 .xh-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; }
 .xh-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .xh-title h2 { margin: 0; font-size: 1.05rem; }
-.xh-detail { opacity: .8; font-size: .9rem; }
+.xh-detail { color: var(--sub); font-size: .9rem; }
 .xh-meta { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; margin-top: .75rem; font-size: .9rem; }
-.meta-label { display: block; opacity: .7; font-size: .78rem; }
-.btn-link { display: inline-flex; align-items: center; padding: .35rem .65rem; border-radius: 6px; border: 1px solid var(--border, rgba(128, 128, 128, .35)); text-decoration: none; color: inherit; font-size: .88rem; }
-.badge.warn { background: rgba(245, 158, 11, .18); color: #d97706; }
+.meta-label { display: block; color: var(--sub); font-size: .78rem; }
+.btn-link { display: inline-flex; align-items: center; padding: .35rem .65rem; border-radius: 6px; border: 1px solid var(--line); text-decoration: none; color: inherit; font-size: .88rem; }
 </style>

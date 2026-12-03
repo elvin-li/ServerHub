@@ -18,7 +18,7 @@ from hub.docker_cli import cli_on_disk, engine_up, looks_cli_vanished, looks_eng
 from hub.errors import api_error
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import AGENTS_DIR, BREW, DOCKER, ORB, UID, UTMCTL
-from hub.util import read_bytes_capped, sh, utf8_env
+from hub.util import read_bytes_capped, reap_async, sh, utf8_env
 
 _PROCESS_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 #: Leftover multi-MB LaunchAgent plist used to OOM start/stop and GET registry.
@@ -309,6 +309,17 @@ def _registry_id(raw) -> str:
         return ""
 
 
+def _is_apple_engine() -> bool:
+    try:
+        data = cfg()
+        raw_settings = dict.get(data, "settings") if _isinst(data, dict) else None
+        return _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+
+
 def registry():
     reg = {}
     for a in cfg().get("apps") if _isinst(cfg().get("apps"), list) else []:
@@ -342,11 +353,24 @@ def registry():
         reg.setdefault(label, meta)
         if stem != label:
             reg.setdefault(stem, meta)
-    rc, out, _ = sh([DOCKER, "ps", "-a", "--format", "{{.Names}}"], timeout=8)
-    if rc == 0:
-        for n in _as_text(out).splitlines():
-            if n:
-                reg.setdefault(n, ("container", {}))
+    if _is_apple_engine():
+        try:
+            from hub import apple_container
+            for row in apple_container.inventory("containers") or ():
+                if _isinst(row, dict):
+                    cname = _as_text(row.get("name")).strip()
+                    if cname:
+                        reg.setdefault(cname, ("apple-container", {}))
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
+    else:
+        rc, out, _ = sh([DOCKER, "ps", "-a", "--format", "{{.Names}}"], timeout=8)
+        if rc == 0:
+            for n in _as_text(out).splitlines():
+                if n:
+                    reg.setdefault(n, ("container", {}))
     rc, out, _ = sh([UTMCTL, "list"], timeout=6)
     if rc == 0:
         for line in _as_text(out).splitlines()[1:]:
@@ -444,6 +468,12 @@ def run_action(target, action):
         if action == "run":
             return _launchctl(["kickstart", f"{dom}/{label}"])
         if action == "stop":
+            try:
+                _set_plist_disabled(meta["path"], True)
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                pass
             return _launchctl(["bootout", f"{dom}/{label}"])
         if action == "start":
             if _plist_disabled(meta["path"]):
@@ -455,10 +485,24 @@ def run_action(target, action):
                 except BaseException:
                     pass
             rc, o, e = _launchctl(["bootstrap", dom, meta["path"]])
+            if rc == 5 and _job_pid_and_status(label) is None:
+                # launchdb marks the job disabled even though Disabled=false in plist.
+                _launchctl(["enable", f"{dom}/{label}"])
+                rc, o, e = _launchctl(["bootstrap", dom, meta["path"]])
             if not _bootstrap_ok_to_kickstart(rc, o, e):
                 return rc, o, e
             rc, o, e = _launchctl(["kickstart", f"{dom}/{label}"])
             return _confirm_launchd_alive(label, rc, o, e)
+    if kind == "apple-container" and action in ("start", "stop", "restart"):
+        from hub import apple_container
+        name = cli_args.require_positional(target, label="container name")
+        if action == "restart":
+            apple_container.run("stop", name, timeout=25, cap=4096)
+            rc, out = apple_container.run("start", name, timeout=25, cap=4096)
+        else:
+            rc, out = apple_container.run(action, name, timeout=25, cap=4096)
+        apple_container.invalidate()
+        return rc, out if rc == 0 else "", "" if rc == 0 else (out or "Apple container operation failed")
     if kind == "container" and action in ("start", "stop", "restart", "pause", "unpause", "remove", "kill"):
         # Registry keys are container names. An option-shaped name (or a
         # caller-supplied target that somehow landed here) must not become
@@ -545,6 +589,12 @@ def run_action(target, action):
             return sh(["/usr/bin/open", "-ga", process])
         return 0, "stopped", ""
     if kind == "app-engine":
+        if _is_apple_engine():
+            from hub import apple_container
+            if action in ("start", "stop"):
+                rc, out = apple_container.run("system", action, timeout=60, cap=4096)
+                apple_container.invalidate()
+                return rc, out if rc == 0 else "", "" if rc == 0 else (out or f"Apple container {action} failed")
         if action == "start":
             rc, o, e = sh([ORB, "start"], timeout=60)
             if rc == 0:
@@ -565,7 +615,7 @@ def run_action(target, action):
         if action in ("start", "restart") and meta.get("start"):
             argv = _script_argv(meta["start"])
             try:
-                subprocess.Popen(
+                proc = subprocess.Popen(
                     argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -574,9 +624,16 @@ def run_action(target, action):
                     close_fds=True,
                     env=utf8_env(),
                 )
+                reap_async(proc)
             except (OSError, ValueError, TypeError) as exc:
                 # Leftover ``\\ud800`` env UnicodeEncodeError is ValueError, not OSError.
                 return 1, "", _as_text(exc)
+            if meta.get("apple_container"):
+                from hub import apple_container
+                apple_container.invalidate()
             return 0, "started", ""
+        if meta.get("apple_container"):
+            from hub import apple_container
+            apple_container.invalidate()
         return 0, "stopped", ""
     raise api_error("actions.bad_action", action=action, kind=kind)

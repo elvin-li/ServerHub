@@ -15,7 +15,6 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -758,39 +757,31 @@ def _brew_busy() -> bool:
     """
     for pattern in _brew_argv_patterns():
         try:
-            with tempfile.TemporaryFile() as out:
-                proc = subprocess.run(
-                    ["/usr/bin/pgrep", "-f", pattern],
-                    stdout=out,
-                    stderr=subprocess.DEVNULL,
-                    timeout=2,
-                    check=False,
-                    env=utf8_env(),
-                )
-                captured = getattr(proc, "stdout", None)
-                if _isinstance(captured, (bytes, bytearray)):
-                    try:
-                        # bytes() dispatches a subclass ``__bytes__`` bomb —
-                        # RuntimeError from one escaped the except tuple
-                        # below and raised out of _load via _brew_busy.
-                        text = bytes(memoryview(captured))[:_PGREP_CAP]
-                    except _CONTROL_FLOW:
-                        raise
-                    except BaseException:
-                        text = b""
-                elif _isinstance(captured, str):
-                    # Unbound base encode: a str-subclass ``.encode`` bomb
-                    # cannot fire.
-                    text = str.encode(captured, "utf-8", "replace")[:_PGREP_CAP]
-                else:
-                    # Live path: stdout is the TemporaryFile, not a buffer
-                    # on the CompletedProcess.  Treating the file object as
-                    # empty made every real pgrep look idle.
-                    try:
-                        out.seek(0)
-                        text = out.read(_PGREP_CAP)
-                    except OSError:
-                        text = b""
+            proc = subprocess.run(
+                ["/usr/bin/pgrep", "-f", pattern],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+                env=utf8_env(),
+            )
+            captured = getattr(proc, "stdout", None)
+            if _isinstance(captured, (bytes, bytearray)):
+                try:
+                    # bytes() dispatches a subclass ``__bytes__`` bomb —
+                    # RuntimeError from one escaped the except tuple
+                    # below and raised out of _load via _brew_busy.
+                    text = bytes(memoryview(captured))[:_PGREP_CAP]
+                except _CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    text = b""
+            elif _isinstance(captured, str):
+                # Unbound base encode: a str-subclass ``.encode`` bomb
+                # cannot fire.
+                text = str.encode(captured, "utf-8", "replace")[:_PGREP_CAP]
+            else:
+                text = b""
         except _CONTROL_FLOW:
             raise
         except BaseException:

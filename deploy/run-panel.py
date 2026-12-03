@@ -22,6 +22,9 @@ def _append(name: str) -> int:
     else:
         candidate = os.path.realpath(os.path.expanduser(f"~/Library/Logs/{name}"))
     try:
+        parent = os.path.dirname(candidate)
+        if parent:
+            os.makedirs(parent, mode=0o755, exist_ok=True)
         return os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     except OSError:
         fallback = os.path.join(tempfile.gettempdir(), name)
@@ -41,10 +44,23 @@ def _append(name: str) -> int:
 def main() -> None:
     out = _append("serverhub.out.log")
     err = _append("serverhub.err.log")
-    os.dup2(out, 1)
-    os.dup2(err, 2)
-    os.close(out)
-    os.close(err)
+    if out == 2 and err == 1:
+        tmp = os.dup(err)
+        os.dup2(out, 1)
+        os.dup2(tmp, 2)
+        os.close(tmp)
+    elif out == 2:
+        os.dup2(out, 1)
+        os.dup2(err, 2)
+    else:
+        if out != 1:
+            os.dup2(out, 1)
+        if err != 2:
+            os.dup2(err, 2)
+    if out > 2:
+        os.close(out)
+    if err > 2 and err != out:
+        os.close(err)
     os.execv(sys.executable, [sys.executable, "-B", APP])
 
 

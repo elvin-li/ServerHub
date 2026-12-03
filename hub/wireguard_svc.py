@@ -1482,19 +1482,42 @@ def _set_aside_unreadable_registry() -> bool:
         return True
     target = REGISTRY_PATH.with_name(f"{REGISTRY_PATH.name}.unreadable-{_now()}")
     fd = -1
+    created = False
     try:
-        src = os.open(REGISTRY_PATH, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        src = os.open(
+            REGISTRY_PATH,
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(
+                target,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            created = True
             while True:
                 chunk = os.read(src, 1 << 16)
                 if not chunk:
                     break
-                os.write(fd, chunk)
+                view = memoryview(chunk)
+                written = 0
+                while written < len(view):
+                    written += os.write(fd, view[written:])
             os.fsync(fd)
         finally:
             os.close(src)
     except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = -1
+        if created:
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
         return False
     finally:
         if fd >= 0:

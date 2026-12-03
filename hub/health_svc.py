@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 
-from hub.config import override
+from hub.config import cfg, override
 from hub.docker_cli import engine_up
 from hub.launchd_cache import running_labels as launchd_running_labels
 from hub.nginx_svc import overview as nginx_overview, test_config as nginx_test
@@ -506,8 +506,21 @@ def _label_set(labels) -> frozenset:
     return frozenset(out)
 
 
+def _is_apple_engine() -> bool:
+    try:
+        raw = _mapping_get(cfg(), "settings")
+        return _mapping_get(raw, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+
+
 def _engine_up() -> bool:
     try:
+        if _is_apple_engine():
+            from hub import apple_container
+            return apple_container.inventory("containers") is not None
         return bool(engine_up())
     except _CONTROL_FLOW:
         raise
@@ -1187,14 +1200,23 @@ def _collect_checks() -> dict:
     # re-checks and KeepAlive warnings through their per-row guards.
     running_labels = _label_set(running_labels)
 
-    # OrbStack / docker
-    checks.append(_check(
-        "orbstack", "OrbStack / Docker engine",
-        "error", eng,
-        "engine running" if eng else "engine not running",
-        "Start OrbStack from the Services page, or open -a OrbStack" if not eng else "",
-        _keys("orbstack_name", "orbstack_up" if eng else "orbstack_down", "orbstack_fix"),
-    ))
+    # Container engine (Apple Container or OrbStack / Docker)
+    if _is_apple_engine():
+        checks.append(_check(
+            "orbstack", "Container engine",
+            "error", eng,
+            "engine running" if eng else "Apple container is unavailable",
+            "container system start" if not eng else "",
+            _keys("immich_engine_name", "orbstack_up" if eng else "immich_engine_apple"),
+        ))
+    else:
+        checks.append(_check(
+            "orbstack", "OrbStack / Docker engine",
+            "error", eng,
+            "engine running" if eng else "engine not running",
+            "Start OrbStack from the Services page, or open -a OrbStack" if not eng else "",
+            _keys("orbstack_name", "orbstack_up" if eng else "orbstack_down", "orbstack_fix"),
+        ))
 
     # nginx system
     checks.extend(_as_checks(nginx_checks))

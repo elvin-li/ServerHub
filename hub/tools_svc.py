@@ -399,8 +399,54 @@ def _docker_gone(rc: int, out: str, err: str) -> bool:
     return suspicious and not _safe_flag(engine_up(force=True))
 
 
+def _is_apple_engine() -> bool:
+    try:
+        from hub.config import cfg
+        raw_settings = cfg().get("settings")
+        return _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False
+
+
+def _fmt_df_bytes(val) -> str:
+    try:
+        n = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return "0B"
+    if n <= 0 or not math.isfinite(n):
+        return "0B"
+    for unit, scale in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= scale:
+            return f"{n / scale:.2f}{unit}"
+    return f"{int(n)}B"
+
+
+def _apple_df() -> dict:
+    from hub import apple_container
+    data = apple_container.read("system", "df")
+    if not _isinst(data, dict):
+        return {"engine_up": False, "raw": "", "lines": []}
+    lines = []
+    for key, label in (("images", "Images"), ("containers", "Containers"), ("volumes", "Local Volumes")):
+        sec = data.get(key)
+        if not _isinst(sec, dict):
+            continue
+        lines.append({
+            "type": label,
+            "total": str(sec.get("total", 0)),
+            "active": str(sec.get("active", 0)),
+            "size": _fmt_df_bytes(sec.get("sizeInBytes", 0)),
+            "reclaimable": _fmt_df_bytes(sec.get("reclaimable", 0)),
+        })
+    return {"engine_up": True, "raw": "", "lines": lines}
+
+
 @ttl_memo(_DOCKER_DF_TTL)
 def _docker_df_cached() -> dict:
+    if _is_apple_engine():
+        return _apple_df()
     # _safe_flag: ``engine_up()`` is a cross-module read and these three
     # docker views trusted its bool contract wholesale — a leftover
     # ``__bool__`` bomb answer used to raise out of the bare ``if not`` and
@@ -508,6 +554,29 @@ docker_disk_usage._cache = _docker_df_cached._cache  # type: ignore[attr-defined
 
 
 def container_sizes() -> list:
+    if _is_apple_engine():
+        from hub import apple_container
+        inv = apple_container.inventory("containers") or []
+        stats = apple_container.read("stats", "--no-stream")
+        mem_by_id = {}
+        if _isinst(stats, list):
+            for s in stats:
+                if _isinst(s, dict) and _isinst(s.get("id"), str):
+                    mem_by_id[s["id"]] = _fmt_df_bytes(s.get("memoryUsageBytes", 0))
+        out_items = []
+        for row in inv:
+            if not _isinst(row, dict) or not row.get("name"):
+                continue
+            name = _as_text(row.get("name"))
+            lim = _fmt_df_bytes(row.get("memory", 0))
+            used = mem_by_id.get(name)
+            out_items.append({
+                "name": name,
+                "size": f"{used} / {lim}" if used else lim,
+                "image": _as_text(row.get("image") or ""),
+                "status": _as_text(row.get("state") or ""),
+            })
+        return out_items
     # _safe_flag: same cross-module ``__bool__``-bomb guard as
     # docker_disk_usage above.
     if not _safe_flag(engine_up()):
@@ -542,6 +611,42 @@ def docker_prune(what: str = "dangling", confirm: bool = False) -> dict:
     """
     if not confirm:
         return soft_fail("tools.confirm_required")
+    if _is_apple_engine():
+        from hub import apple_container
+        allowed = ("dangling", "build", "volumes", "all_unused")
+        if not _isinst(what, str):
+            out = soft_fail("tools.bad_prune", what="")
+            out["allowed"] = list(allowed)
+            return out
+        what_clean = (what or "dangling").strip().lower()
+        if what_clean not in allowed:
+            out = soft_fail("tools.bad_prune", what=what_clean)
+            out["allowed"] = list(allowed)
+            return out
+        if apple_container.inventory("containers") is None:
+            return soft_fail("container.engine_down")
+        apple_batches = {
+            "dangling": [("image", "prune")],
+            "build": [("builder", "delete")],
+            "volumes": [("volume", "prune")],
+            "all_unused": [("prune",), ("image", "prune", "--all"), ("volume", "prune"), ("network", "prune")],
+        }
+        msgs = []
+        ok_all = True
+        for sub in apple_batches[what_clean]:
+            rc_a, out_a = apple_container.run(*sub, timeout=180)
+            if rc_a != 0:
+                ok_all = False
+            if out_a and out_a.strip():
+                msgs.append(out_a.strip())
+        apple_container.invalidate()
+        docker_disk_usage.invalidate()
+        return {
+            "ok": ok_all,
+            "what": what_clean,
+            "message": "\n".join(msgs)[:2000] or ("done" if ok_all else "failed"),
+            "df": docker_disk_usage() if ok_all else None,
+        }
     # _safe_flag: same cross-module ``__bool__``-bomb guard as
     # docker_disk_usage above — the bomb becomes the coded engine-down
     # soft-fail, never a raw 500.
@@ -647,6 +752,10 @@ def diagnostics() -> dict:
         # Kept as one unit so the `if eng` guard is preserved exactly; `engine_up`
         # is itself cached and single-flighted, so asking here costs nothing.
         try:
+            if _is_apple_engine():
+                from hub import apple_container
+                eng = apple_container.inventory("containers") is not None
+                return eng, (docker_disk_usage() if eng else {})
             eng = engine_up()
             return eng, (docker_disk_usage() if eng else {})
         except _CONTROL_FLOW:
@@ -1508,6 +1617,13 @@ def _github_get_json(path: str):
             raise
         except BaseException:
             body = b""
+        finally:
+            close = getattr(exc, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except BaseException:
+                    pass
         raise RuntimeError(_as_text(body[:200]) or f"HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
         raise RuntimeError(_as_text(exc)[:200] or "unreachable") from exc

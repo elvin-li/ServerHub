@@ -1067,6 +1067,7 @@ def _append_history(record: dict) -> None:
                     _jsonable(history) if _isa(history, list) else [],
                     indent=2, ensure_ascii=False, allow_nan=False,
                 ).encode("utf-8"),
+                fsync=False,
             )
         except (OSError, TypeError, ValueError, RecursionError):
             # RecursionError: leftover nested SMART history after _jsonable is

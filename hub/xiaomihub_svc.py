@@ -173,14 +173,18 @@ def status(*, force: bool = False) -> dict:
         role = ""
 
     lan_host = host_ip()
-    geek_ok = bool(
-        port_open(18086, host=lan_host, timeout=0.3)
-        or port_open(18086, host="127.0.0.1", timeout=0.3)
-    )
-    luci_ok = bool(
-        port_open(18088, host=lan_host, timeout=0.3)
-        or port_open(18088, host="127.0.0.1", timeout=0.3)
-    )
+    if ct_running or hostd["running"]:
+        geek_ok = bool(
+            port_open(18086, host="127.0.0.1", timeout=0.3)
+            or port_open(18086, host=lan_host, timeout=0.3)
+        )
+        luci_ok = bool(
+            port_open(18088, host="127.0.0.1", timeout=0.3)
+            or port_open(18088, host=lan_host, timeout=0.3)
+        )
+    else:
+        geek_ok = False
+        luci_ok = False
 
     primary_ip = primary.get("ip") if isinstance(primary, dict) else None
     if not engine_up:
