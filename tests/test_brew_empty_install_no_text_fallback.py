@@ -60,6 +60,20 @@ class EmptyInstallTests(unittest.TestCase):
         # Before: (1, 3) -- one JSON run, then a text run on every call.
         self.assertEqual(self._spawns((0, "[]", "")), (1, 0))
 
+    def test_stale_empty_answer_spawns_no_text_listing(self):
+        # After the TTL the stale-while-revalidate hit is still brew's answer.
+        self._spawns((0, "[]", ""), calls=1)
+        with brew_cache._lock:
+            brew_cache._cache["t"] = 1.0
+        text_calls = []
+        with (
+            patch.object(brew_cache, "_kick_refresh", lambda: None),
+            patch.object(brew_svc, "sh", lambda argv, **_k: text_calls.append(argv)
+                         or (0, "Name Status\n", "")),
+        ):
+            self.assertEqual(brew_svc.list_services(), [])
+        self.assertEqual(text_calls, [])
+
     def test_failed_json_read_still_tries_the_text_listing(self):
         json_runs, text_runs = self._spawns((1, "", "boom"), calls=1)
         self.assertEqual((json_runs, text_runs), (1, 1))

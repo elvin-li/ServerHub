@@ -1072,7 +1072,8 @@ def brew_services(force: bool = False) -> list[dict]:
         stale = _stale_memory()
         if stale is not None:
             _kick_refresh()
-            return stale
+            # Memory is only ever set by a publish, so an empty one is brew's.
+            return _real(stale)
         disk = _read_disk()
         if disk is not None:
             with _lock:
