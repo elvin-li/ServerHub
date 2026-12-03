@@ -1134,8 +1134,10 @@ def _disk() -> dict:
         du = shutil.disk_usage("/")
     except OSError:
         # A dying root mount used to OSError collect_light / the dashboard.
+        # None, not 0: the dashboard falls back to /api/status's disk_pct
+        # only on a missing value (``??``), so a 0 here painted "0 % used".
         return {
-            "root_pct": 0,
+            "root_pct": None,
             "root_used_gb": None,
             "root_total_gb": None,
             "root_free_gb": None,
@@ -1143,7 +1145,7 @@ def _disk() -> dict:
     total = du.total or 0
     used = du.used or 0
     free = du.free or 0
-    pct = 0
+    pct = None
     if total:
         ratio = _safe_div(used, total)
         if ratio is not None:
