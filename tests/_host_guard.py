@@ -27,6 +27,15 @@ real tool opts in with ``allow_real("pgrep")`` (context manager, also usable as 
 decorator on a test or a TestCase class).  ``SERVERHUB_TESTS_REAL_PROBES=1`` lets
 every probe run.
 
+The host resolver and the host's own services are cut off the same way
+(``SERVERHUB_TESTS_REAL_NETWORK=1`` lifts both).  ``socket.getaddrinfo`` is replaced by
+a fixed table (``_PUBLIC``: the public names the tests mention, the machine's own
+hostname, ``*.lan``); any other name is "not known", as on an offline CI host, and
+literals / ``localhost`` still go to the real call.  A connect to a loopback or LAN
+address on a port below 32768 that the test run did not bind itself (Ollama 11434,
+the panel 8086, Home Assistant 8123, Immich 2283, SMB 445, ...) is refused with
+ECONNREFUSED: nothing may reach a service that happens to run on the operator's Mac.
+
 Report mode (``SERVERHUB_TESTS_HOST_REPORT=<file>``, off by default) refuses
 nothing.  It appends one tab-separated line per real host contact to that file,
 from every process of the run: ``spawn``  (``argv[0..2]``), ``dns`` (the name
@@ -201,7 +210,141 @@ class allow_real:
         return wrapper
 
 
+#: Fixed answers for the names the suite mentions.  Public names get public
+#: addresses (the SSRF guards refuse private ones), ``*.lan`` and the machine's
+#: own name get RFC 1918 ones.  Every other name is "not known".
+_PUBLIC = {
+    "example.com": "93.184.216.34", "www.example.com": "93.184.216.34",
+    "ntfy.sh": "159.203.148.75", "hooks.slack.com": "52.85.132.100",
+    "discord.com": "162.159.135.232", "api.github.com": "140.82.112.5",
+    "github.com": "140.82.112.3", "region1.v2.argotunnel.com": "198.41.192.7",
+    "region2.v2.argotunnel.com": "198.41.200.7",
+}
+_LAN_ADDRESS = "192.168.1.50"
+_OWN_ADDRESS = "192.168.1.10"
+_real_getaddrinfo = None
+#: Loopback/LAN ports this run bound itself (``socket.bind`` audit events).
+_bound_ports: set[int] = set()
+#: Ports a test opted into with ``allow_ports``.
+_allowed_ports: dict[int, int] = {}
+#: Connects refused / names refused, for the guard's own tests.
+connects_refused: list[tuple[str, int]] = []
+names_refused: list[str] = []
+
+
+def _network_is_real() -> bool:
+    return os.environ.get("SERVERHUB_TESTS_REAL_NETWORK") == "1"
+
+
+def _table_address(name: str) -> str | None:
+    import socket
+    low = name.lower().rstrip(".")
+    if low in _PUBLIC:
+        return _PUBLIC[low]
+    if low.endswith(".example.com"):
+        return _PUBLIC["example.com"]
+    try:
+        own = socket.gethostname().lower()
+    except OSError:
+        own = ""
+    if low in (own, own + ".local", own.split(".")[0] + ".local"):
+        return _OWN_ADDRESS
+    if low.endswith(".lan"):
+        return _LAN_ADDRESS
+    return None
+
+
+def _hermetic_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    import socket
+    if _network_is_real() or host is None or host == "" or isinstance(host, (int, float)):
+        return _real_getaddrinfo(host, port, family, type, proto, flags)
+    if isinstance(host, (bytes, bytearray)):
+        try:
+            host = bytes(host).decode("ascii")
+        except UnicodeDecodeError:
+            return _real_getaddrinfo(host, port, family, type, proto, flags)
+    if not isinstance(host, str):
+        return _real_getaddrinfo(host, port, family, type, proto, flags)
+    if host == "localhost" or _is_ip_literal(host):
+        return _real_getaddrinfo(host, port, family, type, proto, flags)
+    if not host.isascii() or len(host) > 253 or "\x00" in host:
+        # Hostile spellings fail inside the real call before any lookup (idna /
+        # embedded NUL / label length) and raise the very error a test pins.
+        host.encode("idna")
+        return _real_getaddrinfo(host, port, family, type, proto, flags)
+    address = _table_address(host)
+    if _report_path:
+        _report("dns-canned" if address else "dns-unknown", host)
+    if address is None:
+        names_refused.append(host)
+        raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided, or not known")
+    if family not in (0, socket.AF_INET):
+        raise socket.gaierror(socket.EAI_ADDRFAMILY, "address family for hostname not supported")
+    try:
+        port_n = 0 if port in (None, "") else int(port)
+    except (TypeError, ValueError):
+        return _real_getaddrinfo(address, port, family, type, proto, flags)
+    kinds = [(socket.SOCK_STREAM, socket.IPPROTO_TCP), (socket.SOCK_DGRAM, socket.IPPROTO_UDP),
+             (socket.SOCK_RAW, 0)]
+    return [(socket.AF_INET, k, p, "", (address, port_n)) for k, p in kinds
+            if type in (0, k) and proto in (0, p)]
+
+
+def _hermetic_gethostbyname(host):
+    import socket
+    return _hermetic_getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+
+
+def allow_ports(*ports: int):
+    """``with allow_ports(11434):`` lets a test dial that local port for real."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        for n in ports:
+            _allowed_ports[n] = _allowed_ports.get(n, 0) + 1
+        try:
+            yield
+        finally:
+            for n in ports:
+                _allowed_ports[n] = _allowed_ports.get(n, 1) - 1
+    return cm()
+
+
+def _refuses_connect(addr) -> bool:
+    """A loopback / LAN connect to a service port this run did not bind."""
+    if _network_is_real() or not (isinstance(addr, tuple) and len(addr) >= 2):
+        return False
+    try:
+        host, port = _text(addr[0]), int(addr[1])
+    except (TypeError, ValueError):
+        return False
+    return (_is_local_address(host) and 0 < port < 32768
+            and port not in _bound_ports and not _allowed_ports.get(port))
+
+
 def _hook(event: str, args) -> None:
+    if event == "socket.bind":
+        try:
+            if isinstance(args[1], tuple) and int(args[1][1]) > 0:
+                _bound_ports.add(int(args[1][1]))
+        except Exception:
+            pass
+        return
+    if event == "socket.connect":
+        try:
+            refuse = _refuses_connect(args[1])
+        except Exception:
+            return
+        if refuse:
+            import errno
+            connects_refused.append((_text(args[1][0]), int(args[1][1])))
+            if _report_path:
+                _report("connect-refused", f"{_text(args[1][0])}:{args[1][1]}")
+            raise ConnectionRefusedError(
+                errno.ECONNREFUSED, "tests: connect to a local service refused "
+                "(use tests._host_guard.allow_ports, or run a server in the test)")
+        return
     if event == "subprocess.Popen":
         argv = args[1]
     elif event == "os.system":
@@ -328,8 +471,12 @@ def _report_hook(event: str, args) -> None:
             addr = args[1]
             if isinstance(addr, tuple) and addr:
                 host = _text(addr[0])
-                if _is_local_address(host):
-                    _report("connect", f"{host}:{addr[1] if len(addr) > 1 else ''}")
+                # Refused ones are reported by the guard hook; the test's own
+                # servers (ports it bound, or ephemeral ones) are not a finding.
+                if (_is_local_address(host) and not _refuses_connect(addr)
+                        and len(addr) > 1 and 0 < int(addr[1]) < 32768
+                        and int(addr[1]) not in _bound_ports):
+                    _report("connect", f"{host}:{addr[1]}")
             elif isinstance(addr, (str, bytes)):
                 _report("connect", f"unix:{_text(addr)}")
     except Exception:
@@ -354,6 +501,15 @@ def _install_report(path: str) -> None:
     sys.addaudithook(_report_hook)
 
 
+def _install_network() -> None:
+    global _real_getaddrinfo
+    import socket
+    if _real_getaddrinfo is None:
+        _real_getaddrinfo = socket.getaddrinfo
+        socket.getaddrinfo = _hermetic_getaddrinfo
+        socket.gethostbyname = _hermetic_gethostbyname
+
+
 def install() -> None:
     global _installed
     if _installed:
@@ -361,6 +517,7 @@ def install() -> None:
     report = os.environ.get(REPORT_ENV)
     if report:
         _install_report(report)
+    _install_network()
     if os.environ.get("SERVERHUB_TESTS_ALLOW_HOST_MUTATION") == "1":
         return
     sys.addaudithook(_hook)

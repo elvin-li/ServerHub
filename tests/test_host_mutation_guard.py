@@ -139,6 +139,66 @@ class HostProbeTests(unittest.TestCase):
                 self.assertFalse(_host_guard.is_host_probe(argv))
 
 
+class HostNetworkTests(unittest.TestCase):
+    """Names come from a fixed table; local service ports are not dialled."""
+
+    def test_known_names_answer_from_the_table(self):
+        import ipaddress
+        import socket
+        for name in ("example.com", "ntfy.sh", "hooks.slack.com", "region1.v2.argotunnel.com"):
+            with self.subTest(name=name):
+                infos = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
+                self.assertTrue(ipaddress.ip_address(infos[0][4][0]).is_global)
+        for name in ("ha.lan", socket.gethostname()):
+            with self.subTest(name=name):
+                infos = socket.getaddrinfo(name, None, socket.AF_INET)
+                self.assertTrue(ipaddress.ip_address(infos[0][4][0]).is_private)
+
+    def test_other_names_are_not_known_and_literals_still_work(self):
+        import socket
+        with self.assertRaises(socket.gaierror):
+            socket.getaddrinfo("nothing-is-called-this.invalid", 80)
+        self.assertEqual(socket.getaddrinfo("127.0.0.1", 80)[0][4], ("127.0.0.1", 80))
+        self.assertEqual(socket.getaddrinfo("localhost", 80, socket.AF_INET)[0][4][0], "127.0.0.1")
+
+    def test_hostile_spellings_fail_like_the_real_call(self):
+        import socket
+        for name in ("h" + chr(0xd800), "x" * 300):
+            with self.subTest(name=name[:5]):
+                with self.assertRaises(UnicodeError):
+                    socket.getaddrinfo(name, 80)
+
+    def test_a_service_port_nobody_in_this_run_bound_is_refused(self):
+        import socket
+        with socket.socket() as s:
+            with self.assertRaises(ConnectionRefusedError):
+                s.connect(("127.0.0.1", 11434))
+        self.assertIn(("127.0.0.1", 11434), _host_guard.connects_refused)
+
+    def test_a_server_the_test_binds_itself_is_reachable(self):
+        import socket
+        with socket.socket() as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            with socket.create_connection(srv.getsockname(), timeout=5):
+                pass
+
+    def test_a_fixed_low_port_the_test_binds_is_reachable_and_allow_ports_opens_one(self):
+        import socket
+        with socket.socket() as srv:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                srv.bind(("127.0.0.1", 18791))
+            except OSError:
+                self.skipTest("port 18791 is taken")
+            srv.listen(1)
+            with socket.create_connection(("127.0.0.1", 18791), timeout=5):
+                pass
+        with _host_guard.allow_ports(18792):
+            self.assertFalse(_host_guard._refuses_connect(("127.0.0.1", 18792)))
+        self.assertTrue(_host_guard._refuses_connect(("127.0.0.1", 18792)))
+
+
 class ReportModeTests(unittest.TestCase):
     """SERVERHUB_TESTS_HOST_REPORT lists real spawns, lookups and local connects."""
 
@@ -178,12 +238,12 @@ class ReportModeTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             with open(report, encoding="utf-8") as fh:
                 lines = [ln.rstrip("\n").split("\t") for ln in fh]
-        tests = {"spawn": [], "dns": [], "connect": []}
+        tests = {"spawn": [], "dns-unknown": [], "connect-refused": []}
         for kind, test, detail in lines:
             tests[kind].append((test, detail))
         self.assertIn(("__main__.T.test_real", "/usr/bin/true one two"), tests["spawn"])
-        self.assertEqual(tests["dns"], [("__main__.T.test_real", "report-mode.invalid")])
-        self.assertEqual(tests["connect"], [("__main__.T.test_real", "127.0.0.1:9")])
+        self.assertEqual(tests["dns-unknown"], [("__main__.T.test_real", "report-mode.invalid")])
+        self.assertEqual(tests["connect-refused"], [("__main__.T.test_real", "127.0.0.1:9")])
 
     @unittest.skipIf(os.environ.get(_host_guard.REPORT_ENV), "this run is in report mode")
     def test_off_by_default(self):
