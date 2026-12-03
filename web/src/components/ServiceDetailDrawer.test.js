@@ -205,3 +205,27 @@ describe('actions and dismissal', () => {
     expect(document.body.style.overflow).toBe('')
   })
 })
+
+describe('override editor vs background re-read', () => {
+  it('keeps an unsaved edit when the same service is re-read', async () => {
+    const w = mountDrawer({ canManage: true })
+    await w.findAll('.form-grid input')[0].setValue('Typing a name')
+    // The parent re-reads the detail 1.2s after a drawer action.
+    await w.setProps({ service: { ...launchdService, state: 'warn' } })
+    await nextTick()
+    expect(w.findAll('.form-grid input')[0].element.value).toBe('Typing a name')
+    w.unmount()
+  })
+
+  it('still follows the re-read when nothing was edited, and on another service', async () => {
+    const w = mountDrawer({ canManage: true })
+    await w.setProps({ service: { ...launchdService, name: 'Server name' } })
+    await nextTick()
+    expect(w.findAll('.form-grid input')[0].element.value).toBe('Server name')
+    await w.findAll('.form-grid input')[0].setValue('Edited')
+    await w.setProps({ service: { ...launchdService, id: 'com.other', name: 'Other' } })
+    await nextTick()
+    expect(w.findAll('.form-grid input')[0].element.value).toBe('Other')
+    w.unmount()
+  })
+})

@@ -97,7 +97,7 @@ describe('Compose leave-guards', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 
-  it('drops busy when Refresh bumps stacksGeneration during a run', async () => {
+  it('drops busy and still reports the run when Refresh bumps stacksGeneration during it', async () => {
     const toast = vi.fn()
     let resolveRun
     api.runStack.mockImplementation(() => new Promise((resolve) => { resolveRun = resolve }))
@@ -109,7 +109,7 @@ describe('Compose leave-guards', () => {
     await flushPromises()
     resolveRun({ ok: true, message: 'started' })
     await flushPromises()
-    expect(toast).not.toHaveBeenCalled()
+    expect(toast).toHaveBeenCalledWith('🚀 started')
     expect(wrapper.findAll('button').find((b) => b.text() === 'compose.up').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
