@@ -8,7 +8,7 @@ import re
 
 from hub import cli_args
 from hub.errors import api_error
-from hub.brew_cache import brew_services_list, invalidate_brew_services
+from hub.brew_cache import RealEmpty, brew_services_list, invalidate_brew_services
 from hub.status import invalidate_status
 from hub.util import run_capped, sh
 
@@ -436,6 +436,10 @@ def list_services() -> list:
         raise
     except BaseException:
         data = []
+    if type(data) is RealEmpty:
+        # brew answered and has no services: the text listing would say the
+        # same after another ~1.2 s spawn.
+        return []
     rows = []
     # Guarded isinstance: a leftover snapshot object whose ``__class__``
     # property raises used to blow this gate — it runs outside the try
