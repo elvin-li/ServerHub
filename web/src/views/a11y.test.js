@@ -3835,7 +3835,7 @@ describe('leftover Infinity interpolations', () => {
     expect(sigs).not.toMatch(/\{\{\s*row\.slug\s*\}\}/)
     expect(sigs).toMatch(/finiteText\(recGet\(row, 'slug'\)\)/)
     expect(sigs).not.toMatch(/\{\{\s*row\.category\s*\}\}/)
-    expect(sigs).toMatch(/finiteText\(recGet\(row, 'category'\)\)/)
+    expect(sigs).toMatch(/finiteText\(rowText\(row, 'category'\)\)/)
     expect(sigs).not.toMatch(/toast\(`❌ \$\{e\.message \|\| e\}`\)/)
     expect(sigs).not.toMatch(/toast\(`❌ \$\{err\.message \|\| err\}`\)/)
     expect(sigs).toMatch(/toast\('❌ ' \+ finiteText\(e\.message \|\| e\)\)/)

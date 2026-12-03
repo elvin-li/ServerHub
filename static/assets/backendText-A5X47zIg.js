@@ -1,1 +1,0 @@
-import{r,c as o}from"./index-c5U2I9dI.js";function i(a,c=t=>t){return(t,n)=>{const e=r(t,`${n}_key`);if(typeof e=="string"&&e){const s=a(e,o(r(t,"params")));if(s!==e)return s}return c(r(t,n))}}export{i as b};

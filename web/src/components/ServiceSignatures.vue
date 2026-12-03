@@ -26,9 +26,9 @@
             <td>
               <strong>{{ finiteText(recGet(row, 'name')) }}</strong>
               <div class="mono sub-line">{{ finiteText(recGet(row, 'slug')) }}</div>
-              <div class="show-m sub">{{ finiteText(recGet(row, 'category')) }} · {{ fmtPorts(recGet(row, 'ports')) }}</div>
+              <div class="show-m sub">{{ finiteText(rowText(row, 'category')) }} · {{ fmtPorts(recGet(row, 'ports')) }}</div>
             </td>
-            <td class="col-hide-m">{{ finiteText(recGet(row, 'category')) }}</td>
+            <td class="col-hide-m">{{ finiteText(rowText(row, 'category')) }}</td>
             <td class="col-hide-m mono">{{ fmtPorts(recGet(row, 'ports')) }}</td>
             <td class="row-btns">
               <button type="button" class="tiny" :disabled="busy" @click="startEdit(row)">{{ t('common.edit') }}</button>
@@ -88,10 +88,14 @@ import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { forgetServiceSignature, getServiceSignatures, upsertServiceSignature } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, recGet } from '../lib/finite'
+import { backendText } from '../lib/backendText'
 import LoadFailure from './LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+// Built-in category names arrive with a dictionary key (`category_key`); an
+// operator's own category has none and is shown as typed.
+const rowText = backendText(t)
 
 const rows = ref([])
 const builtinCount = ref(0)

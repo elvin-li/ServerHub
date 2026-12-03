@@ -39,6 +39,33 @@ def _isinst(value, types) -> bool:
         return False
 
 
+#: Dictionary key of each category name the library ships.  The English name
+#: stays in ``category`` (it is also what an operator's own rule is filed under);
+#: ``category_key`` lets the SPA show it in the panel language.  A category an
+#: operator typed has no entry and is shown as typed.
+_CATEGORY_KEYS = {
+    "Databases": "svcsig.cat_databases",
+    "Messaging": "svcsig.cat_messaging",
+    "Web Servers": "svcsig.cat_web_servers",
+    "Media": "svcsig.cat_media",
+    "Downloads": "svcsig.cat_downloads",
+    "Home Automation": "svcsig.cat_home_automation",
+    "Monitoring": "svcsig.cat_monitoring",
+    "Dev Tools": "svcsig.cat_dev_tools",
+    "Storage": "svcsig.cat_storage",
+    "Network": "svcsig.cat_network",
+    "AI": "svcsig.cat_ai",
+    "Panels": "svcsig.cat_panels",
+    "Runtimes": "svcsig.cat_runtimes",
+    "Custom": "svcsig.cat_custom",
+}
+
+
+def category_key(category) -> str | None:
+    """Dictionary key of a built-in category name, else None."""
+    return _CATEGORY_KEYS.get(category) if _isinst(category, str) else None
+
+
 #: One signature per known service.
 #:   procs: lowercase process-name tokens.  Matched exact or by prefix in
 #:          either direction, because `lsof` truncates COMMAND (e.g. a
@@ -308,9 +335,18 @@ def _hit(sig: dict, confidence: str) -> dict:
         "category": sig["category"], "http": sig.get("http"),
         "confidence": confidence,
     }
+    with_category_key(out)
     if sig.get("brew"):
         out["brew"] = sig["brew"]
     return out
+
+
+def with_category_key(row: dict) -> dict:
+    """Add ``category_key`` to *row* when its category is a built-in name."""
+    key = category_key(row.get("category"))
+    if key:
+        row["category_key"] = key
+    return row
 
 
 def image_basename(image: str) -> str:
@@ -406,10 +442,10 @@ def identify(
     runtime = _RUNTIMES.get(low) or _RUNTIMES.get(img)
     if runtime:
         slug = low if low in _RUNTIMES else img
-        return {
+        return with_category_key({
             "slug": slug, "name": runtime, "category": "Runtimes",
             "http": None, "confidence": "runtime",
-        }
+        })
     return None
 
 

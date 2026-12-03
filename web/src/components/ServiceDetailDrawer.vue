@@ -91,7 +91,7 @@
         <div v-if="sig" class="hint-line">
           {{ t('services.identified_as', {
             name: finiteText(recGet(sig, 'name')),
-            category: finiteText(recGet(sig, 'category')),
+            category: finiteText(rowText(sig, 'category')),
           }) }}
           <span v-if="recGet(sig, 'confidence') !== 'high'">({{ t('services.identified_guess') }})</span>
         </div>
@@ -205,10 +205,12 @@ import { copyToClipboard } from '../lib/clipboard'
 import { useDismissable } from '../composables/useDismissable'
 import { asArray, asRecord, finiteText, hrefText, jsonText, recGet } from '../lib/finite.js'
 import { portOf, serviceLabels, signatureOf, stateChipClass } from '../lib/serviceActions'
+import { backendText } from '../lib/backendText'
 import ServiceActions from './ServiceActions.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const rowText = backendText(t)
 const { kindLabel, stateLabel } = serviceLabels(t)
 
 const props = defineProps({

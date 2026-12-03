@@ -332,6 +332,19 @@ describe('keys the plain t(\'…\') scan cannot see', () => {
     }
   })
 
+  it('every category key the signature library ships resolves in every locale', () => {
+    // hub/service_signatures.py maps each built-in category name to a
+    // `svcsig.cat_*` dictionary key (`category_key` in the rows it returns).
+    const text = readFileSync(join(HERE, '..', '..', '..', 'hub', 'service_signatures.py'), 'utf8')
+    const keys = new Set([...text.matchAll(/"(svcsig\.cat_[a-z_]+)"/g)].map((m) => m[1]))
+    expect(keys.size).toBeGreaterThan(10)
+    for (const [name, dict] of Object.entries(DICTS)) {
+      const have = flatten(dict)
+      const missing = [...keys].filter((k) => !have.has(k)).sort()
+      expect(missing, `category keys missing from ${name}.js`).toEqual([])
+    }
+  })
+
   it('every t(`prefix${…}`) family has members in every locale', () => {
     const prefixes = new Map()
     for (const file of SOURCES) {
@@ -447,7 +460,7 @@ describe('zh-CN and ja translations', () => {
     'nginx nord ntfy ollama orbstack pid sqlite photos serverhub shadowrocket shell slack smart ' +
     'telegram top tunnel utm vite vram vue webhook wireguard wstunnel zero trust time machine url ' +
     'hdd gb fi wi s vm english chat example index catalog tools pool shared quiet upgrade error fault ' +
-    'delete machine'
+    'delete machine ai'
   ).split(' '))
 
   it('only repeat the English text for product and protocol words', () => {
