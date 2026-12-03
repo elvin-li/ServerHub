@@ -1465,14 +1465,19 @@ def _gpu() -> dict | None:
 def _uptime() -> dict:
     rc, out, _ = _sh_run(["/usr/sbin/sysctl", "-n", "kern.boottime"], timeout=3)
     hours = 0.0
+    known = False
     text = _as_text(out)
     if _rc_int(rc) == 0 and "sec =" in text:
         try:
             boot = int(text.split("sec =")[1].split(",")[0].strip())
-            hours = (time.time() - boot) / 3600 if boot else 0.0
+            if boot:
+                hours = (time.time() - boot) / 3600
+                known = True
         except (IndexError, TypeError, ValueError, OverflowError):
             hours = 0.0
-    hours = _finite_float(hours) or 0.0
+    hours = _finite_float(hours)
+    if hours is None:
+        hours, known = 0.0, False
     try:
         days = int(hours // 24)
         h = int(hours % 24)
@@ -1480,7 +1485,12 @@ def _uptime() -> dict:
     except (TypeError, ValueError, OverflowError):
         days, h, m = 0, 0, 0
         hours = 0.0
-    if days:
+    if not known:
+        # Empty, not "0m": the dashboard falls back to /api/status's uptime
+        # only on an empty text, so an unreadable kern.boottime used to show
+        # a host that had just booted.  ``uptime_hours`` keeps its 0.0.
+        text = ""
+    elif days:
         text = f"{days}d {h}h"
     elif h:
         text = f"{h}h {m}m"
