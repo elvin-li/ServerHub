@@ -1385,14 +1385,19 @@ const historyHint = computed(() => {
   const d = new Date(first * 1000).toLocaleDateString()
   return `${t('dashboard.chart_accumulating')} · ${t('dashboard.chart_earliest', { d })}`
 })
+// The heavy tick and the Screen Sharing toggles both re-read power; only the
+// newest read may land, or a tick that started before Enable put the pill
+// back to "off" after the post-enable read said "on".
+let powerGeneration = 0
 async function loadPower() {
+  const generation = ++powerGeneration
   try {
     const next = await getPower()
-    if (!dashAlive) return
+    if (!dashAlive || generation !== powerGeneration) return
     powerData.value = next
     powerLoaded.value = true
   } catch {
-    if (!dashAlive) return
+    if (!dashAlive || generation !== powerGeneration) return
     // Do NOT clear powerData. ss.running is derived from it, so on failure the
     // old value is a better answer than {} -- with {} the pill rendered "Screen
     // Sharing off" and offered an Enable button whatever the real state was, so a

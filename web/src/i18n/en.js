@@ -2502,6 +2502,9 @@ export default {
     peer_created: 'Peer created',
     peer_deleted: 'Peer revoked',
     peer_imported: 'Peer imported',
+    not_applied: 'Saved, but the running tunnel did not take the change. Press Reload config.',
+    not_applied_title: 'Change not applied to the running tunnel',
+    not_applied_hint: 'The peer change is saved in the config, but pushing it to the running interface failed, so the tunnel still uses the old peers (a revoked key still connects). Press Reload config to retry; if that fails, Restart the interface.',
     sync: 'Reload config',
     synced: 'Running interface reloaded',
     restart: 'Restart',
@@ -2546,6 +2549,8 @@ export default {
     not_ready_hint: 'Each item below is checked separately because on macOS they fail silently: the interface comes up and peers handshake, but packets go nowhere.',
     foreign_peers_title: 'These peers belong to another server',
     foreign_peers_hint: '{n} of {total} peers have no private key stored here and were not created by this panel, so they were copied from a different WireGuard server. Each client pins that server\'s public key, so none of them can complete a handshake with this Mac. Revoke them and enrol each device again.',
+    live_only_title: '{n} key(s) active on the tunnel but not in the config',
+    live_only_hint: 'The running interface still accepts these public keys although the config no longer lists them (for example a revoke whose live sync failed). Press Reload config to drop them.',
     check_installed: 'wireguard-tools',
     fix_installed: 'Install with brew',
     check_conf: 'Config file',
@@ -2751,6 +2756,9 @@ export default {
       write_failed: 'Could not write {path} — something else occupies that path; remove it and retry',
       bad_format: 'Unsupported export format: {format}',
       confirm_required: 'Revoking a peer requires explicit confirmation',
+      no_egress: 'No WAN interface to NAT through — set one in WireGuard settings or connect to a network',
+      pf_conf_unreadable: 'Could not read /etc/pf.conf',
+      pf_conf_invalid: 'The edited /etc/pf.conf would not load, so nothing was changed: {message}',
     },
     launcher: {
       browser_session_required: 'Sign in from a browser to manage the macOS app',
@@ -2793,6 +2801,7 @@ export default {
       confirm_required: 'Confirmation is required for this action',
       missing_token: '{name} cannot be blank — paste the real token from Cloudflare Zero Trust',
       missing_var: 'Missing required variable {name}',
+      bad_port: '{name} must be a host port from 1 to 65535',
       bad_var_value: '{name} may not contain line breaks',
       not_installed: 'Not installed: {id}',
       port_claimed: 'Host port {port} is already claimed by the installed stack {stack}',
@@ -2899,6 +2908,7 @@ export default {
     },
     brew: {
       bad_action: 'Unsupported brew action: {action}',
+      busy: 'Another Homebrew process is running; try again when it finishes',
       not_found: 'Homebrew is not installed',
     },
     cli: {
@@ -2916,6 +2926,9 @@ export default {
     offline: 'Cannot reach the server — check the network',
     session_expired: 'Session expired — please sign in again',
     page_error: 'Something went wrong on this page — details are in the browser console',
+    request: {
+      too_large: 'The request is too large',
+    },
     auth: {
       password_reused: 'The new password must differ from the current one',
       already_setup: 'Administrator password is already set',
@@ -2957,6 +2970,7 @@ export default {
       unsupported_fs: 'Unsupported filesystem {fs}; choose one of {choices}',
       whole_disk_only: 'Erasing a disk only applies to a whole disk (diskN)',
       invalid_device: 'Invalid device id: {device}',
+      reread_failed: 'could not re-read {device} to confirm it is the disk the page showed; try again',
       diskutil_missing: 'diskutil is missing on this host',
     },
     files: {
@@ -2981,6 +2995,7 @@ export default {
       permission_denied: 'Permission denied: {path}',
       unknown_root: 'Unknown root: {root_id}',
       upload_too_large: 'Exceeds the {max_mb}MB upload limit',
+      bad_upload_form: 'The upload could not be read — try again',
       upload_would_overwrite: 'A file named {name} already exists',
       upload_write_failed: 'The uploaded file could not be written: {error}',
     },
@@ -3016,6 +3031,7 @@ export default {
       uninstall_protected: '{id} runs this panel and cannot be uninstalled here',
       uninstall_failed: 'Could not uninstall {id}: {error}',
       uninstall_browser_session_required: 'Uninstalling {id} requires a browser session',
+      uninstall_still_loaded: '{id} is still loaded; launchctl bootout failed: {error}',
       docker_unavailable: 'Docker is not available. Install OrbStack (or Docker Desktop) or Apple container first, and make sure it is running',
       adopt_not_found: 'Service not found: {id}',
       adopt_not_auto: '{id} is not an auto-discovered service',
@@ -3028,7 +3044,7 @@ export default {
       group_rule_invalid: 'Grouping rule needs a target group and a slug of letters, digits and hyphens',
       group_rule_not_found: 'No grouping rule named {id}',
       no_logs: 'No logs for {id}',
-      bad_port: 'Port must be an integer',
+      bad_port: 'Port must be an integer from 1 to 65535',
       bad_command: 'The start/stop command contains characters that cannot be encoded',
     },
     admin: {
@@ -3078,6 +3094,7 @@ export default {
       unsupported: 'This disk does not offer SMART self-tests',
       kind_unsupported: 'This disk does not offer that self-test type',
       bad_interval: 'Unsupported schedule interval',
+      test_running: 'A self-test is already running on this disk; wait for it or abort it first',
       smartctl_missing: 'smartctl is not installed on this host. Run: brew install smartmontools',
     },
     snapshot: {
@@ -3207,6 +3224,7 @@ export default {
       invalid_id: 'invalid disk id',
       not_found: 'Disk not found: {disk}',
       diskutil_missing: 'diskutil is missing on this host',
+      reread_failed: 'could not re-read {disk} to confirm it is the disk the page showed; try again',
       identity_changed: '{disk} is no longer the disk the page showed; refresh and try again',
     },
     apps: {
@@ -3232,6 +3250,7 @@ export default {
       start_unconfirmed: 'launchd did not confirm the tunnel started; it was left loaded: {error}',
       plist_write_failed: 'could not write the tunnel LaunchAgent plist: {error}',
       no_token: 'no tunnel token saved yet',
+      token_write_failed: 'could not write the tunnel token file {path}; remove whatever occupies that path and retry',
       invalid_name: 'invalid tunnel name (letters, digits, . _ - only)',
       login_required: 'sign in to Cloudflare first',
       route_args_required: 'tunnel and hostname are required',

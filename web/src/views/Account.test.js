@@ -246,6 +246,13 @@ describe('Account leave-guards', () => {
     resolveSave({ ok: true, username: 'mom' })
     await flushPromises()
 
+    // The save landed (fields cleared, see Account.retryRace.test.js), so the
+    // button is disabled only by validation now: filling the form again must
+    // re-enable it, which a stuck savingPassword would not.
+    const again = wrapper.findAll('input[type="password"]')
+    await again[0].setValue('new-passphrase-22')
+    await again[1].setValue('newer-passphrase-33')
+    await again[2].setValue('newer-passphrase-33')
     expect(wrapper.find('.password-footer button').attributes('disabled')).toBeUndefined()
     confirmSpy.mockRestore()
     wrapper.unmount()

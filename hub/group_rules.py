@@ -228,11 +228,16 @@ def _port_list(raw) -> tuple[int, ...]:
 
 
 def _slugify(text: str, taken: set[str]) -> str:
+    # The fixed slug of a known group is only a *base*: it goes through the
+    # same taken-check as any other.  Returning it unchecked handed a second
+    # 定时任务 rule the seed's own id, so the upsert replaced the built-in
+    # rule instead of adding one, and two id-less rules shared an id.
     mapped = _GROUP_SLUGS.get(text)
     if mapped:
-        return mapped
-    compact = _SLUG_STRIP.sub("-", _utf8_text(text).strip().lower()).strip("-")[:63]
-    slug = compact if _SLUG_RE.match(compact) else "rule"
+        slug = mapped
+    else:
+        compact = _SLUG_STRIP.sub("-", _utf8_text(text).strip().lower()).strip("-")[:63]
+        slug = compact if _SLUG_RE.match(compact) else "rule"
     if slug not in taken:
         return slug
     n = 2

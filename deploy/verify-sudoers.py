@@ -50,7 +50,14 @@ def say(*args: object) -> None:
         print(*args)
 
 
-proc = subprocess.run(["sudo", "-n", "-l"], capture_output=True, text=True)
+try:
+    proc = subprocess.run(
+        ["sudo", "-n", "-l"], capture_output=True, text=True, timeout=60
+    )
+except (OSError, subprocess.TimeoutExpired) as exc:
+    # No sudo binary, or one that does not answer: a clear failure, not a traceback.
+    print(f"cannot run `sudo -n -l`: {exc}", file=sys.stderr)
+    sys.exit(1)
 if proc.returncode != 0 and not proc.stdout.strip():
     print("cannot list the sudo policy without a password prompt.", file=sys.stderr)
     print("run `sudo -v` first, or install the policy with", file=sys.stderr)

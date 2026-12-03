@@ -153,17 +153,16 @@ async function savePassword() {
   // Rotation revokes every other session of this account (epoch/hash change);
   // this browser keeps the fresh cookie set by the response.
   if (!confirm(t('settings.confirm_password_change'))) return
-  const generation = loadGeneration
   savingPassword.value = true
   try {
     await changeAuthPassword(recGet(authState, 'username'), currentPassword.value, newPassword.value)
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
     toast('✅ ' + t('settings.password_updated'))
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     // loadTwofa() (Retry) bumps loadGeneration, so a generation match
@@ -183,6 +182,10 @@ const copiedRecovery = ref(false)
 const twofaError = ref('')
 let copyTimer = 0
 let pageAlive = true
+// Sequences loadTwofa() reads only. The writes below used to compare it too,
+// so a Retry click during a password change or 2FA write dropped that reply
+// (no toast, fields left filled, one-time recovery codes never shown); a
+// write's reply is only stale once the page unmounts.
 let loadGeneration = 0
 
 async function loadTwofa() {
@@ -211,17 +214,16 @@ async function totpQrSvg(text) {
 }
 
 async function startEnroll() {
-  const generation = loadGeneration
   busy.value = true
   try {
     const r = asRecord(await enrollTotp())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     const qr = await totpQrSvg(r.otpauth_uri)
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     enrollment.value = { ...r, qrSvg: qr }
     pairingCode.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     if (pageAlive) busy.value = false
@@ -234,11 +236,10 @@ function cancelEnroll() {
 }
 
 async function confirmEnroll() {
-  const generation = loadGeneration
   busy.value = true
   try {
     const r = asRecord(await confirmTotp(pairingCode.value))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     recoveryCodes.value = asArray(r.recovery_codes)
     copiedRecovery.value = false
     enrollment.value = null
@@ -246,7 +247,7 @@ async function confirmEnroll() {
     toast('✅ ' + t('twofa.enabled_toast'))
     await loadTwofa()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     // loadTwofa() bumps loadGeneration, so a generation match would leave
@@ -257,17 +258,16 @@ async function confirmEnroll() {
 
 async function disable() {
   if (!confirm(t('twofa.disable_confirm'))) return
-  const generation = loadGeneration
   busy.value = true
   try {
     await disableTotp(actionCode.value)
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     actionCode.value = ''
     recoveryCodes.value = []
     toast('✅ ' + t('twofa.disabled_toast'))
     await loadTwofa()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     // loadTwofa() bumps loadGeneration, so a generation match would leave
@@ -278,11 +278,10 @@ async function disable() {
 
 async function regenRecovery() {
   if (!confirm(t('twofa.regen_confirm'))) return
-  const generation = loadGeneration
   busy.value = true
   try {
     const r = asRecord(await regenerateTotpRecovery(actionCode.value))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     recoveryCodes.value = asArray(r.recovery_codes)
     copiedRecovery.value = false
     actionCode.value = ''
@@ -291,7 +290,7 @@ async function regenRecovery() {
     toast('✅ ' + t('twofa.regen_toast'))
     await loadTwofa()
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     // loadTwofa() bumps loadGeneration, so a generation match would leave

@@ -536,3 +536,146 @@ describe('WireGuard non-blocking warnings', () => {
     wrapper.unmount()
   })
 })
+
+describe('WireGuard changes that did not reach the running tunnel', () => {
+  const PEER = {
+    pubkey: 'cwhX5s68aveCxaGMuNhXhxCyyMV4qhWPiYZwjrZ1nis=',
+    name: 'phone', mode: 'split', allowed_ips: '10.10.0.2/32',
+    active: false, stale: false, keepalive: '25', psk: false,
+    rx_human: '0', tx_human: '0', reissuable: true, known: true,
+  }
+
+  beforeEach(() => {
+    for (const fn of Object.values(api)) {
+      if (typeof fn?.mockReset === 'function') fn.mockReset()
+    }
+    api.wireguardPeerDownloadUrl.mockReturnValue('/download')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  const button = (wrapper, label) => wrapper.findAll('button').find((b) => b.text() === label)
+
+  it('does not claim a revoke worked when the live sync failed', async () => {
+    const { wrapper, toast } = await mountView({ running: true, peer_count: 1, peers: [PEER] })
+    api.deleteWireguardPeer.mockResolvedValue({ ok: true, pubkey: PEER.pubkey, remaining: 0, applied: false })
+    await button(wrapper, 'common.delete').trigger('click')
+    await flushPromises()
+
+    const said = toast.mock.calls.map(([text]) => text)
+    expect(said).not.toContain('✅ wg.peer_deleted')
+    expect(said).toContain('⚠️ wg.not_applied')
+    expect(wrapper.find('.wg-not-applied').exists()).toBe(true)
+    expect(wrapper.find('.wg-not-applied').text()).toContain('wg.not_applied_hint')
+  })
+
+  it('keeps the plain success toast when the change was applied', async () => {
+    const { wrapper, toast } = await mountView({ running: true, peer_count: 1, peers: [PEER] })
+    api.setWireguardPsk.mockResolvedValue({ ok: true, pubkey: PEER.pubkey, psk: 'K=', op: 'add', applied: true })
+    await button(wrapper, 'wg.psk_add').trigger('click')
+    await flushPromises()
+
+    expect(toast).toHaveBeenCalledWith('✅ wg.psk_changed')
+    expect(wrapper.find('.wg-not-applied').exists()).toBe(false)
+  })
+
+  it('flags a PSK change, an import and a batch whose live sync failed', async () => {
+    const { wrapper, toast } = await mountView({ running: true, peer_count: 1, peers: [PEER] })
+    api.setWireguardPsk.mockResolvedValue({ ok: true, pubkey: PEER.pubkey, psk: '', op: 'add', applied: false })
+    await button(wrapper, 'wg.psk_add').trigger('click')
+    await flushPromises()
+    expect(toast).not.toHaveBeenCalledWith('✅ wg.psk_changed')
+
+    api.importWireguardPeer.mockResolvedValue({ ok: true, pubkey: 'X=', ip: '10.10.0.9/32', name: '', applied: false })
+    await wrapper.find('input[placeholder="base64="]').setValue('X=')
+    await wrapper.find('input[placeholder="10.10.0.9/32"]').setValue('10.10.0.9/32')
+    await button(wrapper, 'wg.import').trigger('click')
+    await flushPromises()
+    expect(toast).not.toHaveBeenCalledWith('✅ wg.peer_imported')
+
+    api.batchAddWireguardPeers.mockResolvedValue({ ok: true, created: 2, peers: [{ applied: false }, { applied: false }] })
+    // The batch tile's button is the second "Create" on the page.
+    await wrapper.findAll('button').filter((b) => b.text() === 'wg.create')[1].trigger('click')
+    await flushPromises()
+    expect(api.importWireguardPeer).toHaveBeenCalled()
+    expect(api.batchAddWireguardPeers).toHaveBeenCalled()
+    expect(toast.mock.calls.some(([text]) => text.startsWith('✅ wg.batch_created'))).toBe(false)
+    expect(toast.mock.calls.filter(([text]) => text === '⚠️ wg.not_applied')).toHaveLength(3)
+  })
+
+  it('clears the hint after a successful reload of the running config', async () => {
+    const { wrapper } = await mountView({ running: true, peer_count: 1, peers: [PEER] })
+    api.deleteWireguardPeer.mockResolvedValue({ ok: true, pubkey: PEER.pubkey, remaining: 0, applied: false })
+    await button(wrapper, 'common.delete').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.wg-not-applied').exists()).toBe(true)
+
+    api.syncWireguard.mockResolvedValue({ ok: true, applied: true, device: 'utun5' })
+    await wrapper.find('.wg-not-applied button.primary').trigger('click')
+    await flushPromises()
+    expect(api.syncWireguard).toHaveBeenCalled()
+    expect(wrapper.find('.wg-not-applied').exists()).toBe(false)
+  })
+
+  it('keeps the hint when the reload itself fails', async () => {
+    const { wrapper } = await mountView({ running: true, peer_count: 1, peers: [PEER] })
+    api.deleteWireguardPeer.mockResolvedValue({ ok: true, pubkey: PEER.pubkey, remaining: 0, applied: false })
+    await button(wrapper, 'common.delete').trigger('click')
+    await flushPromises()
+
+    api.syncWireguard.mockRejectedValue(new Error('wg syncconf failed'))
+    await wrapper.find('.wg-not-applied button.primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.wg-not-applied').exists()).toBe(true)
+  })
+
+  it('lists keys the running tunnel holds that the config no longer has', async () => {
+    const { wrapper } = await mountView({
+      running: true,
+      live_only: ['Orpt/ZFGi6y2QTZ/fGd+iW0ZAHvZzIGbN5yLkcOnth0=', 'cwhX5s68aveCxaGMuNhXhxCyyMV4qhWPiYZwjrZ1nis='],
+      live_only_count: 2,
+    })
+    const box = wrapper.find('.wg-live-only')
+    expect(box.exists()).toBe(true)
+    expect(box.text()).toContain('wg.live_only_title')
+    expect(box.text()).toContain('wg.live_only_hint')
+    expect(box.findAll('li')).toHaveLength(2)
+    expect(box.text()).toContain('Orpt/ZFGi6y2QTZ/')
+    api.syncWireguard.mockResolvedValue({ ok: true, applied: true })
+    await box.find('button').trigger('click')
+    await flushPromises()
+    expect(api.syncWireguard).toHaveBeenCalled()
+  })
+
+  it('shows no live-only box when the answer has none or a junk value', async () => {
+    for (const value of [[], undefined, 'junk', { 0: 'x' }]) {
+      const { wrapper } = await mountView({ running: true, live_only: value })
+      expect(wrapper.find('.wg-live-only').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+})
+
+describe('WireGuard failed interface actions', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api)) {
+      if (typeof fn?.mockReset === 'function') fn.mockReset()
+    }
+    api.wireguardPeerDownloadUrl.mockReturnValue('/download')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  it('re-reads the state after a restart that failed part-way', async () => {
+    const { wrapper, toast } = await mountView({ running: true })
+    expect(wrapper.text()).toContain('wg.tunnel_running')
+    // The restart stopped the tunnel and `up` failed: the server now says stopped.
+    api.getWireguard.mockResolvedValue(status({ running: false }))
+    api.controlWireguardInterface.mockRejectedValue(
+      new Error('the interface was stopped but did not come back up: timeout'),
+    )
+    await wrapper.find('button.wg-restart').trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('❌ the interface was stopped but did not come back up: timeout')
+    expect(wrapper.text()).toContain('wg.tunnel_stopped')
+    expect(wrapper.find('button.wg-start').exists()).toBe(true)
+  })
+})

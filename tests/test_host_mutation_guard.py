@@ -81,3 +81,82 @@ class ClassifierTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignalGuardTests(unittest.TestCase):
+    """``os.kill`` reaches the host without any spawn: cloudflared stop()
+    SIGTERMs every ``cloudflared ... tunnel`` pid in the real ps table."""
+
+    def test_a_signal_to_a_foreign_process_is_refused(self):
+        import signal
+        before = len(_host_guard.refused)
+        # pid 1 (launchd/init) is never ours; SIGCONT is harmless even if the
+        # guard were missing, and an unprivileged user gets EPERM anyway, so
+        # the assertion is on the guard's own record.
+        with self.assertRaises(PermissionError) as ctx:
+            os.kill(1, signal.SIGCONT)
+        self.assertIn("refused host-mutating signal", str(ctx.exception))
+        self.assertEqual(_host_guard.refused[before:], [("os.kill", "1", str(int(signal.SIGCONT)))])
+
+    def test_kill_minus_one_is_refused(self):
+        import signal
+        self.assertEqual(_host_guard._signal_refused("os.kill", (-1, signal.SIGTERM)),
+                         ("os.kill", "-1", str(int(signal.SIGTERM))))
+
+    def test_existence_probe_is_allowed(self):
+        # Signal 0 only checks the pid, so the guard never refuses it.
+        self.assertIsNone(_host_guard._signal_refused("os.kill", (1, 0)))
+        os.kill(os.getpid(), 0)
+
+    def test_own_child_in_a_new_session_can_be_signalled(self):
+        import signal
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            os.kill(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=10), -signal.SIGTERM)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_own_child_group_can_be_signalled(self):
+        import signal
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=10), -signal.SIGTERM)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_a_vanished_pid_is_left_to_fail_on_its_own(self):
+        import signal
+        proc = subprocess.Popen(["true"])
+        proc.wait()
+        with self.assertRaises(ProcessLookupError):
+            os.kill(proc.pid, signal.SIGTERM)
+
+    def test_the_cloudflared_stop_cannot_signal_a_host_tunnel(self):
+        """A stop() test that forgets to stub the ps table must not SIGTERM a
+        tunnel this suite did not start (pid 1 stands in for it)."""
+        from hub import cloudflared_svc
+        with mock.patch.object(cloudflared_svc, "_launchctl_bootout"), \
+                mock.patch.object(cloudflared_svc, "ps_pid_commands",
+                                  return_value=[(1, "/opt/homebrew/bin/cloudflared tunnel run")]), \
+                mock.patch.object(cloudflared_svc, "_is_running", return_value=False), \
+                mock.patch.object(cloudflared_svc.time, "sleep"):
+            before = len(_host_guard.refused)
+            cloudflared_svc.stop()
+        self.assertEqual(_host_guard.refused[before:][0][:2], ("os.kill", "1"))
+
+    def test_an_ancestor_outside_our_group_is_not_ours(self):
+        grandparent = _host_guard._parent_of(os.getppid())
+        if not grandparent or grandparent <= 1:
+            self.skipTest("no parent information on this platform")
+        try:
+            if os.getpgid(grandparent) == os.getpgrp():
+                self.skipTest("the runner shares its group with its grandparent")
+        except OSError:
+            self.skipTest("grandparent not inspectable")
+        self.assertFalse(_host_guard._ours(grandparent))

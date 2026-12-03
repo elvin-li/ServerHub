@@ -50,6 +50,12 @@ def _require_session_user(request: Request) -> str:
     return auth.request_username(request)
 
 
+def _account_bucket(username: str) -> str:
+    """Per-account code-guess bucket shared by every route that checks a code
+    against the account's real secret (sign-in step, disable, recovery)."""
+    return f"totp-account:{username}"
+
+
 def _check_rate(client: str) -> None:
     allowed, retry = auth.login_allowed(client)
     if not allowed:
@@ -94,7 +100,7 @@ def totp_verify(body: TotpVerifyBody, request: Request, response: Response):
     # pending tokens at will and spread code guesses over many source
     # addresses, so the per-client bucket alone never fills.  Only someone
     # past the password step can spend this one.
-    account_bucket = f"totp-account:{username}"
+    account_bucket = _account_bucket(username)
     _check_rate(account_bucket)
     method = twofa_svc.verify_second_factor(username, body.code)
     if method is None:
@@ -206,6 +212,10 @@ def totp_disable(body: TotpCodeBody, request: Request, response: Response):
     _check_rate(client)
     if not twofa_svc.enabled(username):
         raise api_error("auth.totp_not_enabled")
+    # Same account bucket as the sign-in step: a stolen cookie replayed from
+    # many addresses must not get unlimited guesses at stripping 2FA.
+    account_bucket = _account_bucket(username)
+    _check_rate(account_bucket)
     method = twofa_svc.verify_second_factor(username, body.code)
     if method is None:
         audit.record(
@@ -216,6 +226,7 @@ def totp_disable(body: TotpCodeBody, request: Request, response: Response):
             reason="bad_code",
         )
         raise api_error("auth.bad_totp")
+    auth.clear_login_failures(account_bucket)
     twofa_svc.disable(username)
     # Same revocation logic as enabling: the credential requirements changed,
     # so no session issued under the old ones survives.  Best effort, same
@@ -246,9 +257,13 @@ def totp_regenerate_recovery(body: TotpCodeBody, request: Request):
     _check_rate(client)
     if not twofa_svc.enabled(username):
         raise api_error("auth.totp_not_enabled")
+    # Account bucket: fresh recovery codes are a persistent second factor.
+    account_bucket = _account_bucket(username)
+    _check_rate(account_bucket)
     method = twofa_svc.verify_second_factor(username, body.code)
     if method is None:
         raise api_error("auth.bad_totp")
+    auth.clear_login_failures(account_bucket)
     try:
         codes = twofa_svc.regenerate_recovery(username)
     except twofa_svc.NotEnabled:

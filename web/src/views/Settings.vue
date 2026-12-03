@@ -1416,11 +1416,24 @@ function switchTab(id) {
   applyTab(next)
 }
 
+// Each tab loader sequences its own reads. They used to compare the counter
+// that load() (Reload, or a save that reloads) bumps, so a Reload while a
+// tab's read was in flight dropped that reply and left the tab on "Loading…"
+// until the operator switched tabs.
+const readGenerations = Object.create(null)
+function beginRead(key) {
+  readGenerations[key] = (readGenerations[key] || 0) + 1
+  return readGenerations[key]
+}
+function readCurrent(key, generation) {
+  return pageAlive && readGenerations[key] === generation
+}
+
 async function loadSysBundle() {
-  const generation = loadGeneration
+  const generation = beginRead('sysBundle')
   try {
     const next = asRecord(await getSystemSettings())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('sysBundle', generation)) return
     sysBundle.value = next
     sysBundleError.value = ''
     const power = asRecord(next.power)
@@ -1432,7 +1445,7 @@ async function loadSysBundle() {
       womp: p.womp ?? sysBundle.value?.power?.womp ?? 1,
     }
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('sysBundle', generation)) return
     sysBundleError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
   }
@@ -1518,9 +1531,10 @@ async function runDiagnostics() {
 // getSettings(). Report the failure instead -- the local change is still applied,
 // so the message says it was not saved rather than that it did not work.
 function persistUi(patch) {
-  const generation = loadGeneration
+  // Only leaving the page makes this failure moot; a Reload in between must
+  // not hide that the appearance choice was not saved.
   putSettings({ ui: patch }).catch(e => {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!pageAlive) return
     toast('❌ ' + t('appearance.save_server_failed', { error: finiteText(e.message || e) }))
   })
 }
@@ -1572,10 +1586,10 @@ async function syncUiToServer() {
 }
 
 async function loadIdentity() {
-  const generation = loadGeneration
+  const generation = beginRead('identity')
   try {
     const next = asRecord(await getIdentity())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('identity', generation)) return
     identity.value = next
     identityForm.value = {
       computer_name: next.computer_name || '',
@@ -1585,7 +1599,7 @@ async function loadIdentity() {
     identityLoaded.value = true
     identityError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('identity', generation)) return
     identityLoaded.value = false
     identityError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
@@ -1619,14 +1633,14 @@ async function saveIdentity() {
 }
 
 async function loadDockerInfo() {
-  const generation = loadGeneration
+  const generation = beginRead('docker')
   try {
     const next = asRecord(await getDockerInfo())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('docker', generation)) return
     dockerInfo.value = next
     dockerError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('docker', generation)) return
     // The tab's fallback branch renders "Loading…" whenever dockerInfo is null,
     // so swallowing this left the panel claiming it was still loading forever —
     // and the Refresh button lives inside the loaded branch, so there was no way
@@ -1921,14 +1935,14 @@ async function savePassword() {
 // ── two-factor (TOTP) ────────────────────────────────────────────────────────
 
 async function loadTwofa() {
-  const generation = loadGeneration
+  const generation = beginRead('twofa')
   try {
     const next = await getTotpStatus()
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('twofa', generation)) return
     twofa.value = next
     twofaError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('twofa', generation)) return
     twofa.value = null
     twofaError.value = finiteText(e.message || String(e), '')
   }
@@ -2057,14 +2071,14 @@ async function copyRecoveryCodes() {
 // ── API keys ─────────────────────────────────────────────────────────────────
 
 async function loadApiKeys() {
-  const generation = loadGeneration
+  const generation = beginRead('apiKeys')
   try {
     const next = await listApiKeys()
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('apiKeys', generation)) return
     apiKeys.value = next.keys || []
     apiKeysError.value = ''
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('apiKeys', generation)) return
     apiKeysError.value = finiteText(e.message || String(e), '')
   }
 }
@@ -2199,10 +2213,10 @@ async function saveTerminal() {
 }
 
 async function loadUps() {
-  const generation = loadGeneration
+  const generation = beginRead('ups')
   try {
     const next = asRecord(await getUps())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('ups', generation)) return
     upsInfo.value = next
     upsError.value = ''
     const settings = asRecord(next.settings)
@@ -2220,7 +2234,7 @@ async function loadUps() {
       },
     }
   } catch (e) {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('ups', generation)) return
     upsError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
     return
@@ -2229,7 +2243,7 @@ async function loadUps() {
   // so a failure degrades to "no pickers" rather than blocking the card.
   try {
     const plan = asRecord(await getUpsShutdownPlan())
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('ups', generation)) return
     upsPlan.value = {
       ...plan,
       catalog: {
@@ -2239,10 +2253,10 @@ async function loadUps() {
       },
     }
   } catch {
-    if (generation !== loadGeneration || !pageAlive) return
+    if (!readCurrent('ups', generation)) return
     upsPlan.value = null
   }
-  if (generation !== loadGeneration || !pageAlive) return
+  if (!readCurrent('ups', generation)) return
   buildStackRows()
 }
 

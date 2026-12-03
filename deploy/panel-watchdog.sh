@@ -57,11 +57,31 @@ case "$FAIL_THRESHOLD" in ''|*[!0-9]*|0) FAIL_THRESHOLD=3 ;; esac
 # production 8086 tick jumped straight to 3/3 on counts it never took and
 # kickstarted a healthy panel.  Per-port state keeps a test's arithmetic out
 # of production's.
-STATE_FILE="${TMPDIR:-/tmp}/serverhub-watchdog.${PORT}.state"
+#
+# launchd always sets TMPDIR to the per-user 0700 directory.  Without it (a
+# hand run from a bare environment) the old code fell back to a predictable name
+# directly under the world-writable /tmp: another local account could pre-create
+# the lock directory (silencing the watchdog) or plant a symlink at the state
+# path (the counter is written with `printf >`).  Fall back to a directory that
+# is private to this uid, and refuse when it is not ours.
+# (SERVERHUB_WATCHDOG_FALLBACK_DIR only exists so the behaviour suite can point
+# the fallback away from the real /tmp.)
+STATE_DIR="${TMPDIR:-}"
+if [ -z "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ]; then
+  STATE_DIR="${SERVERHUB_WATCHDOG_FALLBACK_DIR:-/tmp}/serverhub-watchdog-$(id -u)"
+  (umask 077; mkdir "$STATE_DIR") 2>/dev/null
+  if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ ! -O "$STATE_DIR" ]; then
+    printf 'panel-watchdog: TMPDIR is unset and %s is not a private directory of this user; nothing probed\n' "$STATE_DIR" >&2
+    exit 0
+  fi
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+fi
+STATE_DIR="${STATE_DIR%/}"
+STATE_FILE="$STATE_DIR/serverhub-watchdog.${PORT}.state"
 # One-shot migration: a counter left at the pre-scoping path would otherwise
 # sit in /tmp unread forever, and a stale shared count is exactly what this
 # change removes.
-[ -e "${TMPDIR:-/tmp}/serverhub-watchdog.state" ] && rm -f "${TMPDIR:-/tmp}/serverhub-watchdog.state"
+[ -e "$STATE_DIR/serverhub-watchdog.state" ] && rm -f "$STATE_DIR/serverhub-watchdog.state"
 LOG="$HOME/Library/Logs/serverhub-watchdog.log"
 DOMAIN="gui/$(id -u)"
 

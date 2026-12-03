@@ -2498,6 +2498,9 @@ export default {
     peer_created: '客户端已创建',
     peer_deleted: '客户端已吊销',
     peer_imported: '客户端已导入',
+    not_applied: '已保存，但运行中的隧道没有生效。请点“重载配置”。',
+    not_applied_title: '改动没有同步到运行中的隧道',
+    not_applied_hint: '客户端改动已写入配置，但推送到运行中的接口失败，隧道仍在用旧的客户端列表（已吊销的密钥仍能连上）。请点“重载配置”重试；仍失败就重启接口。',
     sync: '重载配置',
     synced: '运行中的接口已重载',
     restart: '重启',
@@ -2542,6 +2545,8 @@ export default {
     not_ready_hint: '下面每一项都单独检查，因为它们在 macOS 上都是静默失败：接口起来了、客户端也握手成功，但数据包哪儿都到不了。',
     foreign_peers_title: '这些客户端属于另一台服务器',
     foreign_peers_hint: '{total} 个客户端里有 {n} 个在本机没有保存私钥、也不是本面板创建的，说明是从另一台 WireGuard 服务器抄过来的。每个客户端配置里锁定的是那台服务器的公钥，所以它们永远无法和这台 Mac 完成握手。请吊销后为每台设备重新添加。',
+    live_only_title: '{n} 个密钥仍在隧道上生效，但配置里已没有',
+    live_only_hint: '运行中的接口仍接受这些公钥，而配置里已经没有它们（例如吊销时实时同步失败）。点“重载配置”即可移除。',
     check_installed: 'wireguard-tools',
     fix_installed: '用 brew 安装',
     check_conf: '配置文件',
@@ -2747,6 +2752,9 @@ export default {
       write_failed: '无法写入 {path} — 该路径被其他内容占用，请移除后重试',
       bad_format: '不支持的导出格式：{format}',
       confirm_required: '吊销客户端需要明确确认',
+      no_egress: '没有可用于 NAT 的外网接口——请在 WireGuard 设置里指定，或先连上网络',
+      pf_conf_unreadable: '无法读取 /etc/pf.conf',
+      pf_conf_invalid: '修改后的 /etc/pf.conf 无法加载，未做任何改动：{message}',
     },
     launcher: {
       browser_session_required: '请先在浏览器登录后管理 macOS 应用',
@@ -2789,6 +2797,7 @@ export default {
       confirm_required: '此操作需要确认',
       missing_token: '{name} 不能留空，请从 Cloudflare Zero Trust 复制真实 Token',
       missing_var: '缺少必填变量 {name}',
+      bad_port: '{name} 必须是 1 到 65535 之间的主机端口',
       bad_var_value: '{name} 不能包含换行',
       not_installed: '未安装：{id}',
       port_claimed: '主机端口 {port} 已被已安装的栈 {stack} 占用',
@@ -2895,6 +2904,7 @@ export default {
     },
     brew: {
       bad_action: '不支持的 brew 操作：{action}',
+      busy: '另一个 Homebrew 进程正在运行，请等它结束后再试',
       not_found: '未安装 Homebrew',
     },
     cli: {
@@ -2912,6 +2922,9 @@ export default {
     offline: '无法连接服务器，请检查网络',
     session_expired: '会话已过期，请重新登录',
     page_error: '页面出现错误，详情见浏览器控制台',
+    request: {
+      too_large: '请求内容过大',
+    },
     auth: {
       password_reused: '新密码不能与当前密码相同',
       already_setup: '管理员密码已设置',
@@ -2953,6 +2966,7 @@ export default {
       unsupported_fs: '不支持的文件系统 {fs}，可选：{choices}',
       whole_disk_only: '抹掉整盘只能针对整盘（diskN）',
       invalid_device: '无效的设备 id：{device}',
+      reread_failed: '无法重新读取 {device} 来确认它仍是页面显示的那块磁盘，请重试',
       diskutil_missing: '此主机上缺少 diskutil',
     },
     files: {
@@ -2977,6 +2991,7 @@ export default {
       permission_denied: '无权限读取：{path}',
       unknown_root: '未知根目录：{root_id}',
       upload_too_large: '超过上传限制 {max_mb}MB',
+      bad_upload_form: '无法读取上传内容，请重试',
       upload_would_overwrite: '已存在同名文件 {name}',
       upload_write_failed: '上传的文件无法写入磁盘：{error}',
     },
@@ -3012,6 +3027,7 @@ export default {
       uninstall_protected: '{id} 运行着本面板，无法在此卸载',
       uninstall_failed: '无法卸载 {id}：{error}',
       uninstall_browser_session_required: '卸载 {id} 需要浏览器会话',
+      uninstall_still_loaded: '{id} 仍在运行；launchctl bootout 失败：{error}',
       docker_unavailable: 'Docker 不可用。请先安装 OrbStack（或 Docker Desktop）或 Apple container，并确认它已在运行',
       adopt_not_found: '找不到服务：{id}',
       adopt_not_auto: '{id} 不是自动发现的服务',
@@ -3024,7 +3040,7 @@ export default {
       group_rule_invalid: '分组规则需要目标分组，以及由字母、数字和连字符组成的标识',
       group_rule_not_found: '没有名为 {id} 的分组规则',
       no_logs: '{id} 没有日志',
-      bad_port: '端口必须是整数',
+      bad_port: '端口必须是 1 到 65535 之间的整数',
       bad_command: '启动/停止命令包含无法编码的字符',
     },
     admin: {
@@ -3074,6 +3090,7 @@ export default {
       unsupported: '此磁盘不支持 SMART 自检',
       kind_unsupported: '此磁盘不支持该自检类型',
       bad_interval: '不支持的计划周期',
+      test_running: '这块磁盘上已有自检在运行，请等它结束或先中止',
       smartctl_missing: '此主机未安装 smartctl。请执行：brew install smartmontools',
     },
     snapshot: {
@@ -3203,6 +3220,7 @@ export default {
       invalid_id: '无效的磁盘 id',
       not_found: '找不到磁盘：{disk}',
       diskutil_missing: '此主机上缺少 diskutil',
+      reread_failed: '无法重新读取 {disk} 来确认它仍是页面显示的那块磁盘，请重试',
       identity_changed: '{disk} 已不是页面显示的那块磁盘，请刷新后重试',
     },
     apps: {
@@ -3228,6 +3246,7 @@ export default {
       start_unconfirmed: 'launchd 未确认隧道已启动，已保留加载状态：{error}',
       plist_write_failed: '无法写入隧道 LaunchAgent plist：{error}',
       no_token: '尚未保存隧道令牌',
+      token_write_failed: '无法写入隧道令牌文件 {path}；请移除占用该路径的内容后重试',
       invalid_name: '隧道名无效（仅字母数字 ._-）',
       login_required: '请先登录 Cloudflare',
       route_args_required: '需要隧道与主机名',

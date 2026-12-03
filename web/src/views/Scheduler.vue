@@ -71,7 +71,7 @@
                      a column of toggles all announced as "Enabled" cannot be
                      told apart in a screen reader's form-controls listing. -->
                 <input type="checkbox" :checked="asRecord(job).enabled" :aria-label="t('sched.enable_name', { name: finiteText(asRecord(job).name) })"
-                       @change="toggle(job, $event.target.checked)" />
+                       @change="toggle(job, $event.target.checked, $event.target)" />
               </td>
               <td>
                 <div class="btns" style="gap:4px">
@@ -200,7 +200,7 @@
 
     <!-- create / edit modal -->
     <div ref="formPanel" v-if="editorOpen" class="modal-bg" @click.self="closeEditor" role="presentation">
-      <div class="modal" style="max-width:560px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="sched-form-title">
+      <div class="modal" style="max-width:560px" role="dialog" aria-modal="true" aria-labelledby="sched-form-title">
         <div class="row" style="margin-bottom:10px">
           <span id="sched-form-title" class="name">{{ editing ? t('sched.edit_job') : t('sched.new_job') }}</span>
           <button class="tiny" @click="closeEditor">{{ t('common.close') }}</button>
@@ -211,7 +211,7 @@
 
     <!-- run history modal -->
     <div ref="runsPanel" v-if="runsFor" class="modal-bg" @click.self="runsFor = null" role="presentation">
-      <div class="modal" style="max-width:640px;max-height:90vh;overflow:auto" role="dialog" aria-modal="true" aria-labelledby="sched-runs-title">
+      <div class="modal" style="max-width:640px" role="dialog" aria-modal="true" aria-labelledby="sched-runs-title">
         <div class="row" style="margin-bottom:10px">
           <span id="sched-runs-title" class="name">{{ t('sched.runs_title', { name: finiteText(asRecord(runsFor).name) }) }}</span>
           <button class="tiny" @click="runsFor = null">{{ t('common.close') }}</button>
@@ -283,6 +283,12 @@ useDismissable(() => Boolean(runsFor.value), () => { runsFor.value = null }, run
 // loadJobs() that was already in flight lands afterwards and re-arms — with a
 // job still running, the unmounted page then polls the API every 7s forever.
 let pollStopped = false
+// Job-list reads overlap (a toggle's reload racing the running-jobs poll or a
+// save); only the newest one may land, or an older reply puts back the row
+// state the operator just changed.  Same counter for the history dialog: a
+// slower reply for job A must not fill job B's dialog.
+let jobsGeneration = 0
+let runsGeneration = 0
 
 function fmt(ts) {
   return fmtTs(ts)
@@ -315,20 +321,21 @@ function ingestJobRows(payload, field) {
 
 async function loadJobs() {
   if (pollStopped) return
+  const generation = ++jobsGeneration
   jobsBusy.value = true
   try {
     const d = await getSchedulerJobs()
-    if (pollStopped) return
+    if (pollStopped || generation !== jobsGeneration) return
     jobs.value = ingestJobRows(d, 'jobs')
     systemJobs.value = ingestJobRows(d, 'system')
     jobsError.value = ''
     pollFailures = 0
   } catch (e) {
-    if (pollStopped) return
+    if (pollStopped || generation !== jobsGeneration) return
     jobsError.value = finiteText(e.message || String(e), '')
     pollFailures += 1
   } finally {
-    if (!pollStopped) {
+    if (!pollStopped && generation === jobsGeneration) {
       jobsBusy.value = false
       jobsLoaded.value = true
     }
@@ -400,13 +407,16 @@ async function saveJob(body) {
   }
 }
 
-async function toggle(job, enabled) {
+async function toggle(job, enabled, box) {
   try {
     await enableSchedulerJob(asRecord(job).id, enabled)
     if (pollStopped) return
     await loadJobs()
   } catch (e) {
     if (pollStopped) return
+    // The reloaded row carries the same `enabled` as before, so Vue sees no
+    // change and leaves the DOM checkbox in the state the server refused.
+    if (box) box.checked = !enabled
     toast('❌ ' + finiteText(e.message))
     await loadJobs()
   }
@@ -446,19 +456,21 @@ async function removeJob(job) {
 }
 
 async function openRuns(job) {
+  const generation = ++runsGeneration
   runsFor.value = asRecord(job)
+  runs.value = []
   runsLoaded.value = false
   runsError.value = ''
   try {
     const d = await getSchedulerJobRuns(asRecord(job).id, 30)
-    if (pollStopped) return
+    if (pollStopped || generation !== runsGeneration) return
     runs.value = ingestJobRows(d, 'runs')
   } catch (e) {
-    if (pollStopped) return
+    if (pollStopped || generation !== runsGeneration) return
     runsError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
   } finally {
-    if (!pollStopped) runsLoaded.value = true
+    if (!pollStopped && generation === runsGeneration) runsLoaded.value = true
   }
 }
 

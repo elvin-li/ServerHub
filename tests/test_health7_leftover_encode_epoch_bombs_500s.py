@@ -268,6 +268,8 @@ class SmartHistoryAndSetScheduleBombTests(unittest.TestCase):
         with (
             mock.patch.object(
                 smart_test_svc, "_device_nodes", return_value=["/dev/disk0"]),
+            # The identity pin reads ``diskutil info``: never the real host.
+            mock.patch.object(smart_test_svc, "_media_identity", return_value=None),
             mock.patch.object(smart_test_svc, "update_settings") as saved,
         ):
             result = smart_test_svc.set_schedule(

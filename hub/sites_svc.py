@@ -26,6 +26,7 @@ import hashlib
 import os
 import re
 import socket
+import stat
 import ssl
 import time
 from pathlib import Path
@@ -558,6 +559,11 @@ def _apache_source() -> list[dict]:
 
 # ---------------------------------------------------------------- cloudflared
 
+#: Ports cloudflared dials for a portless origin URL.
+_CF_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443,
+                     "ssh": 22, "rdp": 3389, "smb": 445}
+
+
 def parse_cloudflared_config(path: Path) -> list[dict]:
     text = _read(path)
     if text is None:
@@ -572,14 +578,27 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("ingress"), list):
         return []
     sites = []
+    # cloudflared matches ingress rules top to bottom and the first rule with
+    # neither a hostname filter (absent or ``*``) nor a path filter takes every
+    # request.  A hostname listed below it never receives traffic (cloudflared
+    # refuses to load such a config), so it must not show as a served site.
+    after_catch_all = False
     for rule in data["ingress"]:
         if not isinstance(rule, dict):
             continue
         hostname = rule.get("hostname")
         service = rule.get("service")
+        if hostname in (None, "", "*") and not rule.get("path"):
+            after_catch_all = True
+            continue
         if not isinstance(hostname, str) or not hostname or not isinstance(service, str):
-            continue  # the catch-all http_status rule has no hostname
+            continue  # a path-only rule names no site
         up_port = _upstream_port(service)
+        if up_port is None:
+            # A portless origin is dialled on its scheme's default port.
+            scheme_m = re.match(r"^([a-z]+)://(?:\[[^\]]+\]|[^/:]+)(?:/|$)", service.strip(), re.I)
+            if scheme_m:
+                up_port = _CF_DEFAULT_PORTS.get(scheme_m.group(1).lower())
         up_host_m = re.match(r"^[a-z]+://(\[[^\]]+\]|[^/:]+)", service, re.I)
         up_host = up_host_m.group(1).strip("[]") if up_host_m else "127.0.0.1"
         tls_up = service.lower().startswith("https://")
@@ -596,8 +615,33 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
         site["_probe"] = ("127.0.0.1" if _is_local(up_host) else up_host, up_port, tls_up, None)
         if up_port is None:
             site["_probe"] = None
-            site["status"] = "warn" if not service.startswith("http_status") else "ok"
-            site["detail"] = f"service {service}"
+            kind = service.strip().lower()
+            if kind.startswith("unix:") or kind.startswith("unix+tls:"):
+                # A unix-socket origin: whether the socket exists is what this
+                # host can tell without speaking the origin's protocol.
+                sock = service.strip().split(":", 1)[1]
+                try:
+                    present = stat.S_ISSOCK(os.stat(sock).st_mode)
+                except (OSError, ValueError):
+                    present = False
+                site["status"] = "ok" if present else "warn"
+                site["detail"] = f"service {service}" + ("" if present else " · socket missing")
+            else:
+                # http_status:NNN, hello_world and bastion are served by
+                # cloudflared itself; anything else unknown stays a warning.
+                builtin = kind.startswith("http_status") or kind in ("hello_world", "bastion")
+                site["status"] = "ok" if builtin else "warn"
+                site["detail"] = f"service {service}"
+        if "*" in hostname:
+            # A wildcard rule matches many names but none is a link to open.
+            site["actions"] = [a for a in site["actions"] if a != "open"]
+            site["url"] = ""
+            site["urls"] = []
+            site["detail"] = "wildcard hostname · " + site["detail"]
+        if after_catch_all:
+            site["_probe"] = None
+            site["status"] = "warn"
+            site["detail"] = "listed after the catch-all rule; cloudflared never routes it"
         sites.append(site)
     return sites
 
@@ -720,9 +764,22 @@ def _listener_candidates() -> list[dict]:
 
 # ---------------------------------------------------------------- probing
 
+#: What ``_http_head`` will write after ``Host:``: a DNS name, IPv4/IPv6
+#: literal (zone id included) and an optional port.  No CR/LF/space/NUL.
+_PROBE_HOST_RE = re.compile(r"[A-Za-z0-9._%:\[\]-]{1,255}")
+
+
 def _http_head(host: str, port: int, tls: bool, host_header: str | None,
                timeout: float = _PROBE_TIMEOUT) -> tuple[str, str]:
     """``(status, detail)``: ok = HTTP answered, warn = TCP only, down = refused."""
+    # Defence in depth: the discovery parsers already limit server names, but
+    # this is where they become request bytes.  A value that is not a host
+    # name is not sent anywhere (no header injection into the probe).
+    if not (isinstance(host, str) and _PROBE_HOST_RE.fullmatch(host)):
+        return "warn", "invalid host name, not probed"
+    hh = host_header or ("localhost" if _is_local(host) else host)
+    if not (isinstance(hh, str) and _PROBE_HOST_RE.fullmatch(hh)):
+        return "warn", "invalid host name, not probed"
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
     except OSError:
@@ -738,7 +795,6 @@ def _http_head(host: str, port: int, tls: bool, host_header: str | None,
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             sock = ctx.wrap_socket(sock, server_hostname=host_header or None)
-        hh = host_header or ("localhost" if _is_local(host) else host)
         sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {hh}\r\nUser-Agent: serverhub-sites\r\n\r\n".encode())
         head = sock.recv(64)
     except _CONTROL_FLOW:

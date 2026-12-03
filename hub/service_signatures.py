@@ -619,8 +619,13 @@ def remove_from(data: dict, slug: str) -> dict | None:
     removed = None
     for existing in rows:
         parsed = parse_signature(existing)
-        if parsed and parsed["slug"] == slug and removed is None:
-            removed = yaml_signature(parsed)
+        # Every row with the slug, not only the first: rows normalise to the
+        # same slug (``Redis`` / ``redis`` / ``re dis``) and a hand edit can
+        # repeat one, and configured_signatures() then served the next
+        # duplicate — the rule the operator just deleted stayed in force.
+        if parsed and parsed["slug"] == slug:
+            if removed is None:
+                removed = yaml_signature(parsed)
             continue
         keep.append(existing)
     if removed is not None:

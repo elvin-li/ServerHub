@@ -2501,6 +2501,9 @@ export default {
     peer_created: 'ピアを作成しました',
     peer_deleted: 'ピアを失効しました',
     peer_imported: 'ピアをインポートしました',
+    not_applied: '保存しましたが、稼働中のトンネルには反映されていません。「設定を再読み込み」を押してください。',
+    not_applied_title: '変更が稼働中のトンネルに反映されていません',
+    not_applied_hint: 'ピアの変更は設定に保存されましたが、稼働中のインターフェースへの反映に失敗したため、トンネルは古いピア一覧のままです（失効した鍵でも接続できます）。「設定を再読み込み」で再試行し、失敗する場合はインターフェースを再起動してください。',
     sync: '設定を再読み込み',
     synced: '稼働中のインターフェースを再読み込みしました',
     restart: '再起動',
@@ -2540,6 +2543,8 @@ export default {
     not_ready_hint: '以下は個別に確認しています。macOS ではいずれも無言で失敗するためです。インターフェースは起動しピアもハンドシェイクするのに、パケットはどこにも届きません。',
     foreign_peers_title: 'これらのピアは別のサーバーのものです',
     foreign_peers_hint: '{total} 件のうち {n} 件は秘密鍵がここに保存されておらず、このパネルで作成されたものでもないため、別の WireGuard サーバーからコピーされています。各クライアントはそのサーバーの公開鍵を固定しているので、この Mac とハンドシェイクを完了できません。失効させて各端末を再登録してください。',
+    live_only_title: 'トンネル上で有効だが設定にない鍵が {n} 件あります',
+    live_only_hint: '稼働中のインターフェースは、設定から消えたこれらの公開鍵をまだ受け付けています（失効時のライブ同期の失敗など）。「設定を再読み込み」で取り除けます。',
     check_installed: 'wireguard-tools',
     fix_installed: 'brew でインストール',
     check_conf: '設定ファイル',
@@ -2745,6 +2750,9 @@ export default {
       write_failed: '{path} に書き込めませんでした — 別のものがそのパスを占有しています。取り除いてから再試行してください',
       bad_format: 'サポートされていない書き出し形式: {format}',
       confirm_required: 'ピアの失効には明示的な確認が必要です',
+      no_egress: 'NAT に使う WAN インターフェースがありません。WireGuard 設定で指定するか、ネットワークに接続してください',
+      pf_conf_unreadable: '/etc/pf.conf を読み取れませんでした',
+      pf_conf_invalid: '編集後の /etc/pf.conf を読み込めないため、何も変更していません: {message}',
     },
     launcher: {
       browser_session_required: 'macOS アプリを管理するにはブラウザでログインしてください',
@@ -2787,6 +2795,7 @@ export default {
       confirm_required: 'この操作には確認が必要です',
       missing_token: '{name} は空にできません。Cloudflare Zero Trust から実際のトークンを貼り付けてください',
       missing_var: '必須変数 {name} がありません',
+      bad_port: '{name} は 1〜65535 のホストポートである必要があります',
       bad_var_value: '{name} に改行を含めることはできません',
       not_installed: '未インストール: {id}',
       port_claimed: 'ホストポート {port} はインストール済みスタック {stack} が使用しています',
@@ -2893,6 +2902,7 @@ export default {
     },
     brew: {
       bad_action: 'サポートされていない brew 操作です: {action}',
+      busy: '別の Homebrew プロセスが実行中です。終了してから再試行してください',
       not_found: 'Homebrew がインストールされていません',
     },
     cli: {
@@ -2910,6 +2920,9 @@ export default {
     offline: 'サーバーに接続できません。ネットワークを確認してください',
     session_expired: 'セッションが期限切れです。再度ログインしてください',
     page_error: 'ページでエラーが発生しました。詳細はブラウザーのコンソールをご覧ください',
+    request: {
+      too_large: 'リクエストが大きすぎます',
+    },
     auth: {
       password_reused: '新しいパスワードは現在のものと異なる必要があります',
       already_setup: '管理者パスワードは既に設定されています',
@@ -2951,6 +2964,7 @@ export default {
       unsupported_fs: 'サポートされていないファイルシステム {fs}。選択肢：{choices}',
       whole_disk_only: 'ディスク全体の消去は diskN のみ対象です',
       invalid_device: '無効なデバイス id です: {device}',
+      reread_failed: '{device} を再読み込みできず、ページに表示されていたディスクか確認できませんでした。もう一度お試しください',
       diskutil_missing: 'このホストに diskutil がありません',
     },
     files: {
@@ -2975,6 +2989,7 @@ export default {
       permission_denied: 'アクセス権がありません: {path}',
       unknown_root: '不明なルート: {root_id}',
       upload_too_large: 'アップロード上限 {max_mb}MB を超えています',
+      bad_upload_form: 'アップロード内容を読み取れませんでした。もう一度お試しください',
       upload_would_overwrite: '{name} という名前のファイルが既に存在します',
       upload_write_failed: 'アップロードしたファイルを書き込めませんでした: {error}',
     },
@@ -3010,6 +3025,7 @@ export default {
       uninstall_protected: '{id} はこのパネルを実行しているため、ここではアンインストールできません',
       uninstall_failed: '{id} をアンインストールできませんでした：{error}',
       uninstall_browser_session_required: '{id} のアンインストールにはブラウザセッションが必要です',
+      uninstall_still_loaded: '{id} はまだ読み込まれています。launchctl bootout に失敗しました：{error}',
       docker_unavailable: 'Docker を利用できません。先に OrbStack（または Docker Desktop）か Apple container をインストールし、起動していることを確認してください',
       adopt_not_found: 'サービスが見つかりません：{id}',
       adopt_not_auto: '{id} は自動検出されたサービスではありません',
@@ -3022,7 +3038,7 @@ export default {
       group_rule_invalid: 'グループ規則には対象グループと、英数字とハイフンのスラッグが必要です',
       group_rule_not_found: '{id} というグループ規則はありません',
       no_logs: '{id} のログがありません',
-      bad_port: 'ポートは整数である必要があります',
+      bad_port: 'ポートは 1〜65535 の整数である必要があります',
       bad_command: '開始/停止コマンドにエンコードできない文字が含まれています',
     },
     admin: {
@@ -3072,6 +3088,7 @@ export default {
       unsupported: 'このディスクは SMART セルフテストに対応していません',
       kind_unsupported: 'このディスクはその種類のセルフテストに対応していません',
       bad_interval: 'サポートされていないスケジュール間隔です',
+      test_running: 'このディスクではすでにセルフテストが実行中です。終了を待つか、先に中止してください',
       smartctl_missing: 'このホストに smartctl がインストールされていません。brew install smartmontools を実行してください',
     },
     snapshot: {
@@ -3201,6 +3218,7 @@ export default {
       invalid_id: 'ディスク id が無効です',
       not_found: 'ディスクが見つかりません: {disk}',
       diskutil_missing: 'このホストに diskutil がありません',
+      reread_failed: '{disk} を再読み込みできず、ページに表示されていたディスクか確認できませんでした。もう一度お試しください',
       identity_changed: '{disk} はページに表示されていたディスクではなくなりました。更新してやり直してください',
     },
     apps: {
@@ -3226,6 +3244,7 @@ export default {
       start_unconfirmed: 'launchd がトンネルの起動を確認できませんでした（ロードしたままです）: {error}',
       plist_write_failed: 'トンネル用 LaunchAgent の plist を書き込めませんでした: {error}',
       no_token: 'トンネルトークンがまだ保存されていません',
+      token_write_failed: 'トンネルトークンファイル {path} を書き込めませんでした。そのパスを占有しているものを削除して再試行してください',
       invalid_name: 'トンネル名が無効です（英数字と . _ - のみ使用できます）',
       login_required: '先に Cloudflare にログインしてください',
       route_args_required: 'トンネルとホスト名が必要です',

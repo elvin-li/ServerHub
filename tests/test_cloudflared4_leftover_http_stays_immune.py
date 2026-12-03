@@ -52,6 +52,12 @@ from pathlib import Path
 from unittest import mock
 
 from hub import audit, cloudflared_svc
+
+
+#: uninstall_service now refuses to remove anything while stop() reports the
+#: tunnel still running; these tests are about the state journal, so the stop
+#: (which would otherwise probe this host's real tunnel) is stubbed.
+_STOPPED = {"ok": True, "message": "Stopped", "running": False}
 from hub.app_factory import create_app
 from hub.auth import require_auth
 
@@ -218,7 +224,8 @@ class ReadModifyWriteHttpTests(_CloudflaredSandbox):
             '{"mode": "token", "tunnel_name": "home", "keep": "me",'
             ' "leftover": %s}' % _HUGE_DIGITS
         )
-        status, body = request("POST", "/api/cloudflared/uninstall-service")
+        with mock.patch.object(cloudflared_svc, "stop", return_value=_STOPPED):
+            status, body = request("POST", "/api/cloudflared/uninstall-service")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
         raw = json.loads(self.state_file.read_text())

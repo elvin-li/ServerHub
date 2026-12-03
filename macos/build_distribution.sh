@@ -38,7 +38,12 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
 WORK="$(mktemp -d "$OUTPUT_DIR/.serverhub-distribution.XXXXXX")"
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+# INT/TERM must END the script: a handler that only cleans up lets bash carry on
+# with $WORK already deleted, and the rest of the build fails (or not) against a
+# missing work directory.  The EXIT trap does the cleanup.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 archive_sha256() {
   "$SHASUM" -a 256 "$1" | cut -d ' ' -f 1

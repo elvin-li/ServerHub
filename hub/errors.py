@@ -33,6 +33,7 @@ CODES: dict[str, tuple[int, str]] = {
     # ── auth ────────────────────────────────────────────────────────────────
     "auth.setup_required": (401, "administrator password is not set yet"),
     "auth.login_required": (401, "login required"),
+    "request.too_large": (413, "the request body is too large"),
     "auth.bad_credentials": (401, "incorrect username or password"),
     "auth.rate_limited": (429, "too many attempts, retry in {retry} seconds"),
     "auth.already_setup": (409, "administrator password is already set"),
@@ -134,6 +135,7 @@ CODES: dict[str, tuple[int, str]] = {
     "files.file_only": (400, "only files can be downloaded"),
     "files.dest_not_a_dir": (400, "destination is not a directory"),
     "files.upload_too_large": (400, "exceeds the {max_mb}MB upload limit"),
+    "files.bad_upload_form": (400, "the upload could not be read"),
     "files.upload_would_overwrite": (409, "a file named {name} already exists"),
     "files.bad_filename": (400, "invalid file name"),
     # The disk write itself failed mid-upload (ENOSPC on a full volume, EIO
@@ -150,6 +152,8 @@ CODES: dict[str, tuple[int, str]] = {
     "services.uninstall_browser_session_required": (
         401, "uninstalling {id} requires a browser session",
     ),
+    # bootout failed and launchd still has the job: the plist stays in place.
+    "services.uninstall_still_loaded": (409, "{id} is still loaded; launchctl bootout failed: {error}"),
     # ── disk management (diskutil) ──────────────────────────────────────────
     "disk.system_protected": (403, "system disks and system volumes cannot be managed"),
     "disk.name_required": (400, "a new name of 1-64 characters is required"),
@@ -168,6 +172,10 @@ CODES: dict[str, tuple[int, str]] = {
         409, "{device} is no longer the disk the page showed; refresh and try again",
     ),
     "disk.invalid_device": (400, "invalid device id: {device}"),
+    # The fresh identity re-read (diskutil list/info) did not answer: a
+    # timeout under load or a wedged sleeping disk.  Not identity_changed —
+    # the page's disk may still be there.  Nothing ran.
+    "disk.reread_failed": (503, "could not re-read {device} to confirm it is the disk the page showed; try again"),
     # A diskutil confirmed vanished by a fresh disk probe on the mutation
     # failure path.  503 like the other tool-absent states
     # (raid.diskutil_missing, smart.smartctl_missing, snapshot.tmutil_missing);
@@ -262,6 +270,8 @@ CODES: dict[str, tuple[int, str]] = {
     "smart.unsupported": (400, "this disk does not offer SMART self-tests"),
     "smart.kind_unsupported": (400, "this disk does not offer that self-test type"),
     "smart.bad_interval": (400, "unsupported schedule interval"),
+    # smartctl refused: a self-test is still running on that drive.
+    "smart.test_running": (409, "a self-test is already running on this disk; wait for it or abort it first"),
     # The smartctl binary vanished between the capability gate and the spawn
     # (confirmed by a fresh disk probe).  503 like the other tool-absent
     # states (backup.tool_missing, files.fb_missing, photoshub.ctl_missing).
@@ -339,6 +349,11 @@ CODES: dict[str, tuple[int, str]] = {
     # the whole repair — a dependency problem, not an input one, hence 503.
     "wg.write_failed": (503, "could not write {path}; remove whatever occupies that path and retry"),
     "wg.confirm_required": (400, "revoking a peer requires confirm=true"),
+    # NAT remediation refusals: nothing privileged ran, so these are not
+    # admin.failed; the fix is a setting or the content of /etc/pf.conf.
+    "wg.no_egress": (409, "no WAN interface to NAT through; set one in WireGuard settings or connect to a network"),
+    "wg.pf_conf_unreadable": (503, "could not read /etc/pf.conf"),
+    "wg.pf_conf_invalid": (409, "the edited /etc/pf.conf would not load, nothing was changed: {message}"),
     "wg.bad_format": (400, "unsupported export format: {format}"),
     # ── containers / compose ────────────────────────────────────────────────
     "container.job_running": (409, "another container job is already running"),
@@ -386,6 +401,7 @@ CODES: dict[str, tuple[int, str]] = {
     "logs.protected": (403, "that log path is protected"),
     "logs.read_failed": (500, "the log file could not be read"),
     "brew.bad_action": (400, "unsupported brew action: {action}"),
+    "brew.busy": (409, "another Homebrew process is running; try again when it finishes"),
     "brew.not_found": (503, "Homebrew is not installed"),
     "cli.invalid_value": (400, "invalid {label}"),
     # ── maintenance jobs ────────────────────────────────────────────────────
@@ -452,6 +468,7 @@ CODES: dict[str, tuple[int, str]] = {
     "cloudflared.start_unconfirmed": (503, 'launchd did not confirm the tunnel started; it was left loaded: {error}'),
     "cloudflared.plist_write_failed": (503, 'could not write the tunnel LaunchAgent plist: {error}'),
     "cloudflared.no_token": (400, 'no tunnel token saved yet'),
+    "cloudflared.token_write_failed": (503, 'could not write the tunnel token file {path}; remove whatever occupies that path and retry'),
     "cloudflared.invalid_name": (400, 'invalid tunnel name (letters, digits, . _ - only)'),
     "cloudflared.login_required": (400, 'sign in to Cloudflare first'),
     "cloudflared.route_args_required": (400, 'tunnel and hostname are required'),
@@ -478,6 +495,8 @@ CODES: dict[str, tuple[int, str]] = {
     # "not found" body, or the 404 "disk not found" when the vanished binary
     # emptied the listing — both misdirected the operator at the disk.
     "disk_power.diskutil_missing": (503, "diskutil is missing on this host"),
+    # Same as disk.reread_failed, for sleep/eject.
+    "disk_power.reread_failed": (503, "could not re-read {disk} to confirm it is the disk the page showed; try again"),
     "credentials.bad_service_id": (400, 'invalid service id'),
     "credentials.username_required": (400, 'username is required'),
     "credentials.password_too_short": (400, 'the service password must be at least {min} characters'),
@@ -555,7 +574,7 @@ CODES: dict[str, tuple[int, str]] = {
     "services.group_rule_not_found": (404, "no grouping rule named {id}"),
     "services.not_found": (404, "service not found: {id}"),
     "services.no_logs": (404, "no logs for {id}"),
-    "services.bad_port": (400, "port must be an integer"),
+    "services.bad_port": (400, "port must be an integer from 1 to 65535"),
     "services.bad_command": (400, "start/stop command contains characters that cannot be encoded"),
     "jobs.already_running": (409, 'a maintenance task is already running; wait for it to finish'),
     # ── panel scheduler (user-defined cron jobs) ─────────────────────────────

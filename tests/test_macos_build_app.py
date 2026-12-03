@@ -193,6 +193,11 @@ class MacOSBuildRollbackTests(unittest.TestCase):
                 ;;
             esac
             if [ "$last" = "${SERVERHUB_TEST_DEST:-}" ]; then
+              if [ -n "${SERVERHUB_TEST_NAP_FINAL:-}" ]; then
+                : > "$SERVERHUB_TEST_FINAL_MARKER"
+                sleep "$SERVERHUB_TEST_NAP_FINAL"
+                exit 0
+              fi
               if [ "${SERVERHUB_TEST_BLOCK_FINAL:-0}" = "1" ]; then
                 : > "$SERVERHUB_TEST_FINAL_MARKER"
                 trap 'exit 143' INT TERM
@@ -214,6 +219,7 @@ class MacOSBuildRollbackTests(unittest.TestCase):
         fail_staged: bool = False,
         fail_final: bool = False,
         block_final: bool = False,
+        nap_final: bool = False,
         icon_barrier: bool = False,
         fail_icon_size: int | None = None,
         full_build: bool = False,
@@ -231,7 +237,7 @@ class MacOSBuildRollbackTests(unittest.TestCase):
             # slower shell fake unless a test must inject a staged/final failure
             # or synchronize an interrupt during final verification.
             "SERVERHUB_CODESIGN": str(self.codesign) if (
-                fail_staged or fail_final or block_final
+                fail_staged or fail_final or block_final or nap_final
             ) else "/usr/bin/true",
             "SERVERHUB_DITTO": str(self.ditto),
             # build_app.sh canonicalizes the destination parent with pwd -P.
@@ -243,6 +249,7 @@ class MacOSBuildRollbackTests(unittest.TestCase):
             "SERVERHUB_TEST_FAIL_FINAL": "1" if fail_final else "0",
             "SERVERHUB_TEST_BLOCK_FINAL": "1" if block_final else "0",
             "SERVERHUB_TEST_FINAL_MARKER": str(self.base / "final-verification.started"),
+            "SERVERHUB_TEST_NAP_FINAL": "1" if nap_final else "",
             "SERVERHUB_TEST_ICON_BARRIER": str(self.base / "icon-barrier") if icon_barrier else "",
             "SERVERHUB_TEST_FAIL_ICON_SIZE": "" if fail_icon_size is None else str(fail_icon_size),
             "SERVERHUB_PREBUILT_APP": "" if full_build else str(prebuilt_app or self.prebuilt),
@@ -563,6 +570,40 @@ class MacOSBuildRollbackTests(unittest.TestCase):
 
             os.killpg(process.pid, signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=5)
+        finally:
+            self._reap(process)
+
+        self.assertNotEqual(process.returncode, 0, stdout + stderr)
+        self.assertEqual(
+            (self.destination / "old-version").read_text(encoding="utf-8"),
+            "known-good",
+        )
+        self.assertFalse((self.destination / "Contents").exists())
+        self.assertEqual(self._residue(), [])
+
+    def test_sigterm_to_the_installer_alone_is_not_reported_as_success(self):
+        """Signal only the script (not its children): the foreground signer then
+        finishes with status 0, and the trap used to run cleanup with that 0 --
+        so the interrupted install exited 0, kept the unconfirmed bundle and
+        left the previous one behind in a hidden backup."""
+        marker = self.base / "final-verification.started"
+        process = subprocess.Popen(
+            ["/bin/bash", str(BUILD_SCRIPT), str(self.destination)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=self._environment(nap_final=True),
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not marker.exists() and process.poll() is None:
+                if time.monotonic() >= deadline:
+                    self.fail("final verification did not start before timeout")
+                time.sleep(0.01)
+            self.assertIsNone(process.poll(), "installer exited before SIGTERM")
+            os.kill(process.pid, signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=10)
         finally:
             self._reap(process)
 

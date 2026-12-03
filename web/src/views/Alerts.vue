@@ -155,6 +155,8 @@ async function check() {
     const d = asRecord(await getAlerts(100))
     if (generation !== loadGeneration || !pageAlive) return
     alerts.value = asArray(recGet(d, 'alerts')).map((a) => asRecord(a))
+    // The re-read succeeded: an earlier failure banner is no longer true.
+    loadError.value = ''
   } catch (e) {
     if (generation !== loadGeneration || !pageAlive) return
     toast('❌ ' + finiteText(e.message))
