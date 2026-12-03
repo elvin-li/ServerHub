@@ -92,6 +92,47 @@ def _form_missing(field: str) -> RequestValidationError:
     }])
 
 
+class _BodyOverCap(Exception):
+    """Raised from the counting ``receive``; the form parser closes its spools."""
+
+
+def _capped_request(request: Request, cap: int) -> Request:
+    """*request* re-wrapped so reading more than *cap* body bytes raises."""
+    upstream = request.receive
+    seen = 0
+
+    async def receive():
+        nonlocal seen
+        message = await upstream()
+        if message.get("type") == "http.request":
+            seen += len(message.get("body") or b"")
+            if seen > cap:
+                raise _BodyOverCap()
+        return message
+
+    return Request(request.scope, receive)
+
+
+async def _discard_rest(receive) -> None:
+    """Read the rest of the body and drop it: nothing is kept or written.
+
+    Answering before the client has sent its body makes the server close the
+    socket with unread data, which resets the connection: the browser then
+    reports a network failure instead of the coded "too large" message.
+    """
+    while True:
+        message = await receive()
+        if message.get("type") != "http.request" or not message.get("more_body"):
+            return
+
+
+def _declared_length(request: Request) -> int | None:
+    raw = request.headers.get("content-length")
+    if raw is None or not raw.isdigit() or len(raw) > 20:
+        return None
+    return int(raw)
+
+
 @router.post("/api/files/upload")
 async def files_upload(request: Request):
     """Multipart ``path`` + optional ``root_id`` + ``file``.
@@ -100,9 +141,23 @@ async def files_upload(request: Request):
     reads declared body parameters *before* it runs the router's
     ``require_auth`` dependency, so an anonymous client could have the whole
     upload spooled to the temp disk and only then get its 401.
+
+    The body is also bounded while it is read: Starlette spools every file
+    part whole, so an over-cap upload used to land on the temp disk in full
+    before ``files_svc.upload`` compared it with ``files.max_upload_mb``.
+    Past the cap (or with a declared length over it) the rest is read and
+    dropped, never parsed or spooled, so the browser still gets the answer.
     """
+    max_mb, cap = files_svc.upload_body_cap()
+    declared = _declared_length(request)
+    if declared is not None and declared > cap:
+        await _discard_rest(request.receive)
+        raise api_error("files.upload_too_large", max_mb=max_mb)
     try:
-        form = await request.form(max_files=1, max_fields=8)
+        form = await _capped_request(request, cap).form(max_files=1, max_fields=8)
+    except _BodyOverCap:
+        await _discard_rest(request.receive)
+        raise api_error("files.upload_too_large", max_mb=max_mb) from None
     except Exception as exc:
         # A junk multipart raises python-multipart's own error, not
         # Starlette's: a coded 400, as FastAPI answered 400 before.
