@@ -400,19 +400,23 @@ function removeMember(mount) {
   selected.value = asArray(selected.value).filter((m) => m !== mount)
 }
 
-// A stale preview describing a different member set is worse than none: the
-// summary would contradict the table right above it.
-watch(selected, () => {
+// A stale preview describing a different member set or policy is worse than
+// none: the summary would contradict the table right above it, and the
+// next-write target depends on the policy that Save would write.
+let planSeq = 0
+watch([selected, policy], () => {
   if (!pageAlive) return
+  planSeq += 1
   preview.value = null
 })
 
 async function doPreview() {
   const generation = loadGeneration
+  const seq = planSeq
   busy.value = true
   try {
     const planned = mapPool(asRecord(await planStoragePool(selected.value, policy.value)))
-    if (generation !== loadGeneration || !pageAlive) return
+    if (generation !== loadGeneration || seq !== planSeq || !pageAlive) return
     preview.value = planned
     lastMsg.value = t('pool.msg_preview', { n: asArray(selected.value).length })
   } catch (e) {
