@@ -583,8 +583,10 @@ def _fresh() -> list[dict] | None:
                 # life of the process.  ``float()`` of an over-cap int
                 # OverflowErrors, and a non-numeric stamp TypeError'd the
                 # subtraction outright.
+                # ``0 <=``: a wall clock stepped back after the publish made
+                # the age negative, which read as fresh until it caught up.
                 fresh = stamp == stamp and abs(stamp) != float("inf") and (
-                    time.time() - stamp < _TTL
+                    0 <= time.time() - stamp < _TTL
                 )
             except _CONTROL_FLOW:
                 raise
