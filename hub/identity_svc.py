@@ -261,6 +261,19 @@ def _encodable(text: str) -> bool:
         return False
 
 
+def _local_hostname(name: str) -> str:
+    """*name* as a LocalHostName (DNS label) the way System Settings derives it.
+
+    Whitespace, ``_`` and ``.`` become ``-``; anything else outside
+    ``[A-Za-z0-9-]`` (apostrophes, CJK) is dropped; runs of ``-`` collapse
+    and the ends are trimmed.  ``""`` when nothing usable is left.
+    """
+    text = re.sub(r"[\s_.]+", "-", name)
+    text = re.sub(r"[^A-Za-z0-9-]", "", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-")
+    return text[:63].rstrip("-")
+
+
 @ttl_memo(300.0)
 def platform_string() -> str:
     """``platform.platform()``, which is not the string formatting it looks like.
@@ -509,7 +522,13 @@ def set_identity(computer_name: str | None = None, comment: str | None = None, h
             # _spawn even though the answer is discarded: a raising runner
             # used to 500 the request here, after ComputerName had already
             # been renamed through the guarded spawn above.
-            _spawn([SCUTIL, "--set", "LocalHostName", name.replace(" ", "-")[:63]], 5)
+            local_name = _local_hostname(name)
+            if not local_name:
+                msgs.append("LocalHostName unchanged: the name has no letters or digits it can use")
+            else:
+                lrc, _lout, _lerr = _spawn([SCUTIL, "--set", "LocalHostName", local_name], 5)
+                if _rc_int(lrc) != 0:
+                    msgs.append("LocalHostName could not be set: " + local_name)
     try:
         identity = get_identity()
     except _CONTROL_FLOW:
