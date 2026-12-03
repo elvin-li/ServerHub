@@ -68,58 +68,7 @@
     </div>
 
     <!-- Identity -->
-    <div v-else-if="tab==='identity'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.identity') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.identity_hint') }}</p>
-        <div class="form-grid">
-          <label>{{ t('settings.computer_name') }}</label>
-          <input v-model="identityForm.computer_name" type="text" placeholder="ComputerName" :aria-label="t('settings.computer_name')" />
-          <label>{{ t('settings.hostname') }}</label>
-          <div class="mono">{{ finiteText(identity?.hostname) }}</div>
-          <label>LocalHostName</label>
-          <div class="mono">{{ finiteText(identity?.local_hostname) }}</div>
-          <label>{{ t('settings.model') }}</label>
-          <div class="mono" style="font-size:12px">{{ finiteText(identity?.model) }}</div>
-          <label>{{ t('settings.timezone') }}</label>
-          <div class="mono">{{ finiteText(identity?.timezone) }}</div>
-          <label>{{ t('settings.platform') }}</label>
-          <div class="mono" style="font-size:11px">{{ finiteText(identity?.platform) }}</div>
-          <label>{{ t('settings.host_ip') }}</label>
-          <input v-model="identityForm.host_ip" type="text" placeholder="auto" :aria-label="t('settings.host_ip')" />
-          <label>{{ t('settings.probe_current') }}</label>
-          <div class="mono">{{ finiteText(identity?.host_ip) }}</div>
-          <label>{{ t('settings.comment') }}</label>
-          <input v-model="identityForm.comment" type="text" :aria-label="t('settings.comment')" />
-        </div>
-        <!-- The fields above are blank until loadIdentity() succeeds, and Save
-             sends them unconditionally, so a failed load must disable Save
-             rather than let it write empty strings over the stored values. -->
-        <div
-          v-if="identityError"
-          class="tile"
-          style="margin-top:10px;border-left:3px solid var(--down)"
-          role="alert"
-        >
-          <div>{{ t('settings.identity_load_failed') }}</div>
-          <div class="sub mono" style="margin-top:4px">{{ finiteText(identityError) }}</div>
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <button class="primary" :disabled="saving || !identityLoaded" @click="saveIdentity">{{ t('settings.save_identity') }}</button>
-          <button :disabled="saving" @click="loadIdentity">{{ t('common.reload') }}</button>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.shortcuts') }}</h2>
-        <div class="btns" style="flex-direction:column;align-items:stretch">
-          <router-link class="btn" to="/users">{{ t('nav.users') }}</router-link>
-          <router-link class="btn" to="/scheduler">{{ t('nav.scheduler') }}</router-link>
-          <router-link class="btn" to="/health">{{ t('nav.health') }}</router-link>
-          <router-link class="btn" to="/gateway">{{ t('nav.gateway') }}</router-link>
-          <router-link class="btn" to="/containers">{{ t('nav.docker') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabIdentity v-else-if="tab==='identity'" />
 
     <div v-else-if="tab==='panel' && form" class="two-col">
       <SettingsLauncher />
@@ -267,505 +216,37 @@
       <SettingsUps />
     </div>
 
-    <div v-else-if="tab==='docker'">
-      <LoadFailure v-if="dockerError" :detail="dockerError" :retry="loadDockerInfo" />
-      <div class="card" v-if="dockerInfo">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.docker_engine') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.docker_hint') }}</p>
-        <div class="form-grid" v-if="dockerInfo.engine_up">
-          <label>{{ t('common.engine') }}</label>
-          <div><span class="badge ok">{{ t('common.running') }}</span> {{ finiteText(dockerInfo.info?.Name, '') }}</div>
-          <label>{{ t('settings.version') }}</label>
-          <div class="mono">{{ finiteText(dockerInfo.info?.ServerVersion) }}</div>
-          <label>OrbStack</label>
-          <div class="mono">{{ finiteText(dockerInfo.orb_version) }}</div>
-          <label>OS / Arch</label>
-          <div class="mono">{{ finiteText(dockerInfo.info?.OperatingSystem) }} · {{ finiteText(dockerInfo.info?.Architecture) }}</div>
-          <label>CPU / RAM</label>
-          <div>{{ finiteN(dockerInfo.info?.NCPU) }} · {{ memGb(dockerInfo.info?.MemTotal) }} GB</div>
-          <label>{{ t('docker.driver') }}</label>
-          <div class="mono">{{ finiteText(dockerInfo.info?.Driver) }} · {{ finiteText(dockerInfo.info?.DockerRootDir) }}</div>
-          <label>{{ t('docker.containers') }}</label>
-          <div>
-            {{ t('common.running') }} {{ finiteN(dockerInfo.info?.ContainersRunning, 0) }}
-            · {{ t('common.stopped') }} {{ finiteN(dockerInfo.info?.ContainersStopped, 0) }}
-            · images {{ finiteN(dockerInfo.info?.Images, 0) }}
-          </div>
-        </div>
-        <div v-else class="placeholder">{{ finiteText(dockerInfo.message, '') || t('common.off') }}</div>
-        <div class="btns" style="margin-top:12px">
-          <router-link class="btn primary" to="/containers">{{ t('nav.docker') }}</router-link>
-          <button @click="loadDockerInfo">{{ t('common.refresh') }}</button>
-        </div>
-      </div>
-      <div v-else-if="!dockerError" class="placeholder">{{ t('common.loading') }}</div>
-    </div>
+    <SettingsTabDocker v-else-if="tab==='docker'" />
 
     <!-- VMs -->
-    <div v-else-if="tab==='vms'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.vm_manager') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.vm_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab: the
-             colored line in the list card names the failure but offers no
-             retry and is never announced. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.vms">
-          <label>UTM</label>
-          <div>
-            <span class="badge" :class="sysBundle.vms.utm_available ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(sysBundle).vms).utm_available ? t('common.ok') : '—' }}
-            </span>
-          </div>
-          <label>OrbStack</label>
-          <div>
-            <span class="badge" :class="sysBundle.vms.orb_available ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(sysBundle).vms).orb_available ? t('common.ok') : '—' }}
-            </span>
-          </div>
-          <label>{{ t('settings.vm_total') }}</label>
-          <div>{{ finiteN(sysBundle.vms.total, 0) }} · {{ t('common.running') }} {{ finiteN(sysBundle.vms.running, 0) }}</div>
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <router-link class="btn primary" to="/vms">{{ t('nav.vms') }}</router-link>
-          <button @click="loadSysBundle">{{ t('common.refresh') }}</button>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.vm_list') }}</h2>
-        <div v-if="sysBundleError && !sysBundle" class="sub" style="color:var(--down-text)">{{ finiteText(sysBundleError) }}</div>
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="table-wrap" v-else-if="asArray(sysBundle.vms?.items).length">
-        <table class="dense fit-m">
-          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('common.status') }}</th><th>{{ t('settings.col_backend') }}</th></tr></thead>
-          <tbody>
-            <tr v-for="v in asArray(asRecord(asRecord(sysBundle).vms).items)" :key="finiteText(asRecord(v).id)">
-              <td>{{ finiteText(asRecord(v).name) }}</td>
-              <td><span class="badge">{{ finiteText(asRecord(v).state) }}</span></td>
-              <td class="mono">{{ finiteText(asRecord(v).backend) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        </div>
-        <div v-else class="sub">{{ t('settings.vm_empty') }}</div>
-      </div>
-    </div>
+    <SettingsTabVms v-else-if="tab==='vms'" />
 
     <!-- Date & Time -->
-    <div v-else-if="tab==='datetime'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.datetime') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.datetime_hint') }}</p>
-        <!-- The read-only system tabs render nothing but their headings while
-             the bundle is missing, so a failed read looked like an empty page
-             with no explanation and no way to retry. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.datetime">
-          <label>{{ t('settings.now') }}</label>
-          <div class="mono">{{ finiteText(sysBundle.datetime.now) }}</div>
-          <label>{{ t('settings.timezone') }}</label>
-          <div class="mono">{{ finiteText(sysBundle.datetime.timezone) }}</div>
-          <label>NTP</label>
-          <div>
-            <span class="badge" :class="sysBundle.datetime.ntp_enabled ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(sysBundle).datetime).ntp_enabled == null ? '—' : (asRecord(asRecord(sysBundle).datetime).ntp_enabled ? t('common.on') : t('common.off')) }}
-            </span>
-            <span class="mono" style="margin-left:8px">{{ finiteText(sysBundle.datetime.ntp_server, '') }}</span>
-          </div>
-          <label>Unix</label>
-          <div class="mono">{{ finiteN(sysBundle.datetime.unix) }}</div>
-        </div>
-        <p class="hint">{{ finiteText(sysBundle?.datetime?.hint) }}</p>
-        <div class="btns" style="margin-top:10px">
-          <button class="primary" @click="loadSysBundle">{{ t('common.refresh') }}</button>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.shortcuts') }}</h2>
-        <div class="btns" style="flex-direction:column;align-items:stretch">
-          <router-link class="btn" to="/scheduler">{{ t('nav.scheduler') }}</router-link>
-          <router-link class="btn" to="/maintenance">{{ t('nav.maintenance') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabDatetime v-else-if="tab==='datetime'" />
 
     <!-- Power + UPS -->
-    <div v-else-if="tab==='power'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.power') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.power_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab: the
-             colored line in the assertions card names the failure but offers
-             no retry and is never announced. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.power">
-          <label>{{ t('settings.sleep') }}</label>
-          <div class="row" style="gap:8px">
-            <input v-model.number="powerForm.sleep" type="number" min="0" max="180" style="width:80px" :aria-label="t('settings.sleep')" />
-            <span class="meta">{{ t('settings.minutes') }} · 0={{ t('settings.never') }}</span>
-            <button class="tiny" :disabled="saving" @click="applyPower('sleep')">{{ t('common.apply') }}</button>
-          </div>
-          <label>{{ t('settings.displaysleep') }}</label>
-          <div class="row" style="gap:8px">
-            <input v-model.number="powerForm.displaysleep" type="number" min="0" max="180" style="width:80px" :aria-label="t('settings.displaysleep')" />
-            <span class="meta">{{ t('settings.minutes') }}</span>
-            <button class="tiny" :disabled="saving" @click="applyPower('displaysleep')">{{ t('common.apply') }}</button>
-          </div>
-          <label>{{ t('settings.disksleep') }}</label>
-          <div class="row" style="gap:8px">
-            <input v-model.number="powerForm.disksleep" type="number" min="0" max="180" style="width:80px" :aria-label="t('settings.disksleep')" />
-            <span class="meta">{{ t('settings.minutes') }}</span>
-            <button class="tiny" :disabled="saving" @click="applyPower('disksleep')">{{ t('common.apply') }}</button>
-          </div>
-          <label>WoL</label>
-          <div class="row" style="gap:8px">
-            <select v-model.number="powerForm.womp" style="width:100px" aria-label="WoL">
-              <option :value="1">{{ t('common.on') }}</option>
-              <option :value="0">{{ t('common.off') }}</option>
-            </select>
-            <button class="tiny" :disabled="saving" @click="applyPower('womp')">{{ t('common.apply') }}</button>
-          </div>
-        </div>
-        <p class="hint">{{ finiteText(sysBundle?.power?.hint) }}</p>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.ups') }}</h2>
-        <div class="form-grid" v-if="sysBundle?.power?.ups">
-          <label>{{ t('settings.power_source') }}</label>
-          <div>
-            <span class="badge" :class="sysBundle.power.ups.on_ac ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(asRecord(sysBundle).power).ups).source === 'ac' ? 'AC' : finiteText(asRecord(asRecord(asRecord(sysBundle).power).ups).source) }}
-            </span>
-          </div>
-          <label>{{ t('settings.battery') }}</label>
-          <div>
-            <span v-if="finiteN(sysBundle.power.ups.battery_percent, null) != null">
-              {{ withUnit(sysBundle.power.ups.battery_percent, '%') }}
-              <span class="meta" v-if="sysBundle.power.ups.charging">· {{ t('settings.charging') }}</span>
-            </span>
-            <span v-else>—</span>
-          </div>
-        </div>
-        <p class="hint">{{ finiteText(sysBundle?.power?.ups?.hint) }}</p>
-        <h2 class="section-title">{{ t('settings.assertions') }}</h2>
-        <div v-if="sysBundleError && !sysBundle" class="sub" style="color:var(--down-text)">{{ finiteText(sysBundleError) }}</div>
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div v-else-if="asArray(sysBundle.power?.assertions).length" class="mono" style="font-size:11px;max-height:180px;overflow:auto">
-          <div v-for="(a,i) in asArray(sysBundle.power.assertions)" :key="i" style="margin-bottom:6px">{{ finiteText(a) }}</div>
-        </div>
-        <div v-else class="sub">{{ t('settings.no_assertions') }}</div>
-        <p v-if="hiddenAssertions" class="hint">
-          {{ t('settings.assertions_truncated', {
-            shown: asArray(sysBundle?.power?.assertions).length,
-            total: finiteN(sysBundle?.power?.assertion_count),
-          }) }}
-        </p>
-        <div class="btns" style="margin-top:10px">
-          <button @click="loadSysBundle">{{ t('common.refresh') }}</button>
-          <router-link class="btn" to="/maintenance">{{ t('nav.maintenance') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabPower v-else-if="tab==='power'" />
 
     <!-- Disk -->
-    <div v-else-if="tab==='disk'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.disk') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.disk_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab: the
-             colored line in the disk-power card names the failure but offers
-             no retry and is never announced. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.disk">
-          <label>disksleep</label>
-          <div>{{ finiteN(sysBundle.disk.disksleep_minutes) }} {{ t('settings.minutes') }}</div>
-          <label>{{ t('settings.disk_count') }}</label>
-          <div>{{ finiteN(sysBundle.disk.disk_count, 0) }}</div>
-        </div>
-        <p class="hint">{{ finiteText(sysBundle?.disk?.hint) }}</p>
-        <div class="btns" style="margin-top:10px">
-          <router-link class="btn primary" to="/main">{{ t('nav.main') }}</router-link>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.disk_power') }}</h2>
-        <div v-if="sysBundleError && !sysBundle" class="sub" style="color:var(--down-text)">{{ finiteText(sysBundleError) }}</div>
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="table-wrap" v-else-if="asArray(sysBundle.disk?.power_disks).length">
-        <table class="dense fit-m">
-          <thead><tr><th>{{ t('settings.disk') }}</th><th>{{ t('common.status') }}</th><th>{{ t('common.size') }}</th></tr></thead>
-          <tbody>
-            <tr v-for="d in asArray(asRecord(asRecord(sysBundle).disk).power_disks)" :key="finiteText(asRecord(d).id)">
-              <td>{{ finiteText(asRecord(d).name) }}</td>
-              <td><span class="badge">{{ finiteText(asRecord(d).power_state) }}</span></td>
-              <td class="mono">{{ sizeGb(asRecord(d).size_gb) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        </div>
-        <div v-else class="sub">{{ t('settings.disk_power_empty') }}</div>
-      </div>
-    </div>
+    <SettingsTabDisk v-else-if="tab==='disk'" />
 
     <!-- Network -->
-    <div v-else-if="tab==='network'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.network') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.network_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.alias_auto">
-          <label>{{ t('settings.auto_bind') }}</label>
-          <div>
-            <span class="badge" :class="sysBundle.alias_auto.config?.auto_bind ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(asRecord(sysBundle).alias_auto).config).auto_bind ? t('common.on') : t('common.off') }}
-            </span>
-          </div>
-          <label>{{ t('settings.preferred_nic') }}</label>
-          <div class="mono" v-if="sysBundle.alias_auto.preferred">
-            {{ finiteText(sysBundle.alias_auto.preferred.device) }} · {{ finiteText(sysBundle.alias_auto.preferred.service) }}
-            · {{ finiteText(sysBundle.alias_auto.preferred.primary_ip) }}
-          </div>
-          <div v-else style="color:var(--down-text)">—</div>
-          <label>{{ t('settings.managed_ips') }}</label>
-          <div>
-            <span v-for="ip in asArray(sysBundle.alias_auto.config?.ips)" :key="ip" class="badge ok" style="margin-right:4px">{{ finiteText(ip) }}</span>
-          </div>
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <router-link class="btn primary" to="/network">{{ t('nav.network') }}</router-link>
-          <button @click="runAliasAlign" :disabled="saving">{{ t('settings.align_alias') }}</button>
-          <button @click="loadSysBundle">{{ t('common.refresh') }}</button>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.shortcuts') }}</h2>
-        <div class="btns" style="flex-direction:column;align-items:stretch">
-          <router-link class="btn" to="/network">{{ t('nav.network') }}</router-link>
-          <router-link class="btn" to="/gateway">{{ t('nav.gateway') }}</router-link>
-          <router-link class="btn" to="/wireguard">{{ t('nav.wireguard') }}</router-link>
-          <router-link class="btn" to="/bookmarks">{{ t('nav.bookmarks') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabNetwork v-else-if="tab==='network'" />
 
     <!-- Shares -->
-    <div v-else-if="tab==='shares'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.shares') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.shares_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.shares">
-          <label>smbd</label>
-          <div>
-            <span class="badge" :class="sysBundle.shares.smb_running ? 'ok' : 'down'">
-              {{ asRecord(asRecord(sysBundle).shares).smb_running ? t('common.running') : t('common.off') }}
-            </span>
-          </div>
-          <label>{{ t('settings.share_count') }}</label>
-          <div>{{ finiteN(sysBundle.shares.share_count, 0) }}</div>
-        </div>
-        <p class="hint">{{ finiteText(sysBundle?.shares?.hint) }}</p>
-        <div class="btns" style="margin-top:10px">
-          <router-link class="btn primary" to="/shares">{{ t('nav.shares') }}</router-link>
-          <router-link class="btn" to="/users">{{ t('nav.users') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabShares v-else-if="tab==='shares'" />
 
     <!-- Scheduler -->
-    <div v-else-if="tab==='scheduler'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.scheduler') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.scheduler_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.scheduler">
-          <label>{{ t('settings.timer_count') }}</label>
-          <div>{{ finiteN(sysBundle.scheduler.count, 0) }}</div>
-        </div>
-        <div class="table-wrap" style="margin-top:10px" v-if="asArray(sysBundle?.scheduler?.timers).length">
-        <table class="dense fit-m">
-          <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('settings.col_interval') }}</th></tr></thead>
-          <tbody>
-            <tr v-for="(tm, i) in asArray(asRecord(asRecord(sysBundle).scheduler).timers).slice(0, 15)" :key="i">
-              <td class="mono" style="font-size:11px">{{ finiteText(asRecord(tm).label) }}</td>
-              <td class="mono">{{ finiteN(asRecord(tm).interval, null) != null ? withUnit(asRecord(tm).interval, 's') : (asRecord(tm).calendar ? 'cal' : '—') }}</td>
-            </tr>
-          </tbody>
-        </table>
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <router-link class="btn primary" to="/scheduler">{{ t('nav.scheduler') }}</router-link>
-          <router-link class="btn" to="/maintenance">{{ t('nav.maintenance') }}</router-link>
-          <button @click="loadSysBundle">{{ t('common.refresh') }}</button>
-        </div>
-      </div>
-    </div>
+    <SettingsTabScheduler v-else-if="tab==='scheduler'" />
 
     <!-- Management Access -->
-    <div v-else-if="tab==='access'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.access') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.access_hint') }}</p>
-        <!-- Same empty-vs-failed distinction as the Date & Time tab. -->
-        <LoadFailure v-if="sysBundleError && !sysBundle" :detail="sysBundleError" :retry="loadSysBundle" />
-        <div v-else-if="!sysBundle" class="sub">{{ t('common.loading') }}</div>
-        <div class="form-grid" v-if="sysBundle?.management">
-          <label>{{ t('settings.panel_port') }}</label>
-          <div class="mono">{{ finiteN(sysBundle.management.panel_port) }}</div>
-          <label>{{ t('settings.auth') }}</label>
-          <div>
-            <span class="badge" :class="sysBundle.management.auth_enabled ? 'ok' : 'warn'">
-              {{ asRecord(asRecord(sysBundle).management).auth_enabled ? t('common.on') : t('common.off') }}
-            </span>
-            · {{ finiteText(sysBundle.management.username) }}
-          </div>
-          <label>{{ t('settings.auth_localhost') }}</label>
-          <div>{{ asRecord(asRecord(sysBundle).management).allow_localhost ? t('common.yes') : t('common.no') }}</div>
-          <label>{{ t('tools.host_ip') }}</label>
-          <div class="mono">{{ finiteText(sysBundle.management.host_ip) }}</div>
-          <label>Nginx HTTPS</label>
-          <div class="mono">{{ finiteText(sysBundle.management.nginx_https) }}</div>
-          <label>{{ t('settings.version') }}</label>
-          <div>
-            ServerHub {{ finiteText(sysBundle.management.version) }}
-            <template v-if="sysBundle.management.panel_update?.update_available">
-              · {{ t('settings.update_available', { v: finiteText(sysBundle.management.panel_update.latest) }) }}
-              <router-link class="btn tiny primary" to="/tools?tab=updates">{{ t('dashboard.open_updates') }}</router-link>
-            </template>
-          </div>
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <button class="primary" @click="switchTab('panel')">{{ t('settings.edit_panel') }}</button>
-          <a class="btn" href="/api/export/services-yaml" download="services.yaml">{{ t('settings.export_yaml') }}</a>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.paths') }}</h2>
-        <div class="mono" style="font-size:11px;line-height:1.6" v-if="sysBundle?.management?.paths">
-          <div>BASE: {{ finiteText(sysBundle.management.paths.base) }}</div>
-          <div>YAML: {{ finiteText(sysBundle.management.paths.services_yaml) }}</div>
-          <div v-if="sysBundle.management.paths.data">DATA: {{ finiteText(sysBundle.management.paths.data) }}</div>
-        </div>
-        <div class="btns" style="margin-top:12px;flex-direction:column;align-items:stretch">
-          <router-link class="btn" to="/modules">{{ t('nav.modules') }}</router-link>
-          <router-link class="btn" to="/health">{{ t('nav.health') }}</router-link>
-          <router-link class="btn" to="/backups">{{ t('nav.backups') }}</router-link>
-        </div>
-      </div>
-    </div>
+    <SettingsTabAccess v-else-if="tab==='access'" />
 
     <!-- Advanced / Other -->
-    <div v-else-if="tab==='advanced' && form">
-    <div class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.advanced') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.advanced_hint') }}</p>
-        <div class="form-grid">
-          <!-- Same as the notify tab: the grid <label>s carry no for/id, so
-               each checkbox names itself. -->
-          <label>{{ t('settings.adaptive') }}</label>
-          <input type="checkbox" v-model="form.adaptive" :aria-label="t('settings.adaptive')" />
-          <label>{{ t('settings.alias_auto') }}</label>
-          <input type="checkbox" v-model="form.ip_aliases.auto_bind" :aria-label="t('settings.alias_auto')" />
-          <label>{{ t('settings.prefer_wired') }}</label>
-          <input type="checkbox" v-model="form.ip_aliases.prefer_wired" :aria-label="t('settings.prefer_wired')" />
-          <label>{{ t('settings.alias_interval') }}</label>
-          <!-- Backend is IpAliasesPatch.interval = Field(ge=30, le=600); a lower
-               bound of 15 here made the whole Advanced save 422 silently. -->
-          <input v-model.number="form.ip_aliases.interval" type="number" min="30" max="600" :aria-label="t('settings.alias_interval')" />
-          <label>{{ t('settings.resource_mode') }}</label>
-          <select v-model="form.resource_mode" :aria-label="t('settings.resource_mode')">
-            <option value="low">{{ t('settings.resource_mode_low') }}</option>
-            <option value="high">{{ t('settings.resource_mode_high') }}</option>
-          </select>
-          <label>{{ t('settings.metrics_interval') }}</label>
-          <input v-model.number="form.metrics_interval" type="number" min="15" max="600" :aria-label="t('settings.metrics_interval')" />
-          <label>{{ t('settings.alert_interval') }}</label>
-          <input v-model.number="form.alert_interval" type="number" min="15" max="600" :aria-label="t('settings.alert_interval')" />
-        </div>
-        <p class="hint">{{ t('settings.resource_mode_hint') }}</p>
-        <p class="hint">{{ t('settings.adaptive_hint') }}</p>
-        <div class="btns" style="margin-top:12px">
-          <button class="primary" :disabled="saving" @click="saveAdvanced">{{ t('settings.save_settings') }}</button>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.terminal_title') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.terminal_hint') }}</p>
-        <div class="form-grid">
-          <label>{{ t('settings.terminal_host_enabled') }}</label>
-          <input type="checkbox" v-model="form.terminal.host_enabled" :aria-label="t('settings.terminal_host_enabled')" />
-        </div>
-        <p class="hint danger-hint">⚠ {{ t('settings.terminal_warning') }}</p>
-        <div class="btns" style="margin-top:12px">
-          <button class="primary" :disabled="saving" @click="saveTerminal">{{ t('settings.save_settings') }}</button>
-        </div>
-      </div>
-      <div class="card" data-test="settings-ollama">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.ollama_title') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.ollama_hint') }}</p>
-        <div class="form-grid">
-          <label>{{ t('settings.ollama_url') }}</label>
-          <input v-model="form.ollama.url" type="text" :aria-label="t('settings.ollama_url')" />
-          <label>{{ t('settings.ollama_label') }}</label>
-          <input
-            v-model="form.ollama.label"
-            type="text"
-            :placeholder="t('settings.ollama_label_ph')"
-            :aria-label="t('settings.ollama_label')"
-          />
-        </div>
-        <div class="btns" style="margin-top:12px">
-          <button class="primary" :disabled="saving" @click="saveOllama">{{ t('settings.save_settings') }}</button>
-          <router-link class="btn" to="/ollama">{{ t('nav.ollama') }}</router-link>
-        </div>
-      </div>
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.ssd_friendly') }}</h2>
-        <p class="hint" style="margin-top:0">{{ finiteText(sysBundle?.other?.ssd_friendly?.hint, '') || t('settings.ssd_hint') }}</p>
-        <ul class="hint" style="margin:0;padding-left:18px;line-height:1.7">
-          <li>{{ t('settings.ssd_item_metrics') }}</li>
-          <li>{{ t('settings.ssd_item_alerts') }}</li>
-          <li>{{ t('settings.ssd_item_bak') }}</li>
-          <li>{{ t('settings.ssd_item_interval') }}</li>
-        </ul>
-      </div>
-    </div>
-    <ServiceSignatures />
-    <GroupRules />
-    </div>
+    <SettingsTabAdvanced v-else-if="tab==='advanced' && form" />
 
     <!-- Diagnostics -->
-    <div v-else-if="tab==='diagnostics'" class="two-col">
-      <div class="card">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.diagnostics') }}</h2>
-        <p class="hint" style="margin-top:0">{{ t('settings.diagnostics_hint') }}</p>
-        <div class="btns" style="flex-direction:column;align-items:stretch">
-          <button class="primary" :disabled="saving" @click="runDiagnostics">{{ t('settings.gen_diagnostics') }}</button>
-          <a class="btn" href="/api/diagnostics/download">{{ t('settings.download_diagnostics') }}</a>
-          <a class="btn" href="/api/export/services-yaml" download="services.yaml">{{ t('settings.export_yaml') }}</a>
-          <router-link class="btn" to="/health">{{ t('nav.health') }}</router-link>
-          <router-link class="btn" to="/logs">{{ t('nav.logs') }}</router-link>
-        </div>
-        <!-- role=status: the saved path (or the save failure) lands here after
-             the click; without a live region it appeared silently. -->
-        <p class="hint" v-if="diagMsg" style="margin-top:12px" role="status">{{ finiteText(diagMsg) }}</p>
-      </div>
-      <div class="card" v-if="diagPreview">
-        <h2 class="section-title" style="margin-top:0">{{ t('settings.diag_preview') }}</h2>
-        <pre class="mono" style="font-size:11px;max-height:360px;overflow:auto;margin:0;white-space:pre-wrap" role="status" aria-live="polite">{{ finiteText(diagPreview) }}</pre>
-      </div>
-    </div>
+    <SettingsTabDiagnostics v-else-if="tab==='diagnostics'" />
 
     <div class="toolbar" style="margin-top:16px" v-if="form && (tab==='panel' || tab==='notify')">
       <button class="primary" :disabled="saving" @click="save">{{ t('settings.save_settings') }}</button>
@@ -802,14 +283,25 @@ import LoadFailure from '../components/LoadFailure.vue'
 // Each of these is the whole body of one tab section, so they load when that tab
 // is first shown instead of inflating the Settings chunk for every tab.
 const NotifyChannels = defineAsyncComponent(() => import('../components/NotifyChannels.vue'))
-const ServiceSignatures = defineAsyncComponent(() => import('../components/ServiceSignatures.vue'))
-const GroupRules = defineAsyncComponent(() => import('../components/GroupRules.vue'))
 // The self-contained cards of the panel and notify tabs: each owns its requests and loads when
 // its tab first shows. Their data survives a tab switch through `settingsRetained`.
 const SettingsLauncher = defineAsyncComponent(() => import('../components/SettingsLauncher.vue'))
 const SettingsTwofa = defineAsyncComponent(() => import('../components/SettingsTwofa.vue'))
 const SettingsApiKeys = defineAsyncComponent(() => import('../components/SettingsApiKeys.vue'))
 const SettingsUps = defineAsyncComponent(() => import('../components/SettingsUps.vue'))
+// The remaining tab bodies, each loaded the first time its tab is shown.
+const SettingsTabIdentity = defineAsyncComponent(() => import('../components/SettingsTabIdentity.vue'))
+const SettingsTabDocker = defineAsyncComponent(() => import('../components/SettingsTabDocker.vue'))
+const SettingsTabVms = defineAsyncComponent(() => import('../components/SettingsTabVms.vue'))
+const SettingsTabDatetime = defineAsyncComponent(() => import('../components/SettingsTabDatetime.vue'))
+const SettingsTabPower = defineAsyncComponent(() => import('../components/SettingsTabPower.vue'))
+const SettingsTabDisk = defineAsyncComponent(() => import('../components/SettingsTabDisk.vue'))
+const SettingsTabNetwork = defineAsyncComponent(() => import('../components/SettingsTabNetwork.vue'))
+const SettingsTabShares = defineAsyncComponent(() => import('../components/SettingsTabShares.vue'))
+const SettingsTabScheduler = defineAsyncComponent(() => import('../components/SettingsTabScheduler.vue'))
+const SettingsTabAccess = defineAsyncComponent(() => import('../components/SettingsTabAccess.vue'))
+const SettingsTabAdvanced = defineAsyncComponent(() => import('../components/SettingsTabAdvanced.vue'))
+const SettingsTabDiagnostics = defineAsyncComponent(() => import('../components/SettingsTabDiagnostics.vue'))
 
 const toast = inject('toast')
 const route = useRoute()
@@ -1454,6 +946,14 @@ async function forceCheck() {
     endSaving(generation)
   }
 }
+
+// State and handlers the tab bodies render (see the SettingsTab*.vue components).
+provide('settingsTab', {
+  applyPower, diagMsg, diagPreview, dockerError, dockerInfo, form, hiddenAssertions, identity,
+  identityError, identityForm, identityLoaded, loadDockerInfo, loadIdentity, loadSysBundle,
+  memGb, powerForm, runAliasAlign, runDiagnostics, saveAdvanced, saveIdentity, saveOllama,
+  saveTerminal, saving, sizeGb, switchTab, sysBundle, sysBundleError,
+})
 
 watch(() => route.query.tab, (q) => {
   const raw = Array.isArray(q) ? q[0] : q

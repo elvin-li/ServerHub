@@ -18,10 +18,12 @@ const APPS_FILES = [
   'views/Apps.vue', 'components/AppsDetailDrawer.vue',
   'components/AppsInstallModal.vue', 'components/AppsRemoteModal.vue', 'lib/catalogRemote.js',
 ]
-// Likewise the self-contained cards of Settings (launcher, 2FA, API keys, UPS).
+// Likewise the cards and tab bodies of Settings.
 const SETTINGS_FILES = [
   'views/Settings.vue', 'components/SettingsLauncher.vue', 'components/SettingsTwofa.vue',
   'components/SettingsApiKeys.vue', 'components/SettingsUps.vue',
+  ...['Identity', 'Docker', 'Vms', 'Datetime', 'Power', 'Disk', 'Network', 'Shares', 'Scheduler', 'Access',
+    'Advanced', 'Diagnostics'].map((name) => `components/SettingsTab${name}.vue`),
 ]
 const readSettings = () => SETTINGS_FILES.map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
 const readApps = () => APPS_FILES.map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')

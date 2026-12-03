@@ -74,15 +74,11 @@ vi.mock('vue-router', () => ({
 }))
 
 const {
-  createApiKey, getLauncherStatus, getTotpStatus, getUps, getUpsShutdownPlan, listApiKeys, testNotify,
-  putUpsSettings,
+  createApiKey, getIdentity, getLauncherStatus, getSystemSettings, getTotpStatus, getUps, getUpsShutdownPlan,
+  listApiKeys, putIdentity, putUpsSettings, setPowerSetting, testNotify,
 } = await import('../api/client')
 const Settings = (await import('./Settings.vue')).default
-// Loading the chunks up front lets flushPromises() settle the async wrappers.
-await import('../components/SettingsApiKeys.vue')
-await import('../components/SettingsLauncher.vue')
-await import('../components/SettingsTwofa.vue')
-await import('../components/SettingsUps.vue')
+await import('./Settings.preload.js')
 
 const mounted = []
 afterEach(() => { for (const w of mounted.splice(0)) w.unmount() })
@@ -112,6 +108,8 @@ beforeEach(() => {
   listApiKeys.mockResolvedValue({ keys: [] })
   getUps.mockResolvedValue({ present: true, settings: { shutdown: {} }, shutdown_state: { phase: 'idle' } })
   getUpsShutdownPlan.mockResolvedValue({ catalog: { stacks: [], scripts: [] } })
+  getIdentity.mockResolvedValue({ computer_name: 'old-name', comment: '', host_ip_config: 'auto' })
+  getSystemSettings.mockResolvedValue({ power: { settings: { sleep: 0, displaysleep: 10, disksleep: 0, womp: 1 } } })
 })
 
 describe('Settings async cards', () => {
@@ -192,5 +190,43 @@ describe('Settings async cards', () => {
     await flushPromises()
     expect(save().attributes('disabled')).toBeUndefined()
     expect(putUpsSettings).not.toHaveBeenCalled()
+  })
+
+  it('imports every tab body only through dynamic import()', () => {
+    const src = readFileSync(resolve(__dirname, 'Settings.vue'), 'utf8')
+    for (const name of ['Identity', 'Docker', 'Vms', 'Datetime', 'Power', 'Disk', 'Network', 'Shares',
+      'Scheduler', 'Access', 'Advanced', 'Diagnostics']) {
+      const tab = `SettingsTab${name}`
+      expect(src, `${tab} must not be a static import`).not.toMatch(new RegExp(`^import ${tab}\\b`, 'm'))
+      expect(src).toMatch(new RegExp(`${tab} = defineAsyncComponent\\(\\(\\) => import\\('../components/${tab}\\.vue'\\)\\)`))
+    }
+  })
+
+  it('renders a tab body from the page state: Power applies an edited value through the page handler', async () => {
+    setPowerSetting.mockResolvedValue({ ok: true })
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(getSystemSettings).not.toHaveBeenCalled()
+    await goTo('power')
+    expect(getSystemSettings).toHaveBeenCalledTimes(1)
+    const sleep = wrapper.find('input[aria-label="settings.sleep"]')
+    expect(sleep.exists()).toBe(true)
+    await sleep.setValue('30')
+    await sleep.element.closest('div').querySelector('button.tiny').click()
+    await flushPromises()
+    expect(setPowerSetting).toHaveBeenCalledWith('sleep', 30)
+  })
+
+  it('Identity tab edits and saves through the page handler', async () => {
+    putIdentity.mockResolvedValue({ message: 'saved' })
+    const wrapper = mountSettings()
+    await flushPromises()
+    await goTo('identity')
+    const name = wrapper.find('input[aria-label="settings.computer_name"]')
+    expect(name.element.value).toBe('old-name')
+    await name.setValue('new-name')
+    await wrapper.findAll('button').find((b) => b.text() === 'settings.save_identity').trigger('click')
+    await flushPromises()
+    expect(putIdentity).toHaveBeenCalledWith(expect.objectContaining({ computer_name: 'new-name' }))
   })
 })

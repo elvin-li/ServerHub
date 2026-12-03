@@ -83,8 +83,7 @@ const {
   getUps, getUpsShutdownPlan, putUpsSettings, runUpsShutdownDrill,
 } = await import('../api/client')
 const Settings = (await import('./Settings.vue')).default
-// The UPS card is an async chunk of Settings.vue; loading it up front lets flushPromises() settle it.
-await import('../components/SettingsUps.vue')
+await import('./Settings.preload.js')
 
 const UPS = {
   present: true,
