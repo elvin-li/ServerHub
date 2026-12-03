@@ -84,6 +84,13 @@ def _validated_params(job_type: str, params: dict) -> dict:
         out: dict[str, Any] = {"stack_id": stack_id}
         retain = params.get("retain")
         if retain not in (None, ""):
+            # ``retain`` is how many backups survive pruning, so a value
+            # ``int()`` merely coerces must not reach it: JSON ``true`` became
+            # 1 (prune every backup but the newest) and ``7.9`` became 7.
+            if type(retain) is bool or (
+                _isinst(retain, float) and not float(retain).is_integer()
+            ):
+                raise api_error("scheduler.bad_params", field="retain")
             try:
                 retain = int(retain)
             except (TypeError, ValueError, OverflowError):
