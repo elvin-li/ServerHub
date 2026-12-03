@@ -43,7 +43,10 @@ asked of the host resolver) and ``connect`` (loopback / LAN / unix-socket
 connects, ``host:port``), and ``which`` / ``exists`` / ``isfile`` / ``isdir`` / ``access`` /
 ``listdir`` (an "is it installed?" read of /opt/homebrew, /Applications, /usr/local,
 /usr/bin ... that found something on this host), each with the ``module.Class.test`` that was running.
-Calls a test stubbed never reach the audit hook, so every line is a real one.
+Calls a test stubbed never reach the audit hook, so every line is a real one.  The
+"installed?" paths of Homebrew, ``/Applications`` and the launchd directories are answered
+by ``tests/_host_view.py`` (nothing installed unless ``SERVERHUB_TESTS_HOST_VIEW`` says
+otherwise), so they no longer show up here.
 ``python -m tests._host_guard_report <file>`` prints the per-module table.
 """
 from __future__ import annotations
@@ -54,6 +57,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+
+from tests import _host_view
 
 #: launchctl verbs that read only.  Everything else (bootout, bootstrap,
 #: kickstart, kill, load, unload, enable, disable, remove, submit, start, stop,
@@ -611,6 +616,8 @@ def _host_path(path) -> bool:
         text = _text(path)
     except Exception:
         return False
+    if _host_view.current_mode() != "real" and _host_view.is_virtual(text):
+        return False  # answered by tests/_host_view.py, not by this Mac
     return text.startswith(_HOST_PREFIXES)
 
 
@@ -676,6 +683,7 @@ def install() -> None:
     global _installed
     if _installed:
         return
+    _host_view.install()
     report = os.environ.get(REPORT_ENV)
     if report:
         _install_report(report)
