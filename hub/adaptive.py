@@ -210,13 +210,19 @@ _lsof_refresh_lock = threading.Lock()
 #: Bumped on every invalidate so an in-flight refresh cannot republish a
 #: pre-action snapshot on top of a start/stop that finished while it ran.
 _lsof_generation = 0
+#: Rows of the last read that succeeded.  A failed read (no in-process rows
+#: and lsof failing or timing out) answers these instead of ``[]``, which
+#: made every agent lose its ports for the whole TTL.
+_lsof_last_good: list[dict[str, Any]] | None = None
 
 
 def invalidate_lsof_snapshot() -> None:
     """Drop the listener snapshot so the next read reflects current reality."""
-    global _lsof_generation
+    global _lsof_generation, _lsof_last_good
     with _lsof_lock:
         _lsof_generation += 1
+        # After a start/stop the old rows are not "last good" any more.
+        _lsof_last_good = None
         _lsof_cache["t"] = 0.0
         _lsof_cache["v"] = None
 
@@ -257,6 +263,7 @@ def _parse_lsof_listen(out: str) -> list[dict[str, Any]]:
 
 def lsof_listen_snapshot() -> list[dict[str, Any]]:
     """Every listening TCP socket on the host, cached behind a short TTL."""
+    global _lsof_last_good
     now = time.time()
     with _lsof_lock:
         if _lsof_cache["v"] is not None and now - _lsof_cache["t"] < _LSOF_TTL:
@@ -277,6 +284,7 @@ def lsof_listen_snapshot() -> list[dict[str, Any]]:
             raise
         except BaseException:
             native = None
+        rows = None
         try:
             if native is not None:
                 rows = [
@@ -289,12 +297,17 @@ def lsof_listen_snapshot() -> list[dict[str, Any]]:
                     ["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
                     timeout=10,
                 )
-                rows = _parse_lsof_listen(out) if rc == 0 else []
+                if rc == 0:
+                    rows = _parse_lsof_listen(out)
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            rows = []
+            rows = None
         with _lsof_lock:
+            if rows is None:
+                rows = list(_lsof_last_good or [])
+            else:
+                _lsof_last_good = rows
             if gen != _lsof_generation:
                 # invalidate() landed while we shelled out; do not revive the
                 # pre-action snapshot or the next ports_for_pid would miss a
