@@ -492,3 +492,56 @@ ingress:
 """)
         sites = {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
         self.assertEqual(sites["kept.example.com"]["_probe"][1], 4000)
+
+
+class CloudflaredServiceKindTests(_TmpTree):
+    """Origin kinds a real ingress uses besides http(s)://host:port."""
+
+    def _sites(self, body):
+        path = _write(self.root, "config.yml", "ingress:\n" + body + "  - service: http_status:404\n")
+        return {s["host"]: s for s in sites_svc.parse_cloudflared_config(path)}
+
+    def test_portless_ssh_rdp_smb_use_their_default_ports(self):
+        sites = self._sites(
+            "  - hostname: ssh.example.com\n    service: ssh://localhost\n"
+            "  - hostname: rdp.example.com\n    service: rdp://192.168.1.30\n"
+            "  - hostname: smb.example.com\n    service: smb://192.168.1.31\n"
+        )
+        self.assertEqual(sites["ssh.example.com"]["_probe"][:2], ("127.0.0.1", 22))
+        self.assertEqual(sites["rdp.example.com"]["_probe"][:2], ("192.168.1.30", 3389))
+        self.assertEqual(sites["smb.example.com"]["_probe"][:2], ("192.168.1.31", 445))
+
+    def test_built_in_services_are_not_flagged(self):
+        sites = self._sites(
+            "  - hostname: hello.example.com\n    service: hello_world\n"
+            "  - hostname: jump.example.com\n    service: bastion\n"
+        )
+        for host in ("hello.example.com", "jump.example.com"):
+            self.assertEqual(sites[host]["status"], "ok", host)
+            self.assertIsNone(sites[host]["_probe"])
+
+    def test_unix_socket_origin_is_checked_on_disk(self):
+        sock_path = self.root / "app.sock"
+        import socket as _socket
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        try:
+            srv.bind(str(sock_path))
+        except OSError:
+            srv.close()
+            self.skipTest("cannot bind a unix socket here")
+        self.addCleanup(srv.close)
+        sites = self._sites(
+            f"  - hostname: up.example.com\n    service: unix:{sock_path}\n"
+            f"  - hostname: gone.example.com\n    service: unix:{self.root / 'none.sock'}\n"
+        )
+        self.assertEqual(sites["up.example.com"]["status"], "ok")
+        self.assertEqual(sites["gone.example.com"]["status"], "warn")
+        self.assertIsNone(sites["up.example.com"]["_probe"])
+
+    def test_wildcard_hostname_is_listed_without_an_open_link(self):
+        sites = self._sites("  - hostname: \"*.wild.example.com\"\n    service: http://localhost:9000\n")
+        site = sites["*.wild.example.com"]
+        self.assertNotIn("open", site["actions"])
+        self.assertFalse(site["url"])  # the Sites page links on url
+        self.assertEqual(site["_probe"][1], 9000)
+        self.assertIn("wildcard", site["detail"])

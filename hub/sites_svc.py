@@ -26,6 +26,7 @@ import hashlib
 import os
 import re
 import socket
+import stat
 import ssl
 import time
 from pathlib import Path
@@ -558,6 +559,11 @@ def _apache_source() -> list[dict]:
 
 # ---------------------------------------------------------------- cloudflared
 
+#: Ports cloudflared dials for a portless origin URL.
+_CF_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443,
+                     "ssh": 22, "rdp": 3389, "smb": 445}
+
+
 def parse_cloudflared_config(path: Path) -> list[dict]:
     text = _read(path)
     if text is None:
@@ -589,10 +595,10 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
             continue  # a path-only rule names no site
         up_port = _upstream_port(service)
         if up_port is None:
-            # A portless http(s) origin is dialled on the scheme's default port.
-            scheme_m = re.match(r"^(https?)://(?:\[[^\]]+\]|[^/:]+)(?:/|$)", service.strip(), re.I)
+            # A portless origin is dialled on its scheme's default port.
+            scheme_m = re.match(r"^([a-z]+)://(?:\[[^\]]+\]|[^/:]+)(?:/|$)", service.strip(), re.I)
             if scheme_m:
-                up_port = 443 if scheme_m.group(1).lower() == "https" else 80
+                up_port = _CF_DEFAULT_PORTS.get(scheme_m.group(1).lower())
         up_host_m = re.match(r"^[a-z]+://(\[[^\]]+\]|[^/:]+)", service, re.I)
         up_host = up_host_m.group(1).strip("[]") if up_host_m else "127.0.0.1"
         tls_up = service.lower().startswith("https://")
@@ -609,8 +615,29 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
         site["_probe"] = ("127.0.0.1" if _is_local(up_host) else up_host, up_port, tls_up, None)
         if up_port is None:
             site["_probe"] = None
-            site["status"] = "warn" if not service.startswith("http_status") else "ok"
-            site["detail"] = f"service {service}"
+            kind = service.strip().lower()
+            if kind.startswith("unix:") or kind.startswith("unix+tls:"):
+                # A unix-socket origin: whether the socket exists is what this
+                # host can tell without speaking the origin's protocol.
+                sock = service.strip().split(":", 1)[1]
+                try:
+                    present = stat.S_ISSOCK(os.stat(sock).st_mode)
+                except (OSError, ValueError):
+                    present = False
+                site["status"] = "ok" if present else "warn"
+                site["detail"] = f"service {service}" + ("" if present else " · socket missing")
+            else:
+                # http_status:NNN, hello_world and bastion are served by
+                # cloudflared itself; anything else unknown stays a warning.
+                builtin = kind.startswith("http_status") or kind in ("hello_world", "bastion")
+                site["status"] = "ok" if builtin else "warn"
+                site["detail"] = f"service {service}"
+        if "*" in hostname:
+            # A wildcard rule matches many names but none is a link to open.
+            site["actions"] = [a for a in site["actions"] if a != "open"]
+            site["url"] = ""
+            site["urls"] = []
+            site["detail"] = "wildcard hostname · " + site["detail"]
         if after_catch_all:
             site["_probe"] = None
             site["status"] = "warn"
