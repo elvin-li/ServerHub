@@ -1,5 +1,7 @@
 <template>
-  <div class="lc" :class="{ quiet: quiet, stacked: stacked, fill: fill }">
+  <div class="lc" :class="{ quiet: quiet, stacked: stacked, fill: fill }" aria-hidden="true">
+    <!-- aria-hidden: decorative; every caller prints the live numbers beside
+         it, and the tick, time and legend text otherwise read as loose numbers. -->
     <div v-if="title" class="lc-title">{{ finiteText(title) }}</div>
     <div class="lc-plot">
       <div class="plot-row" :style="plotStyle">

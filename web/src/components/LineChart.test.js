@@ -525,3 +525,12 @@ describe('LineChart stacked gaps', () => {
     expect(lines(w)).toHaveLength(4)
   })
 })
+
+describe('LineChart accessibility', () => {
+  it('hides the decorative plot from screen readers', () => {
+    // Callers print the live numbers next to the chart; the tick labels, time
+    // labels and legend were read out as a stream of loose numbers.
+    const w = chart({ series: [{ name: 'cpu', values: [1, 2] }], unit: '%', title: 'CPU' })
+    expect(w.find('.lc').attributes('aria-hidden')).toBe('true')
+  })
+})
