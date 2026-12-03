@@ -227,7 +227,12 @@ def _run_with_password(shell_command: str, password: str, timeout: int) -> dict:
     )
     if rc == -1 and error == "timeout":
         log.warning("sudo timeout: %s", shell_command)
-        return {"ok": False, "error": "failed", "message": "sudo timeout"}
+        # ``timed_out``: the wait ended, not the work.  Only ``sudo`` is
+        # killed; the root ``/bin/sh -c`` it started may still be running the
+        # sequence, so a caller must not run a follow-up sequence on the same
+        # state (RSEC2 T4).  ``error`` stays ``failed`` for every router map.
+        return {"ok": False, "error": "failed", "message": "sudo timeout",
+                "timed_out": True}
     if rc == -1:
         # The spawn itself failed.  ``unavailable`` (the coded 503 "macOS
         # administrator authorization is unavailable") used to fire on the
