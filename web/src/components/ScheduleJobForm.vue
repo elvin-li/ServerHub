@@ -125,7 +125,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getStacks, rsyncPreview } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, recGet } from '../lib/finite'
@@ -228,6 +228,17 @@ function rsyncParams() {
     bwlimit_kbps: bwlimit.value || null,
   }
 }
+
+// A dry-run result describes the parameters it ran with. Once any of them
+// changes, the old counts (say "0 deletions" before delete was ticked) must
+// not sit above Save, and a dry-run still in flight for them is stale too.
+watch(() => JSON.stringify(rsyncParams()), () => {
+  if (!preview.value && !previewError.value && !previewing.value) return
+  previewGeneration += 1
+  preview.value = null
+  previewError.value = ''
+  previewing.value = false
+})
 
 function buildParams() {
   if (type.value === 'command') return { command: asTrimmed(command.value) }
