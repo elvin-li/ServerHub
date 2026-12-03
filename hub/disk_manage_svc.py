@@ -18,6 +18,7 @@ from hub.disk_snapshot import (
     physical_whole_disks,
     root_devices,
     root_info,
+    root_whole_disks,
 )
 from hub.errors import api_error
 from hub.util import fan_out, run_bytes, sh
@@ -1155,6 +1156,16 @@ def _identity_changed(did: str, wanted: dict) -> bool:
     return True
 
 
+def _root_wholes() -> frozenset:
+    """Whole disks ``/`` resolves to; empty when the shared read fails."""
+    try:
+        return frozenset(root_whole_disks())
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return frozenset()
+
+
 def disk_action(
     device: str,
     action: str,
@@ -1208,7 +1219,28 @@ def disk_action(
             # coded refusal.
             system = True
     else:
-        system = did == "disk0" or did.startswith("disk0s")
+        # No info (diskutil did not answer, or no such node): the boot
+        # volumes on Apple Silicon live on a synthesised container (disk3),
+        # so "starts with disk0" alone let disk3s5 (Data) be unmounted,
+        # renamed or erased while diskutil was slow.  Every disk ``/``
+        # resolves to counts, from the mount table and the shared union.
+        roots = set(_root_wholes())
+        try:
+            roots |= set(root_devices())
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
+        system = did == "disk0" or did.startswith("disk0s") or any(
+            did == whole or did.startswith(whole + "s") for whole in roots
+        )
+        if not system and action in ("eraseVolume", "format", "eraseDisk"):
+            # Erase needs to know what it erases: never on an unreadable node.
+            # A diskutil gone from disk is the likelier cause of no info at
+            # all; the fresh probe runs on this refusal path only.
+            if not _diskutil_on_disk():
+                raise api_error("disk.diskutil_missing")
+            raise api_error("disk.reread_failed", device=did)
     if system:
         raise api_error("disk.system_protected")
 
