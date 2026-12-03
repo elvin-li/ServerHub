@@ -941,6 +941,28 @@ def _spawn_receipt(argv: list[str], timeout: int, cwd: str | None = None) -> dic
         return _receipt_map({})
 
 
+def _audited_spawn(argv: list[str], timeout: int, base: dict, cwd: str | None = None) -> dict:
+    """:func:`_spawn_receipt`, auditing the run when it ends in a coded error.
+
+    ``_run`` answers a timeout by raising the coded 504 after killing the
+    process group, and the callers audit only after a receipt comes back, so
+    a host command that ran for up to :data:`MAX_TIMEOUT` seconds left no
+    line in the trail.  The normal path is audited by the caller as before.
+    """
+    try:
+        return _spawn_receipt(argv, timeout, cwd=cwd)
+    except HTTPException as exc:
+        detail = getattr(exc, "detail", None)
+        code = _mapping_get(detail, "code") if _isa(detail, dict) else None
+        entry = {"ts": _now(), **base, "rc": -1, "duration_ms": timeout * 1000}
+        if code == "terminal.timeout":
+            entry["timed_out"] = True
+        else:
+            entry["error"] = code
+        _audit(entry)
+        raise
+
+
 def _looks_engine_down(blob: str) -> bool:
     """``looks_engine_down`` through the seam guard.
 
@@ -1040,7 +1062,8 @@ def run_host(
     # command had already executed.  _config_text on stdout: a non-str (or
     # a str subclass whose ``rfind``/``endswith`` raises) used to blow
     # ``_split_cwd`` the same way.
-    result = _spawn_receipt([shell, "-c", _wrap_with_cwd(cmd)], secs, cwd=start_cwd)
+    base = {"target": "host", "who": who, "cwd": start_cwd, "shell": shell, "command": cmd}
+    result = _audited_spawn([shell, "-c", _wrap_with_cwd(cmd)], secs, base, cwd=start_cwd)
     result["stdout"], end_cwd = _split_cwd(
         _config_text(_mapping_get(result, "stdout", "")), start_cwd
     )
@@ -1174,7 +1197,11 @@ def run_container(
     # raising patched runner, a dict-subclass receipt, a missing field or a
     # hash-shadowing key used to detonate the route after the command
     # already executed.
-    result = _spawn_receipt([DOCKER, "exec", "--", name, sh, "-c", wrapped], secs)
+    base = {
+        "target": "container", "container": name, "who": who, "cwd": start_cwd,
+        "shell": sh, "command": cmd,
+    }
+    result = _audited_spawn([DOCKER, "exec", "--", name, sh, "-c", wrapped], secs, base)
     result["stdout"], end_cwd = _split_cwd(
         _config_text(_mapping_get(result, "stdout", "")), start_cwd
     )
