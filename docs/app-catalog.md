@@ -1,11 +1,12 @@
 # App catalog
 
-The **Apps** page installs curated self-hosted applications as Docker Compose
-stacks with one click: pick a template, review the pre-filled variables,
-install. Fifty templates ship built in — media (Jellyfin, Plex, Navidrome,
-the *arr suite), photos (Immich), files and sync (Nextcloud, Syncthing,
-FileBrowser), dashboards (Homarr, Glance, Homepage), networking (AdGuard
-Home, Nginx Proxy Manager, wg-easy, cloudflared), databases (Postgres,
+The **Apps** page installs curated self-hosted applications — both **native
+macOS / Homebrew / Apple Silicon GPU-ANE** packages and **container / Docker
+Compose** stacks — with one click: pick a template, review the pre-filled
+variables, install. Fifty templates ship built in — media (Jellyfin, Plex,
+Navidrome, the *arr suite), photos (Immich), files and sync (Nextcloud,
+Syncthing, FileBrowser), dashboards (Homarr, Glance, Homepage), networking
+(AdGuard Home, Nginx Proxy Manager, wg-easy, cloudflared), databases (Postgres,
 MariaDB, Redis), and operations tooling (Uptime Kuma, Dozzle, Watchtower,
 Duplicati, ntfy, Vaultwarden, …).
 
