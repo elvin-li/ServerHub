@@ -62,6 +62,13 @@ CODES.setdefault("terminal.timeout", (504, "command timed out after {seconds}s")
 CODES.setdefault("terminal.command_too_long", (400, "command exceeds {max} characters"))
 CODES.setdefault("terminal.too_many_sessions", (429, "too many interactive terminal sessions"))
 CODES.setdefault("terminal.runtime_not_found", (503, "terminal runtime is unavailable"))
+CODES.setdefault("terminal.too_many_runs", (429, "too many terminal commands are running"))
+
+#: Concurrent POST /api/terminal/run calls.  Each holds one of the 40 worker
+#: threads every sync route shares, for up to MAX_TIMEOUT seconds, so without
+#: a ceiling a burst of slow commands froze the whole panel.
+MAX_CONCURRENT_RUNS = 8
+_run_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
 
 MAX_COMMAND_LEN = 8000
 
@@ -1262,6 +1269,15 @@ def execute(
     who: str = "",
     cwd: str = "",
 ) -> dict:
+    if not _run_slots.acquire(blocking=False):
+        raise api_error("terminal.too_many_runs")
+    try:
+        return _execute(target, command, container, shell, timeout, who, cwd)
+    finally:
+        _run_slots.release()
+
+
+def _execute(target, command, container, shell, timeout, who, cwd) -> dict:
     # _isa + _config_text: the same class-property / subclass-method bomb
     # guard every other caller-supplied string above gets.
     if not _isa(target, str):

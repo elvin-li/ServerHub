@@ -3008,6 +3008,7 @@ export default {
       timeout: 'Command timed out after {seconds}s. Run long commands in the background or split them up',
       command_too_long: 'Command exceeds {max} characters',
       too_many_sessions: 'Too many interactive terminal sessions are open',
+      too_many_runs: 'Too many terminal commands are running. Wait for one to finish',
       runtime_not_found: 'The terminal runtime is unavailable',
       bad_command: 'Command contains invalid characters',
     },

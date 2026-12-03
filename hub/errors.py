@@ -111,6 +111,7 @@ CODES: dict[str, tuple[int, str]] = {
     "terminal.host_disabled": (403, "the host terminal is disabled"),
     "terminal.no_container": (400, "no container selected"),
     "terminal.bad_target": (400, "unknown terminal target: {target}"),
+    "terminal.too_many_runs": (429, "too many terminal commands are running"),
     # ── VM console ──────────────────────────────────────────────────────────
     "vm_console.browser_session_required": (401, "a browser session is required for VM consoles"),
     "vm_console.unavailable": (404, "a console is not available for this VM"),

@@ -3004,6 +3004,7 @@ export default {
       timeout: '命令执行超时（{seconds} 秒）。耗时较长的命令请放到后台运行或拆分执行',
       command_too_long: '命令超过 {max} 个字符',
       too_many_sessions: '交互式终端会话数量已达上限',
+      too_many_runs: '正在运行的终端命令过多，请等其中一条结束后再试',
       runtime_not_found: '终端运行环境不可用',
       bad_command: '命令包含无效字符',
     },
