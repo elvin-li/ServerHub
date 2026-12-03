@@ -2004,7 +2004,7 @@ describe('operations polling and submission guards', () => {
     expect(backups).toMatch(/async function copyRestore\([\s\S]*if \(!pageAlive\) return/)
     expect(logs).toMatch(/function startAutoRefresh\(\)[\s\S]*if \(!pageAlive\) return/)
     expect(logs).toMatch(/watch\(auto,[\s\S]*if \(!pageAlive\) return/)
-    expect(pool).toMatch(/watch\(selected, \(\) => \{[\s\S]*if \(!pageAlive\) return/)
+    expect(pool).toMatch(/watch\(\[selected, policy\], \(\) => \{[\s\S]*if \(!pageAlive\) return/)
     expect(terminal).toMatch(/watch\(container, \(id\) => \{[\s\S]*if \(!pageAlive\) return/)
     expect(settings).toMatch(/async function loadLauncher\(\) \{\s*\n\s*if \(!pageAlive\) return/)
     expect(settings).toMatch(/await sleep\(300\)\s*\n\s*if \(!pageAlive\) return/)
