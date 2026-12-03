@@ -424,8 +424,18 @@ def root_info(force: bool = False) -> Mapping[str, Any]:
     return _forget_if_empty(_root_info, _root_info(force=force))
 
 
+def root_whole_disks(force: bool = False) -> frozenset[str]:
+    """Every whole-disk id that ``/`` resolves to (see :func:`_root_whole_disks`).
+
+    An empty union means all three reads failed (a healthy Mac always has a
+    disk under ``/``), so it is not kept for the TTL like an answer: the
+    boot disk's protection comes back with the first read that recovers.
+    """
+    return _forget_if_empty(_root_whole_disks, _root_whole_disks(force=force))
+
+
 @cached_snapshot(_TTL)
-def root_whole_disks() -> frozenset[str]:
+def _root_whole_disks() -> frozenset[str]:
     """Every whole-disk id that ``/`` resolves to, from three reads at once.
 
     This is the set the panel refuses to spin down or eject, and it is a *union* --
@@ -511,4 +521,4 @@ def invalidate_disks() -> None:
     _df_table.invalidate()             # type: ignore[attr-defined]
     _physical_whole_disks.invalidate()  # type: ignore[attr-defined]
     _root_info.invalidate()            # type: ignore[attr-defined]
-    root_whole_disks.invalidate()      # type: ignore[attr-defined]
+    _root_whole_disks.invalidate()     # type: ignore[attr-defined]
