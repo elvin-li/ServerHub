@@ -2951,6 +2951,7 @@ export default {
       unsupported_fs: 'サポートされていないファイルシステム {fs}。選択肢：{choices}',
       whole_disk_only: 'ディスク全体の消去は diskN のみ対象です',
       invalid_device: '無効なデバイス id です: {device}',
+      reread_failed: '{device} を再読み込みできず、ページに表示されていたディスクか確認できませんでした。もう一度お試しください',
       diskutil_missing: 'このホストに diskutil がありません',
     },
     files: {
@@ -3201,6 +3202,7 @@ export default {
       invalid_id: 'ディスク id が無効です',
       not_found: 'ディスクが見つかりません: {disk}',
       diskutil_missing: 'このホストに diskutil がありません',
+      reread_failed: '{disk} を再読み込みできず、ページに表示されていたディスクか確認できませんでした。もう一度お試しください',
       identity_changed: '{disk} はページに表示されていたディスクではなくなりました。更新してやり直してください',
     },
     apps: {

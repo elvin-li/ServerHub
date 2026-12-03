@@ -2953,6 +2953,7 @@ export default {
       unsupported_fs: '不支持的文件系统 {fs}，可选：{choices}',
       whole_disk_only: '抹掉整盘只能针对整盘（diskN）',
       invalid_device: '无效的设备 id：{device}',
+      reread_failed: '无法重新读取 {device} 来确认它仍是页面显示的那块磁盘，请重试',
       diskutil_missing: '此主机上缺少 diskutil',
     },
     files: {
@@ -3203,6 +3204,7 @@ export default {
       invalid_id: '无效的磁盘 id',
       not_found: '找不到磁盘：{disk}',
       diskutil_missing: '此主机上缺少 diskutil',
+      reread_failed: '无法重新读取 {disk} 来确认它仍是页面显示的那块磁盘，请重试',
       identity_changed: '{disk} 已不是页面显示的那块磁盘，请刷新后重试',
     },
     apps: {

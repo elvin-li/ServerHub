@@ -13,6 +13,7 @@ from __future__ import annotations
 import plistlib
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -332,6 +333,18 @@ def _dev_exists(node: str) -> bool:
 _DISKUTIL_TIMEOUT = 5
 
 
+#: diskutil info reads that did not answer at all; see
+#: hub.disk_manage_svc._READ_FAILURES for the contract.
+_READ_FAILURES = 0
+_READ_FAILURES_LOCK = threading.Lock()
+
+
+def _note_read_failure() -> None:
+    global _READ_FAILURES
+    with _READ_FAILURES_LOCK:
+        _READ_FAILURES += 1
+
+
 def _diskutil_info(node: str) -> dict:
     # -plist outputs binary plist — must use raw bytes (not text mode)
     try:
@@ -343,13 +356,18 @@ def _diskutil_info(node: str) -> dict:
         # _rc_int: an honest rc-bomb zero from a poisoned runner used to
         # raise into the except arm and read as "no info" (disk_snapshot
         # _root_info rule).
-        if _rc_int(rc) == 0 and stdout:
+        rc = _rc_int(rc)
+        if rc < 0:
+            # run_bytes' own failures (timeout, not found, spawn error):
+            # diskutil never answered, which is not "no such disk".
+            _note_read_failure()
+        if rc == 0 and stdout:
             parsed = plistlib.loads(stdout)
             return parsed if _isa(parsed, dict) else {}
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        pass
+        _note_read_failure()
     return {}
 
 
@@ -872,9 +890,15 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
         raise api_error("disk_power.protected")
     wanted = _expected_identity(expect)
     if wanted:
+        failures_before = _READ_FAILURES
         fresh = _describe_disk(disk_id)
         if _identity_changed(fresh, wanted):
             invalidate_power_disks()
+            if _READ_FAILURES != failures_before:
+                # diskutil never answered the fresh read (timeout under
+                # load, a wedged sleeping disk): the page's disk may still
+                # be there, so "another disk now" would mislead.
+                raise api_error("disk_power.reread_failed", disk=disk_id)
             raise api_error("disk_power.identity_changed", disk=disk_id)
         # The fresh row also re-decides protection: the cached one may
         # describe the disk that used to carry this name.

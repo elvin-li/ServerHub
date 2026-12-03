@@ -183,6 +183,22 @@ FS_TYPES = {
 }
 
 
+#: Count of diskutil reads that did not answer at all (timeout, spawn
+#: failure, a raising runner), as opposed to diskutil answering "no such
+#: disk".  :func:`disk_action` compares it around its fresh identity re-read:
+#: a mismatch built from an unanswered read is "could not re-read" (503), not
+#: "another disk now" (409).  A concurrent request's failure can only turn a
+#: 409 into a 503; both refuse before diskutil runs.
+_READ_FAILURES = 0
+_READ_FAILURES_LOCK = threading.Lock()
+
+
+def _note_read_failure() -> None:
+    global _READ_FAILURES
+    with _READ_FAILURES_LOCK:
+        _READ_FAILURES += 1
+
+
 def _plist(cmd: list[str], timeout: int = 30) -> dict | list | None:
     try:
         # Binary plist: UTF-8 ``sh()`` would corrupt it.  ``run_bytes``
@@ -191,12 +207,17 @@ def _plist(cmd: list[str], timeout: int = 30) -> dict | list | None:
         # _rc_int: an honest rc-bomb zero from a poisoned runner used to
         # raise into the except arm and read as "no plist" — the whole
         # manage listing emptied where the table was readable.
-        if _rc_int(rc) != 0 or not stdout:
+        rc = _rc_int(rc)
+        if rc < 0:
+            # run_bytes' own failures (timeout, not found, spawn error).
+            _note_read_failure()
+        if rc != 0 or not stdout:
             return None
         return plistlib.loads(stdout)
     except _CONTROL_FLOW:
         raise
     except BaseException:
+        _note_read_failure()
         return None
 
 
@@ -1163,11 +1184,16 @@ def disk_action(
     # ``__bool__``/``__len__``/``.get`` raises used to 500 every manage
     # mutation right out of the truthiness probe below — and a provider
     # that raises outright blew the call itself, one seam earlier.
+    failures_before = _READ_FAILURES
     info = _info_read(did)
     if not info and action not in ("mount", "mountDisk"):
         # may still exist
         pass
     if wanted and _identity_changed(did, wanted):
+        if _READ_FAILURES != failures_before:
+            # The fresh read did not answer: the page's disk may well still
+            # be there, so "refresh, it is another disk" would mislead.
+            raise api_error("disk.reread_failed", device=did)
         raise api_error("disk.identity_changed", device=did)
 
     if info:
