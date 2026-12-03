@@ -84,9 +84,9 @@
                 {{ finiteText(recGet(d, 'disk_id')) }}
                 <span v-if="recGet(d, 'shared_pool')" class="badge warn" style="margin-left:4px">{{ t('main_extra.shared_pool') }}</span>
               </div>
-              <div class="show-m sub">{{ finiteText(recGet(d, 'kind')) }} · {{ finiteText(recGet(d, 'filesystem')) }} · {{ fmtGb(recGet(d, 'used_gb')) }} / {{ fmtGb(recGet(d, 'avail_gb')) }}</div>
+              <div class="show-m sub">{{ volumeKind(recGet(d, 'kind')) }} · {{ finiteText(recGet(d, 'filesystem')) }} · {{ fmtGb(recGet(d, 'used_gb')) }} / {{ fmtGb(recGet(d, 'avail_gb')) }}</div>
             </td>
-            <td class="col-hide-m">{{ finiteText(recGet(d, 'kind')) }}</td>
+            <td class="col-hide-m">{{ volumeKind(recGet(d, 'kind')) }}</td>
             <td class="mono col-hide-m">{{ finiteText(recGet(d, 'filesystem')) }}</td>
             <td>{{ fmtGb(recGet(d, 'total_gb')) }}</td>
             <td class="col-hide-m">{{ fmtGb(recGet(d, 'used_gb')) }}</td>
@@ -348,13 +348,13 @@
           <tr v-for="v in asArray(recGet(data, 'volumes'))" :key="finiteText(recGet(v, 'mount'))">
             <td class="mono">
               <strong>{{ finiteText(recGet(v, 'mount')) }}</strong>
-              <div class="show-m sub">{{ finiteText(recGet(v, 'kind')) }} · {{ finiteText(recGet(v, 'filesystem')) }}{{ finiteText(recGet(v, 'disk_id'), '') ? ' · ' + finiteText(recGet(v, 'disk_id')) : '' }}</div>
+              <div class="show-m sub">{{ volumeKind(recGet(v, 'kind')) }} · {{ finiteText(recGet(v, 'filesystem')) }}{{ finiteText(recGet(v, 'disk_id'), '') ? ' · ' + finiteText(recGet(v, 'disk_id')) : '' }}</div>
               <div class="show-m sub">{{ fmtGb(recGet(v, 'used_gb')) }} / {{ fmtGb(recGet(v, 'avail_gb')) }}</div>
             </td>
             <td class="mono col-hide-m">{{ finiteText(recGet(v, 'disk_id')) }}</td>
             <td class="mono col-hide-m">{{ finiteText(recGet(v, 'filesystem')) }}</td>
             <td class="col-hide-m">
-              <span class="badge accent">{{ finiteText(recGet(v, 'kind')) }}</span>
+              <span class="badge accent">{{ volumeKind(recGet(v, 'kind')) }}</span>
               <span v-if="recGet(v, 'disk_id') && sharedDiskIds.has(recGet(v, 'disk_id'))" class="badge warn">{{ t('main_extra.shared') }}</span>
             </td>
             <td>{{ fmtGb(recGet(v, 'total_gb')) }}</td>
@@ -644,9 +644,9 @@
                     <td class="mono" style="font-size:10px">{{ fmtTs(recGet(h, 'ts')) }}</td>
                     <td class="mono" style="font-size:10px">
                       {{ finiteText(recGet(h, 'device')) }}
-                      <div v-if="recGet(h, 'kind')" class="show-m sub">{{ finiteText(recGet(h, 'kind')) }}</div>
+                      <div v-if="recGet(h, 'kind')" class="show-m sub">{{ smartKindName(recGet(h, 'kind')) }}</div>
                     </td>
-                    <td class="col-hide-m" style="font-size:10px">{{ finiteText(recGet(h, 'kind')) }}</td>
+                    <td class="col-hide-m" style="font-size:10px">{{ smartKindName(recGet(h, 'kind')) }}</td>
                     <td>
                       <span class="badge" :class="recGet(h, 'ok') ? 'ok' : 'warn'" style="font-size:10px">
                         {{ recGet(h, 'ok') ? t('common.ok') : (finiteText(recGet(h, 'error'), '') || finiteText(recGet(h, 'message'), '') || t('common.error')) }}
@@ -669,12 +669,14 @@ import { getStorage, getThresholds, manageStorageDevice, setDiskPower, getSmartO
 import { injectI18n } from '../i18n'
 import { startVisibleInterval } from '../lib/poll'
 import { asArray, asRecord, asTrimmed, barPct, finiteN, finiteText, fmtGb, fmtTs, recGet, withUnit } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { volumeKind } = enumLabels(t)
 const data = ref(null)
 const loading = ref(false)
 const loaded = ref(false)
@@ -1336,6 +1338,10 @@ function toggleSmartDetail(diskId) {
   smartExpanded.value = s
 }
 
+function smartKindName(kind) {
+  const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
+  return map[kind] || finiteText(kind)
+}
 function smartTestLabel(kind) {
   const map = { short: t('main_extra.smart_short'), long: t('main_extra.smart_long'), extended: t('main_extra.smart_long'), conveyance: t('main_extra.smart_conveyance') }
   return `${t('main_extra.smart_start')} ${map[kind] || kind}`

@@ -274,4 +274,25 @@ describe('Dashboard GPU density', () => {
     expect(thermal.find('.temp-warn').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('writes the load average label in the active locale', async () => {
+    locale.t = (key, params = {}) => {
+      const text = key.split('.').reduce((o, k) => (o == null ? o : o[k]), zhCN)
+      return Object.entries(params).reduce(
+        (out, [name, value]) => out.replace(`{${name}}`, value),
+        String(text ?? key),
+      )
+    }
+    getSensors.mockResolvedValue({
+      cpu: { user: 10, sys: 5, idle: 85, used_pct: 15, load1: 1, load5: 2, load15: 3 },
+      memory: {},
+      network: {},
+      gpu: GPU,
+    })
+    const wrapper = await render()
+    const line = wrapper.get('.cpu-loadline').text()
+    expect(line).toContain('负载')
+    expect(line).not.toMatch(/\bLoad\b/)
+    wrapper.unmount()
+  })
 })

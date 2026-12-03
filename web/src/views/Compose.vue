@@ -41,7 +41,7 @@
                   <strong>{{ finiteText(recGet(s, 'name')) }}</strong>
                   <div class="mono" style="color:var(--sub);font-size:10px">{{ finiteText(recGet(s, 'path')) }}</div>
                 </td>
-                <td><span class="badge" :class="recGet(s, 'status')==='ok'?'ok':''">{{ finiteText(recGet(s, 'status')) }}</span></td>
+                <td><span class="badge" :class="recGet(s, 'status')==='ok'?'ok':''">{{ stackStatus(recGet(s, 'status')) }}</span></td>
                 <td class="ops">
                   <button class="tiny" :disabled="!recGet(s, 'compose_path') || busy" @click.stop="run(s,'up')">{{ t('compose.up') }}</button>
                   <button class="tiny hide-m" :disabled="!recGet(s, 'compose_path') || busy" @click.stop="run(s,'update')">{{ t('docker.update') }}</button>
@@ -133,6 +133,15 @@ import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+
+// Stack status as the backend reports it: `ok` = a container of the stack is
+// running, `exists` = containers found but none running, `idle` = none found.
+function stackStatus(status) {
+  if (status === 'ok') return t('common.running')
+  if (status === 'exists') return t('common.stopped')
+  if (status === 'idle') return t('compose.status_idle')
+  return finiteText(status)
+}
 const stacks = ref([])
 const loaded = ref(false)
 const loadError = ref('')

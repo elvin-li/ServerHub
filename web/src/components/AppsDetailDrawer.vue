@@ -265,7 +265,7 @@
             <tr v-for="(c,i) in asArray(recGet(detail, 'containers'))" :key="finiteText(recGet(c, 'name')) + ':' + i">
               <td class="mono">{{ finiteText(recGet(c, 'name')) }}</td>
               <td class="mono path-cell">{{ finiteText(recGet(c, 'image')) }}</td>
-              <td>{{ finiteText(recGet(c, 'state')) }}</td>
+              <td>{{ stateLabel(recGet(c, 'state')) }}</td>
               <td class="mono path-cell">{{ finiteText(recGet(c, 'ports')) }}</td>
             </tr>
           </tbody>

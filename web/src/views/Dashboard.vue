@@ -549,9 +549,9 @@
             <tr v-for="v in asArray(storage?.volumes).slice(0, 8)" :key="v.mount">
               <td class="mono">
                 {{ shortMount(v) }}
-                <div class="show-m sub">{{ finiteText(v.kind) }} · {{ fmtGb(v.used_gb) }} / {{ fmtGb(v.avail_gb) }}</div>
+                <div class="show-m sub">{{ volumeKind(v.kind) }} · {{ fmtGb(v.used_gb) }} / {{ fmtGb(v.avail_gb) }}</div>
               </td>
-              <td class="col-hide-m"><span class="badge accent">{{ finiteText(v.kind) }}</span></td>
+              <td class="col-hide-m"><span class="badge accent">{{ volumeKind(v.kind) }}</span></td>
               <td class="col-hide-m">{{ fmtGb(v.total_gb) }}</td>
               <td class="col-hide-m">{{ fmtGb(v.used_gb) }}</td>
               <td class="col-hide-m">{{ fmtGb(v.avail_gb) }}</td>
@@ -790,11 +790,13 @@ import {
 import { openAssistant } from '../lib/assistant'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText, withUnit } from '../lib/finite'
+import { enumLabels } from '../lib/enumLabels'
 import { injectI18n } from '../i18n'
 import { injectTheme } from '../theme'
 
 const toast = inject('toast')
 const { t, errText } = injectI18n()
+const { volumeKind } = enumLabels(t)
 const { theme, resolveThemeId } = injectTheme()
 const isMacSurface = computed(() => {
   const id = resolveThemeId(theme.value)

@@ -2861,7 +2861,8 @@ describe('leftover Infinity interpolations', () => {
     expect(dash).not.toMatch(/\{\{\s*p\.address\s*\}\}/)
     expect(dash).toMatch(/finiteText\(p\.address\)/)
     expect(dash).not.toMatch(/\{\{\s*v\.kind\s*\}\}/)
-    expect(dash).toMatch(/finiteText\(v\.kind\)/)
+    // The kind badge reads through enumLabels.volumeKind, which finiteText's the token itself.
+    expect(dash).toMatch(/volumeKind\(v\.kind\)/)
     expect(dash).toMatch(/const mount = finiteText\(v\.mount, ''\)/)
   })
 
@@ -3651,7 +3652,7 @@ describe('leftover Infinity interpolations', () => {
     expect(audit).not.toMatch(/e\.client \|\| '—'/)
     expect(audit).toMatch(/finiteText\(recGet\(e, 'client'\)\)/)
     expect(audit).not.toMatch(/e\.outcome \|\| '—'/)
-    expect(audit).toMatch(/finiteText\(recGet\(e, 'outcome'\)\)/)
+    expect(audit).toMatch(/auditOutcome\(recGet\(e, 'outcome'\)\)/)
     expect(audit).not.toMatch(/\{\{\s*e\.client\s*\}\}/)
     expect(audit).toMatch(/`\$\{finiteText\(k\)\}=\$\{fieldText\(v\)\}`/)
     expect(audit).toMatch(/n: finiteN\(asArray\(entries\)\.length\)/)
@@ -3890,7 +3891,8 @@ describe('leftover Infinity interpolations', () => {
     expect(compose).not.toMatch(/\{\{\s*s\.name\s*\}\}/)
     expect(compose).toMatch(/finiteText\(recGet\(s, 'name'\)\)/)
     expect(compose).not.toMatch(/\{\{\s*s\.status\s*\}\}/)
-    expect(compose).toMatch(/finiteText\(recGet\(s, 'status'\)\)/)
+    expect(compose).toMatch(/stackStatus\(recGet\(s, 'status'\)\)/)
+    expect(compose).toMatch(/return finiteText\(status\)/)
     expect(compose).not.toMatch(/s\.path \|\| '—'/)
     expect(compose).toMatch(/finiteText\(recGet\(s, 'path'\)\)/)
     expect(compose).not.toMatch(/\{\{\s*msg\s*\}\}/)

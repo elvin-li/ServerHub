@@ -48,7 +48,7 @@
               <td><strong>{{ finiteText(recGet(e, 'username')) }}</strong></td>
               <td class="mono col-hide-m">{{ finiteText(recGet(e, 'client')) }}</td>
               <td>
-                <span class="badge" :class="badgeClass(recGet(e, 'outcome'))">{{ finiteText(recGet(e, 'outcome')) }}</span>
+                <span class="badge" :class="badgeClass(recGet(e, 'outcome'))">{{ auditOutcome(recGet(e, 'outcome')) }}</span>
               </td>
               <td class="col-hide-m" style="max-width:320px;font-size:11px">{{ detail(e) }}</td>
             </tr>
@@ -74,11 +74,13 @@ import { getAuthAudit } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, jsonText, recGet } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
+import { enumLabels } from '../lib/enumLabels'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
+const { auditOutcome } = enumLabels(t)
 
 const entries = ref([])
 const maxRetained = ref(0)
@@ -126,7 +128,7 @@ const filteredRows = computed(() => {
     return list.filter((e) => {
       try {
         const row = asRecord(e)
-        const hay = `${fieldText(recGet(row, 'event'))} ${fieldText(recGet(row, 'username'))} ${fieldText(recGet(row, 'client'))} ${fieldText(recGet(row, 'outcome'))} ${detail(e)}`
+        const hay = `${fieldText(recGet(row, 'event'))} ${fieldText(recGet(row, 'username'))} ${fieldText(recGet(row, 'client'))} ${fieldText(recGet(row, 'outcome'))} ${auditOutcome(recGet(row, 'outcome'))} ${detail(e)}`
         return hay.toLowerCase().includes(needle)
       } catch {
         return false
