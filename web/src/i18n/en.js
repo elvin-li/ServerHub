@@ -2960,6 +2960,7 @@ export default {
       unsupported_fs: 'Unsupported filesystem {fs}; choose one of {choices}',
       whole_disk_only: 'Erasing a disk only applies to a whole disk (diskN)',
       invalid_device: 'Invalid device id: {device}',
+      reread_failed: 'could not re-read {device} to confirm it is the disk the page showed; try again',
       diskutil_missing: 'diskutil is missing on this host',
     },
     files: {
@@ -3082,6 +3083,7 @@ export default {
       unsupported: 'This disk does not offer SMART self-tests',
       kind_unsupported: 'This disk does not offer that self-test type',
       bad_interval: 'Unsupported schedule interval',
+      test_running: 'A self-test is already running on this disk; wait for it or abort it first',
       smartctl_missing: 'smartctl is not installed on this host. Run: brew install smartmontools',
     },
     snapshot: {
@@ -3211,6 +3213,7 @@ export default {
       invalid_id: 'invalid disk id',
       not_found: 'Disk not found: {disk}',
       diskutil_missing: 'diskutil is missing on this host',
+      reread_failed: 'could not re-read {disk} to confirm it is the disk the page showed; try again',
       identity_changed: '{disk} is no longer the disk the page showed; refresh and try again',
     },
     apps: {

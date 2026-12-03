@@ -170,6 +170,10 @@ CODES: dict[str, tuple[int, str]] = {
         409, "{device} is no longer the disk the page showed; refresh and try again",
     ),
     "disk.invalid_device": (400, "invalid device id: {device}"),
+    # The fresh identity re-read (diskutil list/info) did not answer: a
+    # timeout under load or a wedged sleeping disk.  Not identity_changed —
+    # the page's disk may still be there.  Nothing ran.
+    "disk.reread_failed": (503, "could not re-read {device} to confirm it is the disk the page showed; try again"),
     # A diskutil confirmed vanished by a fresh disk probe on the mutation
     # failure path.  503 like the other tool-absent states
     # (raid.diskutil_missing, smart.smartctl_missing, snapshot.tmutil_missing);
@@ -264,6 +268,8 @@ CODES: dict[str, tuple[int, str]] = {
     "smart.unsupported": (400, "this disk does not offer SMART self-tests"),
     "smart.kind_unsupported": (400, "this disk does not offer that self-test type"),
     "smart.bad_interval": (400, "unsupported schedule interval"),
+    # smartctl refused: a self-test is still running on that drive.
+    "smart.test_running": (409, "a self-test is already running on this disk; wait for it or abort it first"),
     # The smartctl binary vanished between the capability gate and the spawn
     # (confirmed by a fresh disk probe).  503 like the other tool-absent
     # states (backup.tool_missing, files.fb_missing, photoshub.ctl_missing).
@@ -480,6 +486,8 @@ CODES: dict[str, tuple[int, str]] = {
     # "not found" body, or the 404 "disk not found" when the vanished binary
     # emptied the listing — both misdirected the operator at the disk.
     "disk_power.diskutil_missing": (503, "diskutil is missing on this host"),
+    # Same as disk.reread_failed, for sleep/eject.
+    "disk_power.reread_failed": (503, "could not re-read {disk} to confirm it is the disk the page showed; try again"),
     "credentials.bad_service_id": (400, 'invalid service id'),
     "credentials.username_required": (400, 'username is required'),
     "credentials.password_too_short": (400, 'the service password must be at least {min} characters'),

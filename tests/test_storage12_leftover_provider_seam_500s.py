@@ -427,7 +427,9 @@ class SchedulePersistSeamTests(_SmartRouteCase):
         self.assertEqual(payload["detail"]["code"], "admin.failed")
 
     def test_raising_writer_never_claims_the_schedule_saved(self):
-        self._smart(update_settings=_raising)
+        # _media_identity stubbed: saving pins each disk's identity through
+        # ``diskutil info``, which must not run against the real host here.
+        self._smart(update_settings=_raising, _media_identity=lambda node: None)
         result = smart_test_svc.set_schedule(
             interval="weekly", kind="short", devices=["/dev/disk0"])
         self.assertIs(result["ok"], False)

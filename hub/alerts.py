@@ -1509,8 +1509,13 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
         # Exception, not the enumerated trio: a subclass ``__float__`` bomb
         # floor escaped the old net and killed the pass.
         floor = 20.0
-    low = on_battery and pct_f is not None and pct_f <= floor
     key2 = "ups:battery"
+    # Latched until AC returns: a UPS charge reading on battery moves with
+    # the load (19% → 21% → 20%), and clearing on every rise above the
+    # floor re-fired "battery low" on each dip of one outage.
+    low = on_battery and (
+        (pct_f is not None and pct_f <= floor) or prev.get(key2) == "down"
+    )
     new_state[key2] = "down" if low else "ok"
     if low and prev.get(key2) != "down":
         alert = {

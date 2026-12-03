@@ -1219,6 +1219,53 @@ def _schedule_epoch(raw) -> float:
     return value
 
 
+_MEDIA_NAME_RE = re.compile(r"^\s*Device / Media Name:\s*(.+?)\s*$", re.M)
+_DISK_SIZE_RE = re.compile(r"^\s*Disk Size:.*?\((\d{1,20}) Bytes\)", re.M)
+
+
+def _media_identity(node: str):
+    """``{"name", "size"}`` of the disk behind *node* now, from ``diskutil info``.
+
+    The schedule names disks by BSD node, and macOS hands ``diskN`` out
+    again after a replug or a reboot, so a scheduled test could run on
+    whichever disk took the number.  Media name + byte size is the identity
+    the storage page's power and manage actions compare (L14).  Returns
+    ``{}`` when diskutil answered but names no such disk, None when it did
+    not answer (timeout, spawn failure) or the text carries neither field.
+    """
+    rc, out, _err = _spawn(["/usr/sbin/diskutil", "info", node], 10)
+    rc, out = _rc_int(rc), _as_text(out)
+    if rc < 0:
+        return None
+    if rc != 0:
+        return {}
+    name = _MEDIA_NAME_RE.search(out)
+    size = _DISK_SIZE_RE.search(out)
+    if not name or not size:
+        return None
+    return {"name": name.group(1)[:200], "size": int(size.group(1))}
+
+
+def _stored_identities(stored: dict) -> dict:
+    """``{node: {"name", "size"}}`` from the saved schedule; junk rows drop."""
+    rows = stored.get("identities")
+    out: dict = {}
+    try:
+        rows = list(list.__iter__(rows)) if _isa(rows, list) else []
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        rows = []
+    for row in rows:
+        if type(row) is not dict:
+            continue
+        node, name, size = row.get("device"), row.get("name"), row.get("size")
+        if (type(node) is str and _DEV_RE.match(node) and type(name) is str
+                and name and type(size) is int and size > 0):
+            out[node] = {"name": name, "size": size}
+    return out
+
+
 def get_schedule() -> dict:
     stored = _schedule_cfg()
     interval = (_schedule_text(stored.get("interval")) or "off").lower()
@@ -1247,11 +1294,16 @@ def get_schedule() -> dict:
         node = _schedule_text(d)
         if node and _DEV_RE.match(node):
             cleaned_devices.append(node)
+    identities = _stored_identities(stored)
     return {
         "interval": interval,
         "kind": kind,
         "last_run": _schedule_epoch(stored.get("last_run")),
         "devices": cleaned_devices,
+        "identities": [
+            {"device": node, **identities[node]}
+            for node in cleaned_devices if node in identities
+        ],
         "intervals": list(SCHEDULE_INTERVALS),
         "kinds": list(TEST_KINDS),
     }
@@ -1281,12 +1333,34 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
         raise
     except BaseException:
         device_rows = []
-    cleaned = [
-        node
-        for node in (_schedule_text(d) for d in device_rows)
-        if node and _DEV_RE.match(node) and node in known
-    ]
     current = _schedule_cfg()
+    # A node already on the schedule stays when the listing does not name
+    # it: ``_device_nodes`` falls back to disk0 alone when diskutil fails,
+    # and a save that only changed the interval used to unschedule every
+    # external disk (or one briefly unplugged) while answering ok.  The run
+    # checks each node's pinned identity before testing it.
+    try:
+        stored_rows = current.get("devices")
+        stored_rows = list(list.__iter__(stored_rows)) if _isa(stored_rows, list) else []
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        stored_rows = []
+    scheduled = {d for d in stored_rows if type(d) is str}
+    cleaned = []
+    for node in (_schedule_text(d) for d in device_rows):
+        if node and _DEV_RE.match(node) and (node in known or node in scheduled) \
+                and node not in cleaned:
+            cleaned.append(node)
+    # Pin which disk each node means *now*.  A read that does not answer
+    # keeps the identity saved before for the same node, if any; with none
+    # the node runs unchecked, as every schedule saved before this did.
+    previous = _stored_identities(current)
+    identities = []
+    for node in cleaned:
+        ident = _media_identity(node) or previous.get(node)
+        if ident:
+            identities.append({"device": node, **ident})
     # The write in its own try (the try-around-cfg() union rule at the
     # writer seam): this module does not own update_settings (tests and
     # tooling patch it), and a writer that raises used to unwind out of
@@ -1304,6 +1378,9 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
                 "interval": interval,
                 "kind": kind,
                 "devices": cleaned,
+                # A list, not a mapping: update_settings deep-merges dicts,
+                # which would keep a removed node's stale identity around.
+                "identities": identities,
                 "last_run": _schedule_epoch(current.get("last_run")),
             }
         })
@@ -1354,7 +1431,31 @@ def run_due_tests() -> dict:
         return {"ok": False, "ran": 0, "error": "sudo_required"}
 
     started = 0
+    pinned = {row["device"]: {"name": row["name"], "size": row["size"]}
+              for row in schedule["identities"]}
     for device in schedule["devices"]:
+        expected = pinned.get(device)
+        if expected:
+            current = _media_identity(device)
+            if current != expected:
+                # After a replug or reboot diskN can be another disk: never
+                # test the wrong one.  Journalled so the page shows why.
+                _append_history({
+                    "ts": _now(),
+                    "device": device,
+                    "kind": schedule["kind"],
+                    "origin": "schedule",
+                    "ok": False,
+                    "error": "reread_failed" if current is None else "identity_changed",
+                    "message": (
+                        f"scheduled for {expected['name']} ({expected['size']} bytes); "
+                        + ("diskutil did not answer" if current is None else
+                           f"{device} is now "
+                           + (f"{current['name']} ({current['size']} bytes)"
+                              if current else "absent"))
+                    )[:300],
+                })
+                continue
         # _probe_caps / _type_flags — same wrong-shape provider notes as
         # start_test, on the scheduler tick (a raise here used to silently
         # kill the whole tick through the loop's catch).
@@ -1376,16 +1477,21 @@ def run_due_tests() -> dict:
         )
         # _spawn + _rc_int — same rc-subclass ``__eq__``-bomb /
         # raising-runner note as _raw_smartctl, on the scheduler tick.
-        ok = _rc_int(rc) in (0, 4)
+        rc = _rc_int(rc)
+        running = _already_running(rc, out, err)
+        ok = rc in (0, 4) and not running
         started += 1 if ok else 0
-        _append_history({
+        row = {
             "ts": _now(),
             "device": device,
             "kind": schedule["kind"],
             "origin": "schedule",
             "ok": ok,
             "message": (_as_text(out) or _as_text(err)).strip()[-300:],
-        })
+        }
+        if running:
+            row["error"] = "already_running"
+        _append_history(row)
     _mark_ran()
     invalidate()
     return {"ok": True, "ran": started}
@@ -1439,6 +1545,17 @@ def stop_scheduler(timeout: float = 3.0) -> None:
 
 # ── operator-initiated runs ──────────────────────────────────────────────────
 
+def _already_running(rc: int, out, err) -> bool:
+    """smartctl's refusal to start over a self-test that is still running.
+
+    It exits 4 (bit 2, a SMART command failed) with "Can't start self-test
+    without aborting current test", and 4 is otherwise read as started.
+    """
+    if rc != 4:
+        return False
+    return "can't start self-test" in f"{_as_text(out)}\n{_as_text(err)}".lower()
+
+
 def start_test(device: str, kind: str) -> dict:
     """Begin a self-test on *device* now."""
     # _schedule_text, not str(): the route hands these over as str through
@@ -1485,6 +1602,8 @@ def start_test(device: str, kind: str) -> dict:
     # _rc_int: an rc-subclass ``__eq__`` bomb detonated this membership
     # probe — a raw 500 on POST /api/smart/test.
     rc = _rc_int(rc)
+    if _already_running(rc, out, err):
+        return {"ok": False, "error": "already_running", "device": node}
     if rc not in (0, 4):
         # A vanished-looking spawn probes the disk before falling back to the
         # authorization sheet: capabilities may have answered from the
@@ -1517,10 +1636,20 @@ def start_test(device: str, kind: str) -> dict:
         # the operator had already typed the admin password.
         ok = False
         message = ""
+        admin_error = ""
         # _isa: a ``__class__``-property bomb result detonated the bare
         # gate itself — a raw 500 on POST /api/smart/test after the
         # operator had already typed the admin password.
         if _isa(admin, dict):
+            # The sheet's own outcome (password_required, cancelled, …) must
+            # reach the route: dropping it answered admin.failed and the SPA
+            # never opened its password dialog for a manual self-test.
+            try:
+                admin_error = _schedule_text(dict.get(admin, "error")).strip()[:64]
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                admin_error = ""
             try:
                 ok = bool(dict.get(admin, "ok"))
             except _CONTROL_FLOW:
@@ -1538,8 +1667,12 @@ def start_test(device: str, kind: str) -> dict:
                 raise
             except BaseException:
                 message = ""
+        if not ok and admin_error == "password_required":
+            # Not a test run: the SPA asks for the password and retries.
+            return {"ok": False, "error": admin_error, "device": node}
     else:
         ok = True
+        admin_error = ""
         message = (_as_text(out) or _as_text(err)).strip()
 
     _append_history({
@@ -1551,13 +1684,16 @@ def start_test(device: str, kind: str) -> dict:
         "message": message[-300:],
     })
     invalidate()
-    return {
+    answer = {
         "ok": ok,
         "device": node,
         "kind": test,
         "estimated_minutes": _KIND_HINT_MINUTES.get(test),
         "message": message[-300:],
     }
+    if not ok:
+        answer["error"] = admin_error or "failed"
+    return answer
 
 
 def abort_test(device: str) -> dict:

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from pathlib import Path
 
 from hub import macos_admin
@@ -759,6 +760,28 @@ def _run_unprivileged(commands: list[list[str]]) -> dict:
     return {"ok": True}
 
 
+#: One ACL edit per folder at a time.  Removals go by ``chmod -a# <index>``
+#: read a moment earlier: two concurrent edits of one folder (two tabs, two
+#: quick picks for different users) read the same indices, the first one's
+#: removal renumbered the list, and the second removed the first's new grant
+#: by its stale index while both answered ok.  The admin path can wait on a
+#: password, so the lock is per folder, not module-wide.
+_EDIT_LOCKS: dict[str, threading.Lock] = {}
+_EDIT_LOCKS_GUARD = threading.Lock()
+
+
+def _edit_lock(path: str) -> threading.Lock:
+    with _EDIT_LOCKS_GUARD:
+        lock = _EDIT_LOCKS.get(path)
+        if lock is None:
+            if len(_EDIT_LOCKS) >= 1024:
+                # Bounded: drop locks nobody holds (share folders are few).
+                for key in [k for k, v in _EDIT_LOCKS.items() if not v.locked()]:
+                    del _EDIT_LOCKS[key]
+            lock = _EDIT_LOCKS[path] = threading.Lock()
+        return lock
+
+
 def set_user_access(path: str, username: str, level: str) -> dict:
     """Replace *username*'s ACL entries on *path* with one canonical grant.
 
@@ -771,7 +794,11 @@ def set_user_access(path: str, username: str, level: str) -> dict:
         raise ShareAclError("shares.acl_bad_level")
     resolved = _validated_dir(path)
     username = _validate_username(username)
+    with _edit_lock(str(resolved)):
+        return _set_user_access_locked(resolved, username, level)
 
+
+def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
     before = read_acl(str(resolved))
     template = _removal_then_grant(before["entries"], username, level)
     if not template:
