@@ -2899,6 +2899,7 @@ export default {
     },
     brew: {
       bad_action: 'Unsupported brew action: {action}',
+      busy: 'Another Homebrew process is running; try again when it finishes',
       not_found: 'Homebrew is not installed',
     },
     cli: {

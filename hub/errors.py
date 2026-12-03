@@ -386,6 +386,7 @@ CODES: dict[str, tuple[int, str]] = {
     "logs.protected": (403, "that log path is protected"),
     "logs.read_failed": (500, "the log file could not be read"),
     "brew.bad_action": (400, "unsupported brew action: {action}"),
+    "brew.busy": (409, "another Homebrew process is running; try again when it finishes"),
     "brew.not_found": (503, "Homebrew is not installed"),
     "cli.invalid_value": (400, "invalid {label}"),
     # ── maintenance jobs ────────────────────────────────────────────────────

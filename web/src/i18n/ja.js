@@ -2893,6 +2893,7 @@ export default {
     },
     brew: {
       bad_action: 'サポートされていない brew 操作です: {action}',
+      busy: '別の Homebrew プロセスが実行中です。終了してから再試行してください',
       not_found: 'Homebrew がインストールされていません',
     },
     cli: {

@@ -4,6 +4,7 @@ from __future__ import annotations
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 import os
+import re
 
 from hub import cli_args
 from hub.errors import api_error
@@ -400,6 +401,12 @@ def _brew_present() -> bool:
         return False
 
 
+#: Homebrew's lock-contention refusal (``OperationInProgressError``:
+#: "A `brew services start` process has already locked …", older releases
+#: "Another active Homebrew process is already in progress").
+_BREW_LOCK_RE = re.compile(r"another active homebrew process|process has already locked", re.I)
+
+
 def _row_state(status: str) -> str:
     """Row state for a ``brew services`` status (Homebrew's ``to_hash``).
 
@@ -615,6 +622,13 @@ def service_action(name: str, action: str) -> dict:
     # run_capped is str; a bytes leftover from a stub (or a future
     # binary-capped helper) used to TypeError Starlette's encoder.
     text = _as_text(msg).strip()
+    if rc != 0 and _BREW_LOCK_RE.search(text):
+        # Homebrew refused before touching the service because another brew
+        # (an upgrade, the panel's own list refresh) holds its lock.  That is
+        # not this action failing: answer the coded 409 so the operator
+        # retries, instead of {ok: false} with brew's lock text as if the
+        # start/stop itself had broken.
+        raise api_error("brew.busy")
     if not text:
         if rc is None:
             text = "exit unknown"
