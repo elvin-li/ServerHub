@@ -216,18 +216,24 @@ async function load(force = false) {
   }
 }
 
+// Only the last site clicked may fill the viewer; an earlier, slower read
+// otherwise replaced it with another site's file.
+let configSeq = 0
+
 async function openConfig(site) {
+  const seq = ++configSeq
   try {
     const j = asRecord(await getSiteConfig(site.id))
-    if (!pageAlive) return
+    if (!pageAlive || seq !== configSeq) return
     config.value = { path: text(recGet(j, 'path')) || site.config, content: text(recGet(j, 'content')) }
   } catch (e) {
-    if (!pageAlive) return
+    if (!pageAlive || seq !== configSeq) return
     toast('❌ ' + finiteText(e?.message))
   }
 }
 
 function closeConfig() {
+  configSeq += 1
   config.value = null
 }
 
