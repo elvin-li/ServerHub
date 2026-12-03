@@ -179,10 +179,12 @@ class WireCesu8SurrogateBodyTests(_AppSandbox):
             content=b'{"host_ip": "10.0.0.9' + b"\xed\xa0\x80" + b'"}',
             headers=JSON_HDR,
         )
-        self.assert_coded_not_500(response, 200)
-        # The wire bytes decoded to a real lone surrogate and were persisted;
-        # yaml.safe_dump escaped it rather than UnicodeEncodeError'ing.
-        self.assertEqual(self.stored_settings()["host_ip"], "10.0.0.9\ud800")
+        # The wire bytes decode to a real lone surrogate, which the host gate
+        # refuses with its coded 400 (test_host_ip_gate); the body encodes.
+        refused = self.assert_coded_not_500(response, 400)
+        self.assertEqual(refused["detail"]["code"], "settings.invalid_host_ip")
+        self.assertNotIn("\ud800", _starlette_encode(refused))
+        self.assertNotIn("host_ip", self.stored_settings())
         body = self.assert_coded_not_500(self.client.get("/api/settings"), 200)
         self.assertNotIn("\ud800", _starlette_encode(body))
 
@@ -360,8 +362,10 @@ class ScalarHostIpSaveCapTests(_AppSandbox):
             content=json.dumps({"host_ip": "x" * (1024 * 1024 + 500)}).encode(),
             headers=JSON_HDR,
         )
-        body = self.assert_coded_not_500(response, 503)
-        self.assertEqual(body["detail"]["code"], "settings.save_failed")
+        # The host gate now refuses it before the save cap is reached
+        # (253 is the DNS maximum); the file stays byte-identical either way.
+        body = self.assert_coded_not_500(response, 400)
+        self.assertEqual(body["detail"]["code"], "settings.invalid_host_ip")
         self.assertEqual(self.yaml_path.read_bytes(), before)
         follow_up = self.client.put("/api/settings", json={"ui": {"theme": "nord"}})
         self.assert_coded_not_500(follow_up, 200)

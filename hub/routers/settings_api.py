@@ -13,6 +13,7 @@ from hub.auth import auth_enabled, request_client_id, request_username
 from hub.config import _YAML_CAP, cfg, settings_section, update_settings
 from hub.errors import api_error
 from hub.host_address import configured_host, host_ip
+from hub.identity_svc import validate_host_ip
 from hub.paths import DOCKER, ORB
 
 router = APIRouter(tags=["settings"])
@@ -694,7 +695,8 @@ def get_settings():
 def put_settings(body: SettingsPatch, request: Request = None):
     patch: dict[str, Any] = {}
     if body.host_ip is not None:
-        patch["host_ip"] = body.host_ip.strip()
+        # Gated: it becomes ``{host}`` in bookmark and compose URLs.
+        patch["host_ip"] = validate_host_ip(body.host_ip)
     if body.metrics_interval is not None:
         patch["metrics_interval"] = body.metrics_interval
     if body.alert_interval is not None:

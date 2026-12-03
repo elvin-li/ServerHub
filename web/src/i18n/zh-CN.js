@@ -2831,6 +2831,7 @@ export default {
       invalid_theme: '无效的主题：{theme}',
       invalid_density: '无效的密度：{density}',
       invalid_resource_mode: '无效的资源模式：{mode}',
+      invalid_host_ip: '无效的主机地址：{host}。请填写 auto、IP 地址或不带端口的主机名',
       empty_patch: '没有提供任何设置更改',
       save_failed: '无法保存配置文件。请检查磁盘剩余空间和 services.yaml 的文件权限',
       config_unreadable: '无法读取 services.yaml；请先修复或恢复该文件再保存',

@@ -2829,6 +2829,7 @@ export default {
       invalid_theme: '無効なテーマです: {theme}',
       invalid_density: '無効な密度です: {density}',
       invalid_resource_mode: '無効なリソースモードです: {mode}',
+      invalid_host_ip: '無効なホストアドレスです: {host}。auto、IP アドレス、またはポートなしのホスト名を指定してください',
       empty_patch: '設定の変更が指定されていません',
       save_failed: '設定ファイルを保存できませんでした。ディスクの空き容量と services.yaml のファイル権限を確認してください',
       config_unreadable: 'services.yaml を読み取れません。修復または復元してから保存してください',

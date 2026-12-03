@@ -2835,6 +2835,7 @@ export default {
       invalid_theme: 'Invalid theme: {theme}',
       invalid_density: 'Invalid density: {density}',
       invalid_resource_mode: 'Invalid resource mode: {mode}',
+      invalid_host_ip: 'Invalid host address: {host}. Use auto, an IP address or a hostname without a port',
       empty_patch: 'No settings changes were provided',
       save_failed: 'The configuration file could not be saved. Check free disk space and the file permissions of services.yaml',
       config_unreadable: 'services.yaml cannot be read back; fix or restore it before saving',

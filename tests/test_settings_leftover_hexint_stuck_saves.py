@@ -262,12 +262,14 @@ class StaysImmuneSettingsWriteBodyTests(_AppSandbox):
             content='{"host_ip": "\\ud800nas"}',
             headers={"content-type": "application/json"},
         )
-        self.assertEqual(response.status_code, 200, response.text)
+        # A surrogate is not a hostname character: the host gate answers its
+        # coded 400 (test_host_ip_gate) with an encodable body, nothing stored.
+        self.assertEqual(response.status_code, 400, response.text)
         body = response.json()
+        self.assertEqual(body["detail"]["code"], "settings.invalid_host_ip")
         json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.assertNotIn("\ud800", json.dumps(body, ensure_ascii=False))
-        # The stored value keeps the surrogate (reads scrub at the edge).
-        self.assertEqual(self.stored()["settings"]["host_ip"], "\ud800nas")
+        self.assertNotIn("host_ip", (self.stored() or {}).get("settings") or {})
         follow_up = self.client.get("/api/settings")
         self.assertEqual(follow_up.status_code, 200)
         json.dumps(
