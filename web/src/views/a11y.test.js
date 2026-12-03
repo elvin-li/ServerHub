@@ -1693,8 +1693,9 @@ describe('operations polling and submission guards', () => {
       'regenTwofaRecovery', 'adminResetTwofa', 'createKey', 'revokeKey',
       'runDrill', 'testNotify', 'forceCheck', 'runLauncher',
     ]) {
+      // A card's write keys on the Settings page (writeAlive), not the card a tab switch unmounts.
       expect(settings, `${fn} must ignore a late response`).toMatch(
-        new RegExp(`async function ${fn}\\([\\s\\S]*if \\(!pageAlive\\) return`),
+        new RegExp(`async function ${fn}\\([\\s\\S]*if \\(!(?:pageAlive|writeAlive\\(\\))\\) return`),
       )
     }
     // `save` is the panel/notify writer; the name is a prefix of saveIdentity etc.
@@ -2576,7 +2577,8 @@ describe('leftover Infinity interpolations', () => {
     expect(network).not.toMatch(/\{\{\s*data\.wstunnel\.client_command\s*\}\}/)
     expect(network).toMatch(/finiteText\(data\.wstunnel\.client_command\)/)
     expect(network).not.toMatch(/msg\.value = j\.message \|\| ''/)
-    expect(network).toMatch(/msg\.value = finiteText\(j\.message, ''\)/)
+    // netText() reads the message key first and the English `message` second.
+    expect(network).toMatch(/msg\.value = finiteText\(netText\(j\), ''\)/)
   })
 
   it('Containers leftover engine figures go through finiteN', () => {
@@ -2816,7 +2818,9 @@ describe('leftover Infinity interpolations', () => {
     expect(dash).toMatch(/finiteN\(status\.adaptive\.orphan_count, 0\)/)
     expect(dash).not.toMatch(/status\.adaptive\.auto_labeled \|\| 0/)
     expect(dash).toMatch(/finiteN\(cpu\.value\.user, 0\)/)
-    expect(dash).toMatch(/finiteText\(errText\(c\.detail\)\)/)
+    // rowText() = healthRowText(t, errText): dictionary key first, then the English text through errText.
+    expect(dash).toMatch(/finiteText\(rowText\(c, 'detail'\)\)/)
+    expect(dash).toMatch(/const rowText = healthRowText\(t, errText\)/)
     expect(dash).not.toMatch(/class="detail"[^>]*>\{\{ errText\(c\.detail\) \}\}/)
     expect(dash).not.toMatch(/if \(d\?\.size\) return d\.size/)
     expect(dash).toMatch(/function formatDiskSize\([\s\S]*finiteText\(d\?\.size/)
@@ -3325,10 +3329,13 @@ describe('leftover Infinity interpolations', () => {
     expect(health).toMatch(/finiteN\(recGet\(recGet\(data, 'summary'\), 'error'\)\)/)
     expect(health).toMatch(/finiteN\(recGet\(recGet\(data, 'summary'\), 'total'\)\)/)
     expect(health).toMatch(/finiteText\(data\?\.ts/)
-    expect(health).toMatch(/finiteText\(errText\(recGet\(c, 'detail'\)\)\)/)
+    // cell() reads the backend text (key first, English as fallback) and runs
+    // the bare error codes through errText; the template still wraps it.
+    expect(health).toMatch(/finiteText\(cell\(c, 'detail'\)\)/)
+    expect(health).toMatch(/const cell = healthRowText\(t, errText\)/)
     expect(health).not.toMatch(/\{\{\s*errText\(c\.detail\)\s*\}\}/)
     expect(health).not.toMatch(/\{\{\s*c\.name\s*\}\}/)
-    expect(health).toMatch(/finiteText\(recGet\(c, 'name'\)\)/)
+    expect(health).toMatch(/finiteText\(cell\(c, 'name'\)\)/)
     expect(health).not.toMatch(/toast\('❌ ' \+ e\.message\)/)
     expect(health).toMatch(/toast\('❌ ' \+ finiteText\(e\.message\)\)/)
     expect(health).toMatch(/v-for="c in asArray\(filtered\)"/)
@@ -3831,7 +3838,7 @@ describe('leftover Infinity interpolations', () => {
     expect(sigs).not.toMatch(/\{\{\s*row\.slug\s*\}\}/)
     expect(sigs).toMatch(/finiteText\(recGet\(row, 'slug'\)\)/)
     expect(sigs).not.toMatch(/\{\{\s*row\.category\s*\}\}/)
-    expect(sigs).toMatch(/finiteText\(recGet\(row, 'category'\)\)/)
+    expect(sigs).toMatch(/finiteText\(rowText\(row, 'category'\)\)/)
     expect(sigs).not.toMatch(/toast\(`❌ \$\{e\.message \|\| e\}`\)/)
     expect(sigs).not.toMatch(/toast\(`❌ \$\{err\.message \|\| err\}`\)/)
     expect(sigs).toMatch(/toast\('❌ ' \+ finiteText\(e\.message \|\| e\)\)/)

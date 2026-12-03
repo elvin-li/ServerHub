@@ -30,7 +30,7 @@ from hub.paths import DOCKER
 from hub import terminal_svc
 from hub.errors import exc_detail
 from hub.util import safe_json_loads
-from hub.websocket_security import authenticate_websocket
+from hub.websocket_security import authenticate_websocket, session_still_valid
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -57,6 +57,9 @@ MAX_ROWS = 300
 IDLE_TIMEOUT = 15 * 60
 MAX_SESSION_SECONDS = 60 * 60
 READ_SIZE = 16 * 1024
+#: Watchdog tick: idle / max-duration checks and the mid-session re-check of
+#: the browser session (logout, password change, revoke, demotion).
+WATCHDOG_SECONDS = 5
 
 
 @dataclass
@@ -294,11 +297,19 @@ def _discard_spawn(fut: "asyncio.Future") -> None:
     _sync_reap(proc)
 
 
+def _close_code(reason: str) -> int:
+    if reason == "process_exit":
+        return 1000
+    if reason == "session_revoked":
+        return 4401
+    return 1001
+
+
 async def terminal_websocket(websocket: WebSocket) -> None:
     authenticated = await authenticate_websocket(websocket)
     if authenticated is None:
         return
-    _, user = authenticated
+    session_token, user = authenticated
 
     target = _safe_arg(websocket.query_params.get("target"), max_len=16) or "host"
     container = _safe_container(websocket.query_params.get("container"))
@@ -432,13 +443,23 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         async def watchdog() -> None:
             nonlocal close_reason
             while proc is not None and proc.poll() is None:
-                await asyncio.sleep(5)
+                await asyncio.sleep(WATCHDOG_SECONDS)
                 now = time.monotonic()
                 if now - started >= MAX_SESSION_SECONDS:
                     close_reason = "max_duration"
                     return
                 if now - last_input >= IDLE_TIMEOUT:
                     close_reason = "idle_timeout"
+                    return
+                # Worker thread: verify_session stats the config and secret.
+                if not await asyncio.to_thread(session_still_valid, session_token, user):
+                    close_reason = "session_revoked"
+                    try:
+                        await websocket.send_json({"type": "error", "code": "auth.login_required"})
+                    except _CONTROL_FLOW:
+                        raise
+                    except BaseException:
+                        pass
                     return
 
         tasks = [asyncio.create_task(output_loop()), asyncio.create_task(input_loop()), asyncio.create_task(watchdog())]
@@ -546,7 +567,7 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         # the worker thread still runs ``_finish`` to completion.
         await asyncio.to_thread(_finish, rc)
         try:
-            await websocket.close(code=1000 if close_reason == "process_exit" else 1001)
+            await websocket.close(code=_close_code(close_reason))
         except _CONTROL_FLOW:
             raise
         except BaseException:

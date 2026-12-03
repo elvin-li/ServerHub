@@ -363,6 +363,8 @@ const saving = ref(false)
 // The UPS card saves through the page's own flag, so it and the other buttons still block each other.
 provide('settingsSaving', { saving, beginSaving, endSaving })
 provide('settingsRetained', new Map())
+// A card's write reply still lands after a tab switch unmounted the card; only leaving the page drops it.
+provide('settingsPageAlive', () => pageAlive)
 const diagMsg = ref('')
 const diagPreview = ref('')
 const savingPassword = ref(false)

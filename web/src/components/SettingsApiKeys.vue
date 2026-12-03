@@ -83,12 +83,16 @@ import {
 import { injectI18n } from '../i18n'
 import { finiteText, fmtTs } from '../lib/finite'
 import { copyToClipboard } from '../lib/clipboard'
-import { useRetained } from '../composables/useRetained'
+import { useRetained, useSettingsAlive } from '../composables/useRetained'
 
 const toast = inject('toast')
 const { t } = injectI18n()
 
 let pageAlive = true
+// A write's reply lands while Settings is open, even after a switch to another tab
+// unmounted this card: its data is retained, and a one-time secret or a save result
+// must not be lost (they were not when this card lived in Settings.vue).
+const writeAlive = useSettingsAlive(() => pageAlive)
 // Each loader sequences its own reads; leaving the page invalidates the one in flight.
 const readGenerations = Object.create(null)
 function beginRead(key) {
@@ -155,13 +159,13 @@ async function createKey() {
       role: newKey.value.role,
       expiresDays: newKey.value.expiresDays || null,
     })
-    if (!pageAlive) return
+    if (!writeAlive()) return
     createdKey.value = r
     copiedKey.value = false
     newKey.value = { name: '', role: 'member', expiresDays: null }
     await loadApiKeys()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endApiKeyBusy(generation)
@@ -188,11 +192,11 @@ async function revokeKey(key) {
   const generation = beginApiKeyBusy()
   try {
     await revokeApiKey(key.id)
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('✅ ' + t('apikeys.revoked_toast', { name: finiteText(key.name) }))
     await loadApiKeys()
   } catch (e) {
-    if (!pageAlive) return
+    if (!writeAlive()) return
     toast('❌ ' + finiteText(e.message))
   } finally {
     endApiKeyBusy(generation)

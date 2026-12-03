@@ -20,3 +20,13 @@ export function useRetained(key, make) {
   if (!store.has(key)) store.set(key, make())
   return store.get(key)
 }
+
+/**
+ * Whether a card's write reply may still land: while the Settings page is open
+ * (`settingsPageAlive`), even if a tab switch unmounted the card, since the data
+ * it writes is retained. Outside Settings it falls back to the card's own flag.
+ */
+export function useSettingsAlive(cardAlive) {
+  const pageAlive = inject('settingsPageAlive', null)
+  return () => (pageAlive ? pageAlive() : cardAlive())
+}

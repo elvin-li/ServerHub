@@ -54,6 +54,9 @@ MAX_CLIENT_FRAME_BYTES = 256 * 1024
 #: bridge, so it is rate limited per administrator independently of session caps.
 TICKET_RATE_LIMIT = 10
 TICKET_RATE_WINDOW = 60.0
+#: Watchdog tick: idle / max-duration checks and the mid-session re-check of
+#: the browser session (logout, password change, revoke, demotion).
+WATCHDOG_SECONDS = 5
 
 _CONSOLE_ID_RE = re.compile(r"^utm:[0-9A-Fa-f-]{36}$")
 
@@ -531,8 +534,126 @@ def release_session(session_id: str) -> None:
         _sessions.pop(session_id, None)
 
 
-async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> tuple[str, int, int]:
+class ViewOnlyViolation(Exception):
+    """The client stream cannot be proven input-free for a view-only console."""
+
+
+class RfbViewOnlyFilter:
+    """Server-side view-only for the browser -> VNC byte stream.
+
+    ``view_only`` used to be enforced only by noVNC in the page: the bridge
+    forwarded every client byte, so a modified page could type, click and
+    paste into a VM configured as view-only.  This parses the client half of
+    RFB 3.7/3.8 (RFC 6143) and drops KeyEvent, PointerEvent, ClientCutText,
+    SetDesktopSize and the QEMU extended key event; everything else is passed
+    through unchanged.  Anything it cannot parse (RFB 3.3, a security type
+    other than None/VNC auth, an unknown message) fails closed.
+    """
+
+    def __init__(self) -> None:
+        self.state = "version"
+        self.buf = bytearray()
+        self.pass_n = 0
+        self.drop_n = 0
+        self.dropped = 0
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        view = memoryview(data)
+        i = 0
+        while i < len(view):
+            if self.pass_n:
+                n = min(self.pass_n, len(view) - i)
+                out += view[i:i + n]
+                i += n
+                self.pass_n -= n
+                continue
+            if self.drop_n:
+                n = min(self.drop_n, len(view) - i)
+                i += n
+                self.drop_n -= n
+                self.dropped += n
+                continue
+            self.buf.append(view[i])
+            i += 1
+            self._step(out)
+        return bytes(out)
+
+    def _emit(self, out: bytearray, keep: bool) -> None:
+        if keep:
+            out += self.buf
+        else:
+            self.dropped += len(self.buf)
+        self.buf.clear()
+
+    def _step(self, out: bytearray) -> None:
+        buf = self.buf
+        if self.state == "version":
+            if len(buf) < 12:
+                return
+            m = re.fullmatch(rb"RFB (\d{3})\.(\d{3})\n", bytes(buf))
+            if m is None or (int(m.group(1)), int(m.group(2))) < (3, 7):
+                raise ViewOnlyViolation("rfb_version")
+            self.state = "sectype"
+            self._emit(out, True)
+        elif self.state == "sectype":
+            kind = buf[0]
+            if kind == 1:
+                self.state = "init"
+            elif kind == 2:
+                self.state = "vncauth"
+            else:
+                raise ViewOnlyViolation("security_type")
+            self._emit(out, True)
+        elif self.state == "vncauth":
+            if len(buf) == 16:
+                self.state = "init"
+                self._emit(out, True)
+        elif self.state == "init":
+            self.state = "msgs"
+            self._emit(out, True)
+        else:
+            self._message(out)
+
+    def _message(self, out: bytearray) -> None:
+        buf = self.buf
+        kind = buf[0]
+        fixed = {0: (20, True), 3: (10, True), 150: (10, True), 4: (8, False), 5: (6, False)}
+        if kind in fixed:
+            size, keep = fixed[kind]
+            if len(buf) == size:
+                self._emit(out, keep)
+        elif kind == 2:  # SetEncodings: u16 count of s32 encodings
+            if len(buf) == 4:
+                self.pass_n = 4 * int.from_bytes(buf[2:4], "big")
+                self._emit(out, True)
+        elif kind == 6:  # ClientCutText; extended clipboard sends a negative length
+            if len(buf) == 8:
+                self.drop_n = abs(int.from_bytes(buf[4:8], "big", signed=True))
+                self._emit(out, False)
+        elif kind == 248:  # ClientFence: u8 payload length
+            if len(buf) == 9:
+                self.pass_n = buf[8]
+                self._emit(out, True)
+        elif kind == 251:  # SetDesktopSize: u8 screen count, 16 bytes each
+            if len(buf) == 8:
+                self.drop_n = 16 * buf[6]
+                self._emit(out, False)
+        elif kind == 255:  # QEMU client message; only extended key events parsed
+            if len(buf) >= 2 and buf[1] != 0:
+                raise ViewOnlyViolation("qemu_message")
+            if len(buf) == 12:
+                self._emit(out, False)
+        else:
+            raise ViewOnlyViolation("message_type")
+
+
+async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                 still_valid=None, view_only: bool = False) -> tuple[str, int, int]:
     """Pump bytes both ways until either side ends.
+
+    *still_valid* is a blocking ``() -> bool`` run in a worker thread on every
+    watchdog tick; ``False`` ends the bridge as ``session_revoked``.
 
     Returns ``(reason, bytes_from_client, bytes_to_client)``.  Every transfer is
     awaited, so a slow consumer throttles the producer instead of buffering an
@@ -541,6 +662,7 @@ async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.Stream
     from fastapi import WebSocketDisconnect
 
     state = {"reason": "disconnect", "up": 0, "down": 0, "last": time.monotonic()}
+    view_filter = RfbViewOnlyFilter() if view_only else None
 
     async def to_vnc() -> None:
         while True:
@@ -560,6 +682,14 @@ async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.Stream
                 return
             state["up"] += len(data)
             state["last"] = time.monotonic()
+            if view_filter is not None:
+                try:
+                    data = view_filter.feed(data)
+                except ViewOnlyViolation:
+                    state["reason"] = "view_only_violation"
+                    return
+                if not data:
+                    continue
             writer.write(data)
             await writer.drain()
 
@@ -576,13 +706,16 @@ async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.Stream
     async def watchdog() -> None:
         started = time.monotonic()
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(WATCHDOG_SECONDS)
             now = time.monotonic()
             if now - started >= MAX_SESSION_SECONDS:
                 state["reason"] = "max_duration"
                 return
             if now - state["last"] >= IDLE_TIMEOUT_SECONDS:
                 state["reason"] = "idle_timeout"
+                return
+            if still_valid is not None and not await asyncio.to_thread(still_valid):
+                state["reason"] = "session_revoked"
                 return
 
     tasks = [
@@ -621,7 +754,9 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
     config.
     """
     from hub import terminal_svc, vms_svc
-    from hub.websocket_security import authenticate_websocket, reject_websocket
+    from hub.websocket_security import (
+        authenticate_websocket, reject_websocket, session_still_valid,
+    )
 
     authenticated = await authenticate_websocket(websocket)
     if authenticated is None:
@@ -678,7 +813,11 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             "session": session.session_id, "console": target.console_id,
             "who": user, "view_only": bool(ticket.view_only),
         })
-        reason, sent, received = await bridge(websocket, reader, writer)
+        reason, sent, received = await bridge(
+            websocket, reader, writer,
+            still_valid=lambda: session_still_valid(session_token, user),
+            view_only=bool(ticket.view_only),
+        )
     finally:
         # Release and audit *before* any await: a cancellation landing in
         # this teardown (server shutdown/reload tearing the handler task
@@ -717,7 +856,10 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             except BaseException:
                 pass
         try:
-            await websocket.close(code=1000 if reason == "console_closed" else 1001)
+            await websocket.close(code=(
+                1000 if reason == "console_closed"
+                else 4401 if reason == "session_revoked" else 1001
+            ))
         except _CONTROL_FLOW:
             raise
         except BaseException:

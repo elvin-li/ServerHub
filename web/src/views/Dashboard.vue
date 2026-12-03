@@ -732,8 +732,8 @@
             <span class="led" :class="c.level === 'error' ? 'err' : 'warn'" aria-hidden="true"></span>
             <span class="sr-only">{{ c.level === 'error' ? t('common.error') : t('common.warn') }}</span>
             <div style="flex:1">
-              <div class="name">{{ finiteText(c.name) }}</div>
-              <div class="detail" style="margin:0">{{ finiteText(errText(c.detail)) }}</div>
+              <div class="name">{{ finiteText(rowText(c, 'name')) }}</div>
+              <div class="detail" style="margin:0">{{ finiteText(rowText(c, 'detail')) }}</div>
             </div>
           </div>
         </div>
@@ -793,10 +793,13 @@ import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText,
 import { enumLabels } from '../lib/enumLabels'
 import { dockerStatusLabel } from '../lib/dockerStatus'
 import { injectI18n } from '../i18n'
+import { healthRowText } from '../lib/backendText'
 import { injectTheme } from '../theme'
 
 const toast = inject('toast')
 const { t, errText } = injectI18n()
+// A health row's name/detail come with a dictionary key beside the English text.
+const rowText = healthRowText(t, errText)
 const { volumeKind } = enumLabels(t)
 const dockerStatus = dockerStatusLabel(t)
 const { theme, resolveThemeId } = injectTheme()
