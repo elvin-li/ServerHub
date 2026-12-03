@@ -1,6 +1,7 @@
 """File manager APIs — lazy, no background worker."""
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Request
@@ -113,17 +114,35 @@ def _capped_request(request: Request, cap: int) -> Request:
     return Request(request.scope, receive)
 
 
-async def _discard_rest(receive) -> None:
-    """Read the rest of the body and drop it: nothing is kept or written.
+#: Wall bound on draining an over-cap body (RSEC2 T5).
+_DRAIN_SECONDS = 30.0
+
+
+async def _discard_rest(receive, budget: int) -> None:
+    """Read up to *budget* more body bytes and drop them: nothing is kept.
 
     Answering before the client has sent its body makes the server close the
     socket with unread data, which resets the connection: the browser then
     reports a network failure instead of the coded "too large" message.
+
+    Bounded in bytes and in time (RSEC2 T5): an endless or trickling body
+    used to keep the connection and this task busy forever.  Past either
+    bound the drain just stops; the answer goes out and the server closes
+    the connection over the unread rest.
     """
-    while True:
-        message = await receive()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _DRAIN_SECONDS
+    while budget >= 0:
+        left = deadline - loop.time()
+        if left <= 0:
+            return
+        try:
+            message = await asyncio.wait_for(receive(), left)
+        except asyncio.TimeoutError:
+            return
         if message.get("type") != "http.request" or not message.get("more_body"):
             return
+        budget -= len(message.get("body") or b"")
 
 
 def _declared_length(request: Request) -> int | None:
@@ -146,17 +165,21 @@ async def files_upload(request: Request):
     part whole, so an over-cap upload used to land on the temp disk in full
     before ``files_svc.upload`` compared it with ``files.max_upload_mb``.
     Past the cap (or with a declared length over it) the rest is read and
-    dropped, never parsed or spooled, so the browser still gets the answer.
+    dropped, never parsed or spooled, so the browser still gets the answer;
+    that drain stops at 2 x cap body bytes or 30 s (RSEC2 T5).
     """
     max_mb, cap = files_svc.upload_body_cap()
     declared = _declared_length(request)
     if declared is not None and declared > cap:
-        await _discard_rest(request.receive)
+        # A body that cannot be drained within 2 x cap is not drained at all.
+        if declared <= 2 * cap:
+            await _discard_rest(request.receive, declared)
         raise api_error("files.upload_too_large", max_mb=max_mb)
     try:
         form = await _capped_request(request, cap).form(max_files=1, max_fields=8)
     except _BodyOverCap:
-        await _discard_rest(request.receive)
+        # *cap* bytes already read: drain at most as much again.
+        await _discard_rest(request.receive, cap)
         raise api_error("files.upload_too_large", max_mb=max_mb) from None
     except Exception as exc:
         # A junk multipart raises python-multipart's own error, not
