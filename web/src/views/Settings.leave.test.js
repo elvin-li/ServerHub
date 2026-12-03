@@ -67,6 +67,11 @@ vi.mock('vue-router', () => ({
 }))
 
 import Settings from './Settings.vue'
+// These cards are async chunks of Settings.vue; loading them up front lets flushPromises() settle them.
+import '../components/SettingsApiKeys.vue'
+import '../components/SettingsLauncher.vue'
+import '../components/SettingsTwofa.vue'
+import '../components/SettingsUps.vue'
 
 async function selectTab(id) {
   route.query = { ...route.query, tab: id }

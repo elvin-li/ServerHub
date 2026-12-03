@@ -18,6 +18,12 @@ const APPS_FILES = [
   'views/Apps.vue', 'components/AppsDetailDrawer.vue',
   'components/AppsInstallModal.vue', 'components/AppsRemoteModal.vue', 'lib/catalogRemote.js',
 ]
+// Likewise the self-contained cards of Settings (launcher, 2FA, API keys, UPS).
+const SETTINGS_FILES = [
+  'views/Settings.vue', 'components/SettingsLauncher.vue', 'components/SettingsTwofa.vue',
+  'components/SettingsApiKeys.vue', 'components/SettingsUps.vue',
+]
+const readSettings = () => SETTINGS_FILES.map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
 const readApps = () => APPS_FILES.map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
 
 function vueFiles() {
@@ -182,7 +188,7 @@ describe('control names', () => {
     // highlight filter were labeled but never pinned, and Gateway ships no form
     // control today — both are listed so one cannot be added nameless.
     const FILES = [
-      'views/Login.vue', 'views/Account.vue', 'views/Users.vue', 'views/Settings.vue',
+      'views/Login.vue', 'views/Account.vue', 'views/Users.vue', ...SETTINGS_FILES,
       'views/Shares.vue', 'views/Files.vue', 'views/PhotosHub.vue', 'views/WireGuard.vue',
       'views/Compose.vue', ...APPS_FILES, 'views/Containers.vue', 'views/Network.vue',
       'views/Tools.vue', 'views/Services.vue', 'views/Scheduler.vue', 'views/Maintenance.vue',
@@ -225,7 +231,7 @@ describe('account surface load-failure alerts', () => {
   // These fetch failures render inline (no toast, no LoadFailure banner), so
   // without role="alert" they appear silently for assistive technology.
   it('announces the Settings 2FA and API-key load failures', () => {
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     // Account.vue carried role="alert" on its copy of the 2FA block from the
     // start; the Settings copy shipped without it.
     expect(settings).toMatch(/v-if="twofaError"[^>]*role="alert"/)
@@ -696,7 +702,7 @@ describe('settings and users surface leftovers', () => {
     // rendered bare headings indistinguishable from "still loading". Eight
     // tabs read from the bundle, so eight banners. The behavioural half lives
     // in Settings.sysBundle.test.js.
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     const banners = settings.match(/<LoadFailure v-if="sysBundleError && !sysBundle"[^>]*:retry="loadSysBundle"/g) || []
     expect(banners.length, 'every bundle-backed tab carries the retryable banner').toBe(8)
   })
@@ -705,7 +711,7 @@ describe('settings and users surface leftovers', () => {
     // Both pickers used to name each checkbox with the raw machine id while
     // the row displayed a human name — a screen reader hearing "stack:immich"
     // cannot match it to the "Immich" a sighted user is told to tick.
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(settings).toMatch(/:aria-label="finiteText\(asRecord\(row\)\.name, ''\) \|\| finiteText\(asRecord\(row\)\.id\)"/)
     expect(settings).toMatch(/:aria-label="finiteText\(asRecord\(s\)\.name, ''\) \|\| finiteText\(asRecord\(s\)\.id\)"/)
     expect(settings).not.toMatch(/:aria-label="finiteText\(row\.id\)"/)
@@ -718,7 +724,7 @@ describe('settings and users surface leftovers', () => {
     // as if fresh — the Containers/Alerts LoadFailure contract. And the
     // drill verdict is the whole outcome of the drill button press, landing
     // silently after it — the Scheduler run-history treatment.
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(settings).toMatch(/<LoadFailure v-if="upsError" :detail="upsError" :retry="loadUps" \/>/)
     expect(settings).not.toMatch(/upsError && !upsInfo/)
     expect(settings).toMatch(/data-test="drill-result">[\s\S]{0,400}?<p class="hint" role="status"/)
@@ -741,7 +747,7 @@ describe('settings and users surface leftovers', () => {
     // accessible name — a speech-input user saying what they see could not
     // reach it (WCAG 2.5.3). The dedicated key keeps the rescue context so
     // the control stays distinguishable from the password card's username.
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     const input = settings.match(/<input v-model\.trim="twofaResetUser"[^>]*>/)
     expect(input, '2FA rescue username input').toBeTruthy()
     expect(input[0]).toMatch(/:aria-label="t\('twofa\.admin_reset_user'\)"/)
@@ -1264,7 +1270,7 @@ describe('appearance controls', () => {
   })
 
   it('exposes theme and density selection with aria-pressed', () => {
-    const settings = readFileSync(resolve(__dirname, 'Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(settings).toMatch(/class="theme-card"[\s\S]*:aria-pressed="\(appliedTheme \?\? theme\) === th\.id"/)
     expect(settings).toMatch(/:aria-pressed="density === d\.id"/)
   })
@@ -1415,7 +1421,7 @@ describe('focus visibility', () => {
 })
 
 describe('launcher service feedback', () => {
-  const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+  const settings = readSettings()
 
   it('clears the green panel state immediately after accepting stop', () => {
     expect(settings).toContain("if (action === 'stop')")
@@ -1601,7 +1607,7 @@ describe('operations polling and submission guards', () => {
 
   it('does not report an unsaved diagnostics snapshot as saved', () => {
     const tools = readFileSync(resolve(SRC, 'views/Tools.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(tools).toContain("if (j.saved_path)")
     expect(tools).toContain("t('tools.diag_save_failed'")
     expect(tools).toContain('j.save_error')
@@ -1631,7 +1637,7 @@ describe('operations polling and submission guards', () => {
   it('keeps file navigation and terminal connection state current', () => {
     const files = readFileSync(resolve(SRC, 'views/Files.vue'), 'utf8')
     const terminal = readFileSync(resolve(SRC, 'views/Terminal.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(files).toContain('const request = ++listRequest')
     expect(files).toMatch(/async function loadOverview\(\)[\s\S]*const request = \+\+listRequest/)
     expect(files).toContain('request !== listRequest || !activated.value')
@@ -1665,7 +1671,7 @@ describe('operations polling and submission guards', () => {
   })
 
   it('invalidates in-flight Settings and Account loads on leave', () => {
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     const account = readFileSync(resolve(SRC, 'views/Account.vue'), 'utf8')
     expect(settings).toContain('let loadGeneration = 0')
     expect(settings).toMatch(/onUnmounted\(\(\) => \{[\s\S]*loadGeneration \+= 1/)
@@ -1674,7 +1680,7 @@ describe('operations polling and submission guards', () => {
   })
 
   it('does not write Settings saves or copy timers after leave', () => {
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     for (const fn of [
       'syncUiToServer', 'saveIdentity', 'savePassword', 'saveAdvanced',
       'saveOllama', 'saveTerminal', 'saveUps', 'saveHalt',
@@ -1925,7 +1931,7 @@ describe('operations polling and submission guards', () => {
   it('discards PhotosHub, Shares ACL and Settings launcher writes after leave', () => {
     const photoshub = readFileSync(resolve(SRC, 'views/PhotosHub.vue'), 'utf8')
     const shares = readFileSync(resolve(SRC, 'views/Shares.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(photoshub).toMatch(/async function saveSettings\(\)[\s\S]*if \(generation !== loadGeneration \|\| !pageAlive\) return/)
     expect(photoshub).toMatch(/async function saveSettings\([\s\S]*finally \{[\s\S]*if \(pageAlive\) saving\.value = false/)
     expect(photoshub).toMatch(/async function run\([\s\S]*if \(generation !== loadGeneration \|\| !pageAlive\) return/)
@@ -1983,7 +1989,7 @@ describe('operations polling and submission guards', () => {
     const logs = readFileSync(resolve(SRC, 'views/Logs.vue'), 'utf8')
     const pool = readFileSync(resolve(SRC, 'views/Pool.vue'), 'utf8')
     const terminal = readFileSync(resolve(SRC, 'views/Terminal.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     const drawer = readFileSync(resolve(SRC, 'components/ServiceDetailDrawer.vue'), 'utf8')
     const poll = readFileSync(resolve(SRC, 'lib/poll.js'), 'utf8')
     const client = readFileSync(resolve(SRC, 'api/client.js'), 'utf8')
@@ -2492,7 +2498,7 @@ describe('leftover Infinity interpolations', () => {
     const app = readFileSync(resolve(SRC, 'App.vue'), 'utf8')
     const array = readFileSync(resolve(SRC, 'views/MainArray.vue'), 'utf8')
     const tools = readFileSync(resolve(SRC, 'views/Tools.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     const backups = readFileSync(resolve(SRC, 'views/Backups.vue'), 'utf8')
     const dash = readFileSync(resolve(SRC, 'views/Dashboard.vue'), 'utf8')
     expect(app).toMatch(/from ['"][^'"]*lib\/finite/)
@@ -2852,7 +2858,7 @@ describe('leftover Infinity interpolations', () => {
   })
 
   it('Settings leftover epoch stamps go through fmtTs', () => {
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(settings).toMatch(/from ['"][^'"]*lib\/finite/)
     expect(settings).toMatch(/function fmtEpoch\([\s\S]*fmtTs/)
     expect(settings).toMatch(/function fmtUpsTs\([\s\S]*fmtTs/)
@@ -3422,7 +3428,7 @@ describe('leftover Infinity interpolations', () => {
 
   it('Account leftover recovery counts go through finiteN', () => {
     const account = readFileSync(resolve(SRC, 'views/Account.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(account).toMatch(/from ['"][^'"]*lib\/finite/)
     expect(account).toMatch(/finiteN\(twofa\.recovery_remaining/)
     expect(account).not.toMatch(/n: twofa\.recovery_remaining/)
@@ -3953,7 +3959,7 @@ describe('leftover Infinity interpolations', () => {
       'views/Network.vue', 'views/Containers.vue', 'views/Scheduler.vue',
       'views/Dashboard.vue', ...APPS_FILES, 'views/Brew.vue', 'views/Compose.vue',
       'views/Ollama.vue', 'views/VMs.vue', 'views/Alerts.vue', 'views/Health.vue',
-      'views/Tools.vue', 'views/Backups.vue', 'views/Settings.vue', 'views/Logs.vue',
+      'views/Tools.vue', 'views/Backups.vue', ...SETTINGS_FILES, 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
       'views/PhotosHub.vue', 'views/Pool.vue', 'views/Services.vue',
       'components/ServiceDetailDrawer.vue', 'components/NotifyChannels.vue',
@@ -3983,7 +3989,7 @@ describe('leftover Infinity interpolations', () => {
       'views/Network.vue', 'views/Containers.vue', 'views/Scheduler.vue',
       'views/Dashboard.vue', ...APPS_FILES, 'views/Brew.vue', 'views/Compose.vue',
       'views/Ollama.vue', 'views/VMs.vue', 'views/Alerts.vue', 'views/Health.vue',
-      'views/Tools.vue', 'views/Backups.vue', 'views/Settings.vue', 'views/Logs.vue',
+      'views/Tools.vue', 'views/Backups.vue', ...SETTINGS_FILES, 'views/Logs.vue',
       'views/Shares.vue', 'views/WireGuard.vue', 'views/MainArray.vue',
       'views/PhotosHub.vue', 'views/Pool.vue', 'views/Services.vue',
       'components/ServiceDetailDrawer.vue', 'components/NotifyChannels.vue',
@@ -4139,7 +4145,7 @@ describe('leftover Infinity interpolations', () => {
     const vms = readFileSync(resolve(SRC, 'views/VMs.vue'), 'utf8')
     const apps = readApps()
     const dash = readFileSync(resolve(SRC, 'views/Dashboard.vue'), 'utf8')
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(vms).toMatch(/finiteText\(recGet\(data.value, 'host_ip'\), ''\)/)
     expect(apps).toMatch(/finiteText\(recGet\(managed.value, 'host_ip'\), ''\)/)
     expect(dash).toMatch(/finiteText\(host\?\.hostname/)
@@ -4201,7 +4207,7 @@ describe('Users and Account leftover a11y', () => {
     expect(account).toMatch(/class="twofa-qr" aria-hidden="true"/)
     // The identical enrollment QR on the Settings panel tab gets the same
     // treatment; its manual-entry secret also sits right below.
-    const settings = readFileSync(resolve(SRC, 'views/Settings.vue'), 'utf8')
+    const settings = readSettings()
     expect(settings).toMatch(/class="twofa-qr" aria-hidden="true"/)
     // The Update button disables with no spoken reason; the hint carries it.
     expect(account).toMatch(/:class="\{ bad: !!passwordMessage \}" role="status"/)
