@@ -436,7 +436,7 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { startVisibleInterval } from '../lib/poll'
 import { jobPollDelay } from '../lib/jobPoll'
 import {
@@ -493,6 +493,7 @@ const logPanel = ref(null)
 const logName = ref('')
 const logText = ref('')
 let logScrollQueued = false
+let logScrollRaf = 0
 const logEl = ref(null)
 const inspectData = ref(null)
 const inspectPanel = ref(null)
@@ -824,7 +825,8 @@ function scrollLogToEnd() {
   if (logScrollQueued) return
   logScrollQueued = true
   const generation = listGeneration
-  requestAnimationFrame(() => {
+  logScrollRaf = requestAnimationFrame(() => {
+    logScrollRaf = 0
     logScrollQueued = false
     if (generation !== listGeneration) return
     if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight
@@ -847,7 +849,14 @@ function openLogs(c) {
   }
   es.onerror = () => { if (es) { appendLog(`\n—— ${t('docker.log_ended')} ——\n`); es.close(); es = null } }
 }
-function closeLogs() { es?.close(); es = null; logDrawer.value = false }
+function closeLogs() {
+  if (logScrollRaf) cancelAnimationFrame(logScrollRaf)
+  logScrollRaf = 0
+  logScrollQueued = false
+  es?.close()
+  es = null
+  logDrawer.value = false
+}
 
 function openExec(c) {
   execC.value = c

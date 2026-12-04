@@ -502,14 +502,6 @@ useDismissable(detail, closeDetail, detailPanel, {
   line-height: 1.35;
 }
 
-.ports-cell, .path-cell {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-}
-
 .auto-toggle {
   display: inline-flex;
   align-items: center;

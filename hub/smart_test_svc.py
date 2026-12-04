@@ -142,6 +142,7 @@ _DEVICE_TYPE_CANDIDATES: tuple[tuple[str, ...], ...] = ((), ("-d", "nvme"))
 
 #: device node → the flag tuple that worked, so the probe runs once per process.
 _device_type_cache: dict[str, tuple[str, ...]] = {}
+_DEVICE_TYPE_CACHE_MAX = 64
 
 #: One lock per device node, guarding that device's transport probe.
 _device_type_locks: dict[str, threading.Lock] = {}
@@ -265,10 +266,19 @@ def _unsupported(out: str, err: str) -> bool:
 
 def _device_type_lock(device: str) -> threading.Lock:
     with _device_type_locks_guard:
+        if len(_device_type_locks) >= _DEVICE_TYPE_CACHE_MAX and device not in _device_type_locks:
+            for k in [k for k, lk in _device_type_locks.items() if not lk.locked()]:
+                _device_type_locks.pop(k, None)
         lock = _device_type_locks.get(device)
         if lock is None:
             lock = _device_type_locks[device] = threading.Lock()
         return lock
+
+
+def _cache_device_type(device: str, flags: tuple[str, ...]) -> None:
+    if device not in _device_type_cache and len(_device_type_cache) >= _DEVICE_TYPE_CACHE_MAX:
+        _device_type_cache.pop(next(iter(_device_type_cache)), None)
+    _device_type_cache[device] = flags
 
 
 def device_type(device: str) -> tuple[str, ...]:
@@ -290,9 +300,9 @@ def device_type(device: str) -> tuple[str, ...]:
         for flags in _DEVICE_TYPE_CANDIDATES:
             rc, out, err = _raw_smartctl([*flags, "-i", device], timeout=12)
             if smartctl_readable(_rc_int(rc)) and not _unsupported(out, err):
-                _device_type_cache[device] = flags
+                _cache_device_type(device, flags)
                 return flags
-        _device_type_cache[device] = ()
+        _cache_device_type(device, ())
         return ()
 
 

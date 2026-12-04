@@ -185,5 +185,132 @@ class SecurityAndResourceHygieneTests(unittest.TestCase):
         self.assertTrue(buf.closed)
 
 
+class Round2OptimizationRegressionTests(unittest.TestCase):
+    def test_persistent_token_caches_and_skips_chmod_when_0600(self):
+        import os
+        from hub import auth
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_path = Path(tmp) / ".local-client-token"
+            tok_path.write_text("tok-alpha\n", encoding="utf-8")
+            os.chmod(tok_path, 0o600)
+            with auth._token_cache_lock:
+                auth._token_cache.pop(str(tok_path), None)
+
+            with mock.patch.object(Path, "chmod", side_effect=AssertionError("chmod must not run when already 0600")):
+                self.assertEqual(auth._persistent_token(tok_path), "tok-alpha")
+                # Second read must hit stat cache (no read_text_capped).
+                with mock.patch.object(auth, "read_text_capped", side_effect=AssertionError("stat cache missed")):
+                    self.assertEqual(auth._persistent_token(tok_path), "tok-alpha")
+
+            # Replacing the file (new size/inode) invalidates cache cleanly.
+            tok_path.unlink()
+            tok_path.write_text("tok-beta-replaced\n", encoding="utf-8")
+            os.chmod(tok_path, 0o600)
+            self.assertEqual(auth._persistent_token(tok_path), "tok-beta-replaced")
+
+    def test_request_session_verified_memoizes_per_request_state(self):
+        from starlette.datastructures import State
+        from hub import auth
+
+        class DummyReq:
+            def __init__(self, tok: str):
+                self.cookies = {auth.COOKIE_NAME: tok}
+                self.state = State()
+
+        req = DummyReq("session-cookie-1")
+        with mock.patch.object(auth, "verify_session", return_value=True) as ver:
+            self.assertTrue(auth.browser_authenticated(req))
+            self.assertTrue(auth._request_session_verified(req, "session-cookie-1"))
+            self.assertEqual(ver.call_count, 1)
+
+    def test_ups_policy_sweep_fast_returns_when_disabled_and_no_state(self):
+        from hub import ups_policy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_state = Path(tmp) / "ups-policy-state.json"
+            with (
+                mock.patch.object(ups_policy, "STATE_FILE", missing_state),
+                mock.patch.object(ups_policy, "shutdown_settings", return_value={"enabled": False}),
+                mock.patch.object(ups_policy, "_ups_status", side_effect=AssertionError("_ups_status must not run")),
+            ):
+                self.assertEqual(ups_policy.sweep(1700000000), [])
+
+    def test_config_save_full_skips_backup_on_noop_save(self):
+        import os
+        from hub import config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            cfg_path = data_dir / "services.yaml"
+            payload = {"settings": {"port": 8086}, "services": []}
+            text = config._dump(payload)
+            cfg_path.write_text(text, encoding="utf-8")
+            os.chmod(cfg_path, 0o600)
+            with (
+                mock.patch.object(config, "DATA_DIR", data_dir),
+                mock.patch.object(config, "YAML_PATH", cfg_path),
+            ):
+                config._save_full_locked(payload)
+                baks = list(data_dir.glob("services.yaml.bak.*"))
+                self.assertEqual(baks, [])
+
+    def test_api_keys_verify_caches_and_preserves_revoke_safety(self):
+        from hub import api_keys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "api-keys.json"
+            api_keys._invalidate_store_cache()
+            with mock.patch.object(api_keys, "STORE_FILE", store):
+                created, token = api_keys.create("monitor", "member")
+                # Warm cache on first verify (updates last_used from None -> now).
+                self.assertIsNotNone(api_keys.verify(token))
+                # Subsequent verifies within LAST_USED_PERSIST_SECONDS skip _file_lock().
+                with mock.patch.object(api_keys, "_file_lock", side_effect=AssertionError("cache should avoid flock")):
+                    hit = api_keys.verify(token)
+                    self.assertIsNotNone(hit)
+                    self.assertEqual(hit["id"], created["id"])
+                # Revoking invalidates cache immediately.
+                self.assertIsNotNone(api_keys.revoke(created["id"]))
+                self.assertIsNone(api_keys.verify(token))
+
+    def test_jobs_history_evicts_finished_without_dropping_running(self):
+        from hub import jobs
+
+        saved = dict(jobs._jobs)
+        try:
+            with jobs._jobs_lock:
+                jobs._jobs.clear()
+                jobs._store_job_row("active-job", {"running": True, "rc": None, "log": []})
+                for i in range(jobs.JOB_HISTORY_MAX + 5):
+                    jobs._store_job_row(f"done-{i}", {"running": False, "rc": 0, "log": []})
+                self.assertIn("active-job", jobs._jobs)
+                self.assertLessEqual(len(jobs._jobs), jobs.JOB_HISTORY_MAX)
+        finally:
+            with jobs._jobs_lock:
+                jobs._jobs.clear()
+                jobs._jobs.update(saved)
+
+    def test_launchd_cache_read_plist_cached_hits_and_invalidates(self):
+        import plistlib as _plistlib
+        from hub import launchd_cache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_p = Path(tmp) / "local.demo.plist"
+            plist_p.write_bytes(_plistlib.dumps({"Label": "local.demo", "KeepAlive": True}))
+            with launchd_cache._plist_stat_lock:
+                launchd_cache._plist_stat_cache.pop(str(plist_p), None)
+
+            first = launchd_cache.read_plist_cached(plist_p)
+            self.assertEqual(first["Label"], "local.demo")
+            with mock.patch.object(launchd_cache, "read_bytes_capped", side_effect=AssertionError("plist cache missed")):
+                second = launchd_cache.read_plist_cached(plist_p)
+                self.assertEqual(second["Label"], "local.demo")
+
+            plist_p.write_bytes(_plistlib.dumps({"Label": "local.demo.v2", "KeepAlive": False}))
+            third = launchd_cache.read_plist_cached(plist_p)
+            self.assertEqual(third["Label"], "local.demo.v2")
+
+
 if __name__ == "__main__":
     unittest.main()

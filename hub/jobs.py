@@ -15,6 +15,7 @@ from hub.util import iter_capped_lines, strftime_now, utf8_env
 
 _jobs = {}
 _jobs_lock = threading.Lock()
+JOB_HISTORY_MAX = 64
 
 #: Per-line character cap for captured output.  The line-count trim below
 #: bounds how many lines are retained, but a single line has no natural
@@ -1170,6 +1171,11 @@ def _store_job_row(tid: str, row: dict) -> None:
     """
     global _jobs
     try:
+        if tid not in _jobs and len(_jobs) >= JOB_HISTORY_MAX:
+            for k in [k for k, v in list(dict.items(_jobs)) if not _row_running(v)]:
+                if len(_jobs) < JOB_HISTORY_MAX:
+                    break
+                dict.pop(_jobs, k, None)
         dict.__setitem__(_jobs, tid, row)
         return
     except _CONTROL_FLOW:

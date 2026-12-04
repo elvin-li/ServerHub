@@ -743,8 +743,10 @@ def _audit(entry: dict[str, Any]) -> None:
                 json.dumps(payload, ensure_ascii=False, allow_nan=False, default=str) + "\n",
                 mode=0o600,
             )
-            os.chmod(AUDIT_PATH, 0o600)
-            if AUDIT_PATH.stat().st_size > _AUDIT_MAX_BYTES:
+            st = AUDIT_PATH.stat()
+            if (st.st_mode & 0o777) != 0o600:
+                os.chmod(AUDIT_PATH, 0o600)
+            if st.st_size > _AUDIT_MAX_BYTES:
                 # Tail + atomic replace: a full slurp of a 512KB+ trail was
                 # pointless, and write_secret_text (O_TRUNC) emptied the log
                 # if the process died mid-rewrite.

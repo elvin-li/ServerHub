@@ -53,7 +53,7 @@
 <script setup>
 import { computed } from 'vue'
 import { injectI18n } from '../i18n'
-import { asArray, finiteText, hrefText, recGet } from '../lib/finite.js'
+import { asArray, hrefText, recGet } from '../lib/finite.js'
 import { canLogs, controlActs, primaryActs, serviceLabels } from '../lib/serviceActions'
 import MacSwitch from './MacSwitch.vue'
 

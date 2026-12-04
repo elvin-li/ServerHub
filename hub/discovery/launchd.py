@@ -21,7 +21,7 @@ from hub.config import override
 from hub.group_rules import configured_group_rules, resolve_group
 from hub.host_address import resolve_template
 from hub.launchd_cache import _EMPTY as _EMPTY_LISTING
-from hub.launchd_cache import listing as launchd_listing
+from hub.launchd_cache import listing as launchd_listing, read_plist_cached
 from hub.paths import AGENTS_DIR
 from hub.proc_utils import pids_for_argv
 from hub.service_signatures import configured_signatures, identify
@@ -29,6 +29,7 @@ from hub.stale_runtime import pid_exe_path
 from hub.util import fan_out, port_open, read_bytes_capped
 
 _ORIG_PORT_OPEN = port_open
+_ORIG_READ_BYTES_CAPPED = read_bytes_capped
 
 #: Leftover multi-MB LaunchAgent plist used to OOM GET /api/status.
 _PLIST_CAP = 256 * 1024
@@ -356,7 +357,10 @@ def discover_launchd():
     parsed: dict = {}
     for path in sorted(glob.glob(f"{AGENTS_DIR}/*.plist")):
         try:
-            pl = _parse_plist(path, read_bytes_capped(path, _PLIST_CAP), parsed)
+            if plistlib.loads is _PLIST_LOADS and read_bytes_capped is _ORIG_READ_BYTES_CAPPED:
+                pl = read_plist_cached(path, _PLIST_CAP) or {}
+            else:
+                pl = _parse_plist(path, read_bytes_capped(path, _PLIST_CAP), parsed)
         except _CONTROL_FLOW:
             raise
         except BaseException:
@@ -638,4 +642,7 @@ def discover_launchd():
     # keep enrich for any remaining gaps.  Independent per service, and it can
     # reach for a URL over the network, so it is the second thing worth
     # overlapping; fan_out preserves order, and this list is rendered.
+    if len(_http_misses) > 256:
+        for dead in [k for k in _http_misses if k not in seen_labels]:
+            _http_misses.pop(dead, None)
     return fan_out(_enrich, items)

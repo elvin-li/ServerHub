@@ -231,7 +231,7 @@ onUnmounted(() => {
 
 .hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
 
-.twofa-recovery, .apikey-created {
+.apikey-created {
   margin: 12px 0; padding: 12px; border-radius: 8px;
   background: color-mix(in srgb, var(--ok) 8%, var(--bg));
   border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent);

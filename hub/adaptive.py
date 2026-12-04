@@ -385,8 +385,15 @@ def _recently_not_http(port: int) -> bool:
 
 def _mark_not_http(port: int) -> None:
     """Remember that *port* answers TCP but speaks no recognised protocol."""
+    now = time.time()
     with _not_http_lock:
-        _not_http_cache[port] = time.time()
+        if len(_not_http_cache) >= 256:
+            expired = [p for p, ts in _not_http_cache.items() if now - ts >= _NOT_HTTP_TTL]
+            for p in expired:
+                del _not_http_cache[p]
+            while len(_not_http_cache) >= 1024:
+                _not_http_cache.pop(next(iter(_not_http_cache)), None)
+        _not_http_cache[port] = now
 
 
 def invalidate_not_http_cache() -> None:

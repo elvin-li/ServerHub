@@ -268,10 +268,10 @@
 <script setup>
 import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { asArray, asRecord, finiteN, finiteText, jsonText, withUnit } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, jsonText } from '../lib/finite'
 import {
-  changeAuthPassword, controlPanelService, forceAlertCheck, generateDiagnostics, getDockerInfo,
-  getHost, getIdentity, getLauncherStatus, getSettings, getSystemSettings,
+  changeAuthPassword, forceAlertCheck, generateDiagnostics, getDockerInfo,
+  getHost, getIdentity, getSettings, getSystemSettings,
   putIdentity, putSettings,
   runAliasAutoBind, setPowerSetting,
   testNotify as apiTest,
@@ -978,7 +978,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.form-grid {
+:deep(.form-grid) {
   display: grid;
   grid-template-columns: 130px 1fr;
   gap: 10px 14px;
@@ -986,15 +986,15 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.form-grid label { color: var(--sub); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
+:deep(.form-grid) label { color: var(--sub); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
 
-.form-grid input[type=text],
-.form-grid input[type=password],
-.form-grid input[type=number] { width: 100%; }
+:deep(.form-grid) input[type=text],
+:deep(.form-grid) input[type=password],
+:deep(.form-grid) input[type=number] { width: 100%; }
 
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
+:deep(.hint) { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
 
-.password-card, .launcher-card { grid-column: 1 / -1; }
+.password-card { grid-column: 1 / -1; }
 
 .password-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 
@@ -1003,8 +1003,8 @@ onUnmounted(() => {
 .password-state.bad { color: var(--down-text); }
 
 @media (max-width: 640px) {
-  .form-grid { grid-template-columns: 1fr; gap: 5px; }
-  .form-grid label { margin-top: 5px; }
+  :deep(.form-grid) { grid-template-columns: 1fr; gap: 5px; }
+  :deep(.form-grid) label { margin-top: 5px; }
   .password-footer { flex-direction: column; align-items: stretch; }
   .password-footer button { width: 100%; }
 }

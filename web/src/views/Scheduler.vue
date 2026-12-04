@@ -240,7 +240,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   createSchedulerJob,
   deleteSchedulerJob,
@@ -256,7 +256,7 @@ import { asArray, asRecord, finiteN, finiteText, fmtTs, jsonText, withUnit } fro
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
-import ScheduleJobForm from '../components/ScheduleJobForm.vue'
+const ScheduleJobForm = defineAsyncComponent(() => import('../components/ScheduleJobForm.vue'))
 
 const toast = inject('toast')
 const { t } = injectI18n()

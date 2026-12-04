@@ -43,6 +43,46 @@ STORE_FILE = DATA_DIR / "api-keys.json"
 #: Leftover multi-MB store used to OOM every Bearer-authenticated request.
 _STORE_CAP = 256 * 1024
 _lock = threading.Lock()
+_store_cache_lock = threading.Lock()
+#: (path, st_mtime_ns, st_size, st_ino, keys) — skips flock+JSON parse on poll hits.
+_store_cache: tuple[str, int, int, int, list[dict]] | None = None
+
+
+def _invalidate_store_cache() -> None:
+    global _store_cache
+    with _store_cache_lock:
+        _store_cache = None
+
+
+def _cached_keys() -> tuple[list[dict], bool] | None:
+    """Return (copied keys list, True) if stat matches cached snapshot, else None."""
+    key = str(STORE_FILE)
+    try:
+        st = os.lstat(STORE_FILE)
+    except OSError:
+        _invalidate_store_cache()
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        _invalidate_store_cache()
+        return None
+    sig = (key, st.st_mtime_ns, st.st_size, st.st_ino)
+    with _store_cache_lock:
+        hit = _store_cache
+    if hit is not None and hit[:4] == sig:
+        return hit[4], True
+    return None
+
+
+def _remember_keys(keys: list[dict]) -> None:
+    global _store_cache
+    try:
+        st = os.lstat(STORE_FILE)
+    except OSError:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        return
+    with _store_cache_lock:
+        _store_cache = (str(STORE_FILE), st.st_mtime_ns, st.st_size, st.st_ino, keys)
 
 
 def _drop_leftover_nonfile(path) -> None:
@@ -403,6 +443,7 @@ def create(name: str, role: str, *, expires_days: int | None = None) -> tuple[di
             raise ValueError("too_many")
         keys.append(record)
         _save(keys)
+        _invalidate_store_cache()
     return public_view(record), token
 
 
@@ -414,9 +455,27 @@ def revoke(key_id: str) -> dict | None:
             if str(record.get("id")) == str(key_id):
                 del keys[index]
                 _save(keys)
+                _invalidate_store_cache()
                 _last_seen.pop(str(key_id), None)
                 return public_view(record)
     return None
+
+
+def _match_record(keys: list[dict], supplied: bytes, now: int) -> dict | None:
+    hit: dict | None = None
+    for record in keys:
+        if _digest_eq(record.get("digest"), supplied):
+            hit = record
+    if hit is None:
+        return None
+    expires = hit.get("expires")
+    if expires is not None:
+        if isinstance(expires, bool):
+            return None
+        exp = _as_epoch(expires, default=None)
+        if exp is None or now >= exp:
+            return None
+    return hit
 
 
 def verify(token: str | None) -> dict | None:
@@ -431,26 +490,26 @@ def verify(token: str | None) -> dict | None:
         return None
     supplied = _digest(str(token))
     now = _as_epoch(time.time(), default=0) or 0
-    # The file lock covers the read too, not just the throttled write: a
-    # verify() that reads before a concurrent revoke in another process and
-    # writes after it would resurrect the revoked key.
-    with _lock, _file_lock():
-        keys = _load()
-        hit: dict | None = None
-        for record in keys:
-            if _digest_eq(record.get("digest"), supplied):
-                hit = record
+    cached = _cached_keys()
+    if cached is not None:
+        keys_snap = cached[0]
+        hit = _match_record(keys_snap, supplied, now)
         if hit is None:
             return None
-        expires = hit.get("expires")
-        if expires is not None:
-            # ``if expires:`` skipped 0 (fail-open forever) and ``int(inf)``
-            # OverflowError'd every Bearer request after a JSON ``1e309``.
-            if isinstance(expires, bool):
-                return None
-            exp = _as_epoch(expires, default=None)
-            if exp is None or now >= exp:
-                return None
+        kid = str(hit.get("id") or "")
+        stored = _as_epoch(hit.get("last_used"))
+        if now - stored < LAST_USED_PERSIST_SECONDS:
+            _last_seen[kid] = now
+            return public_view(hit)
+
+    # Lock on cache miss or hourly last_used bump: reloads from disk so a
+    # concurrently revoked key is never resurrected by a stale cache write.
+    with _lock, _file_lock():
+        keys = _load()
+        _remember_keys(keys)
+        hit = _match_record(keys, supplied, now)
+        if hit is None:
+            return None
         kid = str(hit.get("id") or "")
         _last_seen[kid] = now
         stored = _as_epoch(hit.get("last_used"))
@@ -460,5 +519,8 @@ def verify(token: str | None) -> dict | None:
                 _save(keys)
             except OSError:
                 # A full disk must not fail authentication that already passed.
-                pass
+                _invalidate_store_cache()
+            else:
+                _invalidate_store_cache()
+                _remember_keys(_load())
         return public_view(hit)

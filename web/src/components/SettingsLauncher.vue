@@ -135,7 +135,18 @@ async function loadLauncher() {
   }
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const sleepTimers = new Set()
+const sleep = ms => new Promise(resolve => {
+  const entry = {
+    id: 0,
+    done() {
+      sleepTimers.delete(entry)
+      resolve()
+    },
+  }
+  entry.id = setTimeout(entry.done, ms)
+  sleepTimers.add(entry)
+})
 
 /** Wait for the panel to answer again after it restarts itself.
  *
@@ -144,17 +155,15 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
  * status of a socket that was not listening yet: the restart succeeded and the
  * UI reported it as a failure every single time.
  */
-let launcherPageAlive = true
-
 async function waitForPanelRestart() {
   // The API deliberately keeps answering for ~0.6s so its response reaches the
   // browser before launchd replaces the job, and the old worker drains its
   // connections after that.  Polling before it has actually gone would read
   // the process being torn down and call the restart finished.
   await sleep(3000)
-  if (!launcherPageAlive) return null
+  if (!pageAlive) return null
   const deadline = Date.now() + 150000
-  while (launcherPageAlive && Date.now() < deadline) {
+  while (pageAlive && Date.now() < deadline) {
     try {
       const status = asRecord(await getLauncherStatus())
       if (status.panel_running) return status
@@ -192,7 +201,7 @@ async function runLauncher(action) {
         panel_job_state: 'restarting',
       }
       const status = await waitForPanelRestart()
-      if (!launcherPageAlive) return
+      if (!pageAlive) return
       if (status) {
         launcher.value = status
         toast('✅ ' + t('settings.launcher_restart_done'))
@@ -225,22 +234,24 @@ function softText(j, fallbackKey = 'common.fail') {
 }
 
 onMounted(() => {
-  launcherPageAlive = true
   pageAlive = true
   loadLauncher()
 })
 onUnmounted(() => {
   pageAlive = false
-  launcherPageAlive = false
   launcherBusyGeneration += 1
   launcherLoadRequest += 1
+  for (const entry of [...sleepTimers]) {
+    clearTimeout(entry.id)
+    entry.done()
+  }
 })
 </script>
 
 <style scoped>
 .hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
 
-.password-card, .launcher-card { grid-column: 1 / -1; }
+.launcher-card { grid-column: 1 / -1; }
 
 .launcher-card {
   position: relative;

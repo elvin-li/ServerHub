@@ -1212,7 +1212,6 @@ onUnmounted(() => {
   overflow-x: hidden;
 }
 
-.hint-line,
 .hint {
   color: var(--sub);
   font-size: 12px;

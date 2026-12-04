@@ -207,9 +207,12 @@ async function openTerminal() {
   intentionalClose = false
   dialogOpen.value = true
   const generation = ++openGeneration
+  let localTerm = null
+  let localFit = null
   try {
     await nextTick()
     if (!pageAlive || !dialogOpen.value) return
+    if (generation !== openGeneration) return
 
     // xterm is ~290 kB and only needed once a session is actually opened, so the
     // page itself (target picker, status) paints without it.
@@ -220,7 +223,7 @@ async function openTerminal() {
     ])
     if (!pageAlive || !dialogOpen.value || generation !== openGeneration) return
 
-    term = new XTerm({
+    localTerm = new XTerm({
       cursorBlink: true,
       cursorStyle: 'block',
       convertEol: true,
@@ -244,14 +247,24 @@ async function openTerminal() {
         white: '#f1f3f5',
       },
     })
-    fitAddon = new FitAddon()
-    term.loadAddon(fitAddon)
-    term.open(terminalEl.value)
-    fitTerminal()
-    term.writeln(`\x1b[90mServerHub · ${t('terminal.connecting')}\x1b[0m`)
+    localFit = new FitAddon()
+    localTerm.loadAddon(localFit)
+    localTerm.open(terminalEl.value)
+    localFit.fit()
+    localTerm.writeln(`\x1b[90mServerHub · ${t('terminal.connecting')}\x1b[0m`)
     // useDismissable focuses the first chrome control one microtask after open.
     await Promise.resolve()
-    if (!pageAlive || !dialogOpen.value) return
+    if (!pageAlive || !dialogOpen.value || generation !== openGeneration) {
+      localTerm.dispose()
+      localTerm = null
+      localFit = null
+      return
+    }
+    term = localTerm
+    fitAddon = localFit
+    localTerm = null
+    localFit = null
+    fitTerminal()
     term.focus()
 
     socket = new WebSocket(socketUrl())
@@ -263,12 +276,7 @@ async function openTerminal() {
     })
     socket.addEventListener('message', onSocketMessage)
     socket.addEventListener('close', onSocketClose)
-    socket.addEventListener('error', (event) => {
-      if (!pageAlive || isStale(event)) return
-      clearConnectTimer()
-      opening.value = false
-      term?.writeln(`\r\n\x1b[31m${t('terminal.ws_failed')}\x1b[0m`)
-    })
+    socket.addEventListener('error', onSocketError)
     clearConnectTimer()
     connectTimer = setTimeout(() => {
       if (!pageAlive || !opening.value) return
@@ -280,12 +288,14 @@ async function openTerminal() {
     resizeObserver = new ResizeObserver(() => fitTerminal())
     resizeObserver.observe(terminalEl.value)
   } catch (error) {
+    localTerm?.dispose()
     clearConnectTimer()
     resizeObserver?.disconnect()
     resizeObserver = null
     if (socket && socket.readyState < WebSocket.CLOSING) {
       socket.removeEventListener('close', onSocketClose)
       socket.removeEventListener('message', onSocketMessage)
+      socket.removeEventListener('error', onSocketError)
       socket.close(4000, 'terminal open failed')
     }
     socket = null
@@ -365,6 +375,13 @@ function fitTerminal() {
   }
 }
 
+function onSocketError(event) {
+  if (!pageAlive || isStale(event)) return
+  clearConnectTimer()
+  opening.value = false
+  term?.writeln(`\r\n\x1b[31m${t('terminal.ws_failed')}\x1b[0m`)
+}
+
 function clearTerminal() {
   term?.clear()
   term?.focus()
@@ -376,7 +393,12 @@ function closeTerminal() {
   clearConnectTimer()
   resizeObserver?.disconnect()
   resizeObserver = null
-  if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, 'operator closed terminal')
+  if (socket) {
+    socket.removeEventListener('message', onSocketMessage)
+    socket.removeEventListener('close', onSocketClose)
+    socket.removeEventListener('error', onSocketError)
+    if (socket.readyState < WebSocket.CLOSING) socket.close(1000, 'operator closed terminal')
+  }
   socket = null
   term?.dispose()
   term = null

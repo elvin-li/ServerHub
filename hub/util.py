@@ -877,6 +877,8 @@ def _exe_missing(cmd, shell: bool = False) -> bool:
     with _missing_exe_lock:
         first = exe not in _missing_exe_reported
         if first:
+            if len(_missing_exe_reported) >= 512:
+                _missing_exe_reported.clear()
             _missing_exe_reported.add(exe)
     if first:
         log.warning("command not found: %s (further calls are skipped silently "

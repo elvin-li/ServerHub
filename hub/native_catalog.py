@@ -1730,6 +1730,9 @@ def _single_flight(app_id: str):
     operator has long stopped waiting for.
     """
     with _op_locks_guard:
+        if app_id not in _op_locks and len(_op_locks) > 64:
+            for k in [k for k, lk in _op_locks.items() if not lk.locked()]:
+                _op_locks.pop(k, None)
         lock = _op_locks.setdefault(app_id, threading.Lock())
     if not lock.acquire(blocking=False):
         raise api_error("catalog.install_busy", app=app_id)

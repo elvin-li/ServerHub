@@ -1026,9 +1026,6 @@ const memUsedPct = computed(() => {
   const n = Number(raw)
   return Number.isFinite(n) ? n : 0
 })
-const memFreePct = computed(() =>
-  finiteN(mem.value.pressure_free_pct ?? mem.value.free_pct ?? sys.value.mem_free_pct)
-)
 const memAvailGb = computed(() =>
   finiteN(mem.value.available_gb ?? mem.value.free_gb)
 )
@@ -1781,7 +1778,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.dash { }
 .dash-grid { gap: 10px; }
 :global([data-theme="macos"] .dash-grid),
 :global([data-theme="macos-dark"] .dash-grid) { gap: 8px; }
@@ -2099,12 +2095,6 @@ button.host-assist { cursor: pointer; font: inherit; color: inherit; }
 }
 
 .pct-bar.thick { height: 9px; margin-top: 4px; }
-.load-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
-.load-row { display: grid; grid-template-columns: 28px 1fr 42px; gap: 8px; align-items: center; font-size: 11px; }
-.lr-l { color: var(--sub); font-weight: 700; }
-.lr-bar { height: 7px; background: var(--bar-track); border-radius: 3px; overflow: hidden; }
-.lr-bar i { display: block; height: 100%; border-radius: 3px; transition: width .4s ease; }
-.lr-v { text-align: right; }
 
 .mem-break {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
@@ -2190,11 +2180,6 @@ table.top-cpu .mini-bar { margin-left: 6px; }
 .ns .k { font-size: 9px; color: var(--sub); text-transform: uppercase; letter-spacing: .3px; }
 .ns .v2 { font-size: 15px; font-weight: 800; margin-top: 3px; font-family: ui-monospace, Menlo, monospace; }
 
-.chart-intro {
-  display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px;
-  font-size: 12px; color: var(--sub);
-}
-.chart-intro b { color: var(--txt); font-family: ui-monospace, Menlo, monospace; }
 .tile-tools { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .monitor-toolbar {
   display: flex;
@@ -2212,7 +2197,6 @@ table.top-cpu .mini-bar { margin-left: 6px; }
 .pwr-group { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; }
 .pwr-group .tiny { font-size: 12px; padding: 2px 6px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .pwr-group a.tiny.disabled { opacity: .4; pointer-events: none; cursor: not-allowed; }
-.hint-line { margin-top: 8px; font-size: 11px; color: var(--sub); line-height: 1.5; }
 /* Flat var(--ok) is a 2.2:1 mint green on the card — the least legible text on
    the dashboard. --ok-text carries the AA-clearing shade for every palette. */
 .ok-msg { color: var(--ok-text); font-weight: 600; padding: 8px 0; }
@@ -2301,8 +2285,6 @@ table.top-cpu .mini-bar { margin-left: 6px; }
   .res-card .big { font-size: 22px; }
   .disk-primary { flex-wrap: wrap; }
   .disk-facts { font-size: 9px; }
-  .load-row { grid-template-columns: 24px 1fr 36px; font-size: 10px; }
-  .chart-intro { font-size: 11px; gap: 8px; }
   .range-btns { margin-top: 0; }
 }
 @media (max-width: 380px) {

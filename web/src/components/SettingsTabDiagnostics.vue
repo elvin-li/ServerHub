@@ -40,6 +40,3 @@ const {
 } = inject('settingsTab')
 </script>
 
-<style scoped>
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
-</style>

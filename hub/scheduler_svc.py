@@ -905,6 +905,12 @@ def delete_job(job_id: str) -> bool:
         data["schedules"] = kept
 
     mutate(apply)
+    try:
+        dict.pop(_fail_counts, str(job_id), None)
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        pass
     return found["hit"]
 
 
@@ -1786,7 +1792,8 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
             except BaseException:
                 break
     launched: list[str] = []
-    for job in list_jobs():
+    all_jobs = list_jobs()
+    for job in all_jobs:
         jid = _job_id(job)
         if not jid or not job_enabled(job):
             continue
@@ -1816,6 +1823,11 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
             # whole tick — every *other* job's matching minute was lost.
             name=f"sched-{jid}",
         ).start()
+    if len(_fail_counts) > 128:
+        active_ids = {_job_id(j) for j in all_jobs if _isinst(j, dict)} - {""}
+        if active_ids:
+            for dead_jid in [k for k in list(dict.keys(_fail_counts)) if k not in active_ids]:
+                dict.pop(_fail_counts, dead_jid, None)
     return launched
 
 

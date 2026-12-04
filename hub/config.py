@@ -862,10 +862,35 @@ def _save_full_locked(data: dict) -> None:
     # A leftover empty directory occupying services.yaml used to
     # IsADirectoryError copy_secret_file / replace and 500 every settings save.
     _drop_leftover_nonfile(YAML_PATH, keep_symlink=True)
+    text = _dump(data)
+    if len(text) > _YAML_CAP:
+        # A config larger than the read cap can never be loaded back: every
+        # later cfg()/_read_disk() would answer {} — the admin account and
+        # every sibling setting gone from the panel's view — and the next
+        # mutate() would persist that wipe from the empty snapshot.  One
+        # unbounded notify-channel value used to do exactly this with a
+        # single 200 response.  Refusing the save keeps the on-disk file
+        # (and everything in it) intact; read_text_capped compares
+        # characters, so len() is the right unit.
+        raise api_error("settings.save_failed")
     try:
-        is_file = YAML_PATH.is_file()
+        st = os.lstat(YAML_PATH)
+        is_file = stat.S_ISREG(st.st_mode)
     except OSError:
+        st = None
         is_file = False
+    if is_file and st is not None and (st.st_mode & 0o777) == 0o600 and st.st_size <= _YAML_CAP:
+        try:
+            if YAML_PATH.read_text(encoding="utf-8", errors="surrogateescape") == text:
+                try:
+                    reload_cfg()
+                except _CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    pass
+                return
+        except (OSError, UnicodeError):
+            pass
     if is_file:
         # Nanoseconds, not seconds: two save_full() calls in the same second
         # used to overwrite one backup and silently shrink the recovery window.
@@ -923,17 +948,6 @@ def _save_full_locked(data: dict) -> None:
                     old.unlink()
                 except OSError:
                     pass
-    text = _dump(data)
-    if len(text) > _YAML_CAP:
-        # A config larger than the read cap can never be loaded back: every
-        # later cfg()/_read_disk() would answer {} — the admin account and
-        # every sibling setting gone from the panel's view — and the next
-        # mutate() would persist that wipe from the empty snapshot.  One
-        # unbounded notify-channel value used to do exactly this with a
-        # single 200 response.  Refusing the save keeps the on-disk file
-        # (and everything in it) intact; read_text_capped compares
-        # characters, so len() is the right unit.
-        raise api_error("settings.save_failed")
     # services.yaml carries service credentials, tunnel tokens and admin
     # passwords.  The previous write_text()+chmod() left the staging file
     # world-readable at the default umask for the whole duration of the

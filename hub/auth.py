@@ -826,6 +826,25 @@ def _read_capped_bytes(path: Path, cap: int) -> bytes:
 #: value a later call in this process compares against, or the disclosed
 #: setup token could never complete a claim.
 _token_fallbacks: dict[str, str] = {}
+_token_cache_lock = threading.Lock()
+#: path -> (mtime_ns, size, ino, value) — avoids opening & chmod'ing
+#: .local-client-token every 30s when the menu bar polls while idle.
+_token_cache: dict[str, tuple[int, int, int, str]] = {}
+_TOKEN_CACHE_MAX = 16
+
+
+def _remember_token(path: Path, value: str) -> None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o777) != 0o600:
+        return
+    key = str(path)
+    with _token_cache_lock:
+        if key not in _token_cache and len(_token_cache) >= _TOKEN_CACHE_MAX:
+            _token_cache.pop(next(iter(_token_cache)), None)
+        _token_cache[key] = (st.st_mtime_ns, st.st_size, st.st_ino, value)
 
 
 def _persistent_token(path: Path) -> str:
@@ -843,24 +862,45 @@ def _persistent_token(path: Path) -> str:
     process-local value is minted and cached per path so the flow still
     answers; it simply does not survive a restart.
     """
+    key = str(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None
+    if st is not None and stat.S_ISREG(st.st_mode) and (st.st_mode & 0o777) == 0o600:
+        with _token_cache_lock:
+            hit = _token_cache.get(key)
+        if hit is not None and hit[:3] == (st.st_mtime_ns, st.st_size, st.st_ino):
+            return hit[3]
     try:
         value = read_text_capped(path, _TOKEN_CAP, encoding="utf-8").strip()
     except FileNotFoundError:
-        pass
+        with _token_cache_lock:
+            _token_cache.pop(key, None)
     except (OSError, UnicodeDecodeError):
+        with _token_cache_lock:
+            _token_cache.pop(key, None)
         try:
             path.unlink()
         except OSError:
             _drop_leftover_nonfile(path)
     else:
         if value:
-            try:
-                path.chmod(0o600)
-            except OSError:
-                # A read-only filesystem cannot change the mode, but the
-                # token itself read fine — discarding it here would strand
-                # the claim on a value the operator can still see on disk.
-                pass
+            cur_mode = st.st_mode if st is not None else None
+            if cur_mode is None:
+                try:
+                    cur_mode = os.lstat(path).st_mode
+                except OSError:
+                    cur_mode = None
+            if cur_mode is None or stat.S_IMODE(cur_mode) != 0o600:
+                try:
+                    path.chmod(0o600)
+                except OSError:
+                    # A read-only filesystem cannot change the mode, but the
+                    # token itself read fine — discarding it here would strand
+                    # the claim on a value the operator can still see on disk.
+                    pass
+            _remember_token(path, value)
             return value
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -870,7 +910,7 @@ def _persistent_token(path: Path) -> str:
         pass
     # Reuse the process-local value for this path before minting another:
     # a second call must agree with what the first one already handed out.
-    cached = _token_fallbacks.get(str(path))
+    cached = _token_fallbacks.get(key)
     if cached:
         return cached
     value = secrets.token_urlsafe(32)
@@ -878,10 +918,14 @@ def _persistent_token(path: Path) -> str:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(value + "\n")
+        _remember_token(path, value)
         return value
     except FileExistsError:
         try:
-            return read_text_capped(path, _TOKEN_CAP, encoding="utf-8").strip()
+            existing = read_text_capped(path, _TOKEN_CAP, encoding="utf-8").strip()
+            if existing:
+                _remember_token(path, existing)
+            return existing
         except (OSError, UnicodeDecodeError):
             # Unreadable leftover that also refuses to unlink (read-only
             # parent): remember the minted value so the next call answers
@@ -1787,8 +1831,27 @@ def verify_session(token: str | None) -> bool:
         return False
 
 
+def _request_session_verified(request: Request, token: str | None) -> bool:
+    """Memoize session verification on *request.state* for the duration of one request."""
+    try:
+        state = request.state
+    except Exception:
+        return verify_session(token)
+    if state is not None and type(state).__name__ == "State":
+        cached = getattr(state, "_serverhub_session_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == token:
+            return bool(cached[1])
+        ok = verify_session(token)
+        try:
+            state._serverhub_session_cache = (token, ok)
+        except Exception:
+            pass
+        return ok
+    return verify_session(token)
+
+
 def browser_authenticated(request: Request) -> bool:
-    return verify_session(request.cookies.get(COOKIE_NAME))
+    return _request_session_verified(request, request.cookies.get(COOKIE_NAME))
 
 
 #: Lifetime of the half-signed-in state between "password accepted" and "TOTP
@@ -1883,7 +1946,19 @@ def request_username(request: Request) -> str:
     requests have always looked to this function: unrestricted role, no
     per-account state.
     """
-    username = session_username(request.cookies.get(COOKIE_NAME))
+    token = request.cookies.get(COOKIE_NAME)
+    if _request_session_verified(request, token):
+        try:
+            split = _split_signed(_b64decode(token))
+            username = (
+                _parse_session_payload(split[0].decode("utf-8", "surrogatepass"))[0]
+                if split is not None
+                else ""
+            )
+        except (ValueError, UnicodeDecodeError, TypeError, OSError, OverflowError):
+            username = ""
+    else:
+        username = ""
     if username:
         return username
     record = getattr(request.state, "serverhub_api_key", None)

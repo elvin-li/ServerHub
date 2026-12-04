@@ -322,9 +322,6 @@
           <tr v-if="!asArray(recGet(data, 'disks')).length && !loadError">
             <td colspan="10" class="empty-row">{{ t('main_extra.empty_disks') }}</td>
           </tr>
-          <tr v-if="!(data?.disks || []).length && !loadError">
-            <td colspan="10" class="empty-row">{{ t('main_extra.empty_disks') }}</td>
-          </tr>
         </tbody>
       </table>
     </div>
@@ -1351,8 +1348,3 @@ function smartTestLabel(kind) {
   return `${t('main_extra.smart_start')} ${map[kind] || kind}`
 }
 </script>
-
-<style scoped>
-/* Layout comes from the global .field-grid; this page just keeps its label
-   column at the width it has always had. */
-</style>

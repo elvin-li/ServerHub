@@ -507,9 +507,18 @@ def allow_ticket_request(user: str) -> bool:
     """Throttle ticket minting so a stolen page cannot farm console URLs."""
     now = _now()
     with _lock:
+        if len(_ticket_requests) > 128:
+            for k in [
+                u for u, ts_list in _ticket_requests.items()
+                if not any(now - t < TICKET_RATE_WINDOW for t in ts_list)
+            ]:
+                _ticket_requests.pop(k, None)
         recent = [t for t in _ticket_requests.get(user, []) if now - t < TICKET_RATE_WINDOW]
         if len(recent) >= TICKET_RATE_LIMIT:
-            _ticket_requests[user] = recent
+            if recent:
+                _ticket_requests[user] = recent
+            else:
+                _ticket_requests.pop(user, None)
             return False
         recent.append(now)
         _ticket_requests[user] = recent

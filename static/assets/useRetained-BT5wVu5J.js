@@ -1,1 +1,0 @@
-import{i}from"./vendor-hDyqZ3Om.js";function r(t,e){const n=i("settingsRetained",null);return n?(n.has(t)||n.set(t,e()),n.get(t)):e()}function u(t){const e=i("settingsPageAlive",null);return()=>e?e():t()}export{r as a,u};

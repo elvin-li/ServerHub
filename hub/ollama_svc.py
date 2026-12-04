@@ -49,6 +49,7 @@ from urllib.parse import urlsplit, urlunsplit
 from hub.config import cfg
 from hub.errors import CODES, api_error, exc_detail
 from hub.health_i18n import keys as _health_keys
+from hub.launchd_cache import read_plist_cached
 from hub.http_guard import (
     RedirectRefused,
     _ip_from_host,
@@ -1011,7 +1012,7 @@ def _plist_label_if_ollama(path: Path) -> str | None:
     cannot read is not running ollama for us either.
     """
     try:
-        pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
+        pl = read_plist_cached(path, _PLIST_CAP)
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -1130,6 +1131,7 @@ def _candidate_labels() -> list[str]:
 def discover_label(
     loaded: frozenset[str] | None = None,
     running: frozenset[str] | None = None,
+    candidates: list[str] | None = None,
 ) -> str | None:
     """The launchd label owning ollama on this host, or None.
 
@@ -1154,7 +1156,8 @@ def discover_label(
     configured = settings_text(_mapping_get(_settings(), "label")).strip()
     if configured:
         return configured
-    candidates = _candidate_labels()
+    if candidates is None:
+        candidates = _candidate_labels()
     if not candidates:
         return None
     if loaded is None:
@@ -1217,13 +1220,14 @@ def _service_state(*, reachable: bool = False) -> dict:
     # whole seam; a healthy listing keeps its exact answers.
     loaded = _label_set(_listing_attr(jobs, "loaded"))
     running = _label_set(_listing_attr(jobs, "running"))
-    label = discover_label(loaded=loaded, running=running)
+    candidates = _candidate_labels()
+    label = discover_label(loaded=loaded, running=running, candidates=candidates)
     state = {
         "label": label,
         "loaded": False,
         "running": False,
         "pid": None,
-        "candidates": _candidate_labels(),
+        "candidates": candidates,
         "inferred": False,
     }
     if label:

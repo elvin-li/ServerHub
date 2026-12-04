@@ -9,7 +9,6 @@
     "dev": "vite",
     "build": "vite build --target esnext",
     "preview": "vite preview",
-    "analyze": "vite build --config vite.analyze.config.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "check:dead-code": "knip"

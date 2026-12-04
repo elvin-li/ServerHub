@@ -230,6 +230,9 @@ def _only_one(job: str):
     produces a redundant archive.
     """
     with _job_locks_guard:
+        if job not in _job_locks and len(_job_locks) > 64:
+            for k in [k for k, lk in _job_locks.items() if not lk.locked()]:
+                _job_locks.pop(k, None)
         lock = _job_locks.setdefault(job, threading.Lock())
     if not lock.acquire(blocking=False):
         raise api_error("backup.busy", job=job)

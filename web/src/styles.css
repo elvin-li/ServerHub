@@ -485,6 +485,14 @@ body {
      flash unpainted white. */
   min-height: 100%;
   overflow: visible;
+  background: var(--bg);
+  color: var(--txt);
+  font-family: var(--font-ui);
+  font-size: var(--font-size, 13px);
+  line-height: 1.4;
+  transition: background .25s ease, color .2s ease;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: contain;
 }
 /* Vue 3.5 scoped CSS compiles `:global([data-theme="macos"]) .x` to a bare
    `[data-theme="macos"]` rule. That matches <html> and can leak component
@@ -507,16 +515,6 @@ html[data-theme] body {
 [data-theme="system"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   [data-theme="system"] { color-scheme: dark; }
-}
-body {
-  background: var(--bg);
-  color: var(--txt);
-  font-family: var(--font-ui);
-  font-size: var(--font-size, 13px);
-  line-height: 1.4;
-  transition: background .25s ease, color .2s ease;
-  -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: contain;
 }
 [data-theme="glass"] body {
   background:
@@ -2194,10 +2192,6 @@ img[loading="lazy"][complete] {
   border-bottom-width: 1px;
   margin-bottom: 8px;
   padding-bottom: 6px;
-}
-[data-theme="macos"] table.dense tbody tr:hover,
-[data-theme="macos-dark"] table.dense tbody tr:hover {
-  box-shadow: none;
 }
 [data-theme="macos"] .bar,
 [data-theme="macos"] .pct-bar,

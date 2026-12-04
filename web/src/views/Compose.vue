@@ -412,13 +412,6 @@ useDismissable(showCreate, () => { showCreate.value = false }, createPanel)
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
 }
-.tile h3 .sub {
-  display: block;
-  text-transform: none;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  margin-top: 4px;
-}
 @media (max-width: 640px) {
   .compose-editor { min-height: 220px; }
 }

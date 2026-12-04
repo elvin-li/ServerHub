@@ -183,13 +183,15 @@ def _warm_hotpath() -> None:
     Each read is already TTL-cached; none of that helps the first visitor
     after a LaunchAgent restart.
     """
-    try:
-        from hub.brew_cache import brew_services
-        brew_services()
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
+    from hub.resource_mode import is_high
+    if is_high():
+        try:
+            from hub.brew_cache import brew_services
+            brew_services()
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
     try:
         from hub.sensors_svc import collect_light
         collect_light()
@@ -218,13 +220,14 @@ def _warm_hotpath() -> None:
         raise
     except BaseException:
         pass
-    try:
-        from hub.apps_manage_svc import inventory
-        inventory()
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
+    if is_high():
+        try:
+            from hub.apps_manage_svc import inventory
+            inventory()
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            pass
 
 
 @asynccontextmanager

@@ -1837,26 +1837,21 @@ def check_once(force_status: bool = False) -> list:
 def _loop(interval: int = 90):
     from hub import worker_health
     worker_health.register("alert-engine", interval)
+    # Seed baseline only on a genuinely fresh install without triggering a
+    # redundant full_status() before the first loop tick.
     try:
-        st = full_status(force=False)
-        baseline = {}
-        for g in st.get("groups") if _isa(st.get("groups"), list) else []:
-            if not _isa(g, dict):
-                continue
-            for s in g.get("services") if _isa(g.get("services"), list) else []:
-                if not _isa(s, dict):
-                    continue
-                # Same str() probe as check_once: a numeric YAML ``id: 123``
-                # must seed the baseline under the key the sweep will use.
-                sid = _service_id(s.get("id"))
-                if sid:
-                    baseline[sid] = s.get("state")
-        # Seed a baseline only on a genuinely fresh install.  Keyed on the state
-        # actually loading rather than on STATE_FILE.exists(): a false negative
-        # there would replace the operator's saved state with a fresh baseline,
-        # discarding the per-service history that suppresses repeat alerts, so the
-        # next sweep would re-announce everything as if it had just changed.
         if not _load_state():
+            st = full_status(force=False)
+            baseline = {}
+            for g in st.get("groups") if _isa(st.get("groups"), list) else []:
+                if not _isa(g, dict):
+                    continue
+                for s in g.get("services") if _isa(g.get("services"), list) else []:
+                    if not _isa(s, dict):
+                        continue
+                    sid = _service_id(s.get("id"))
+                    if sid:
+                        baseline[sid] = s.get("state")
             _save_state(baseline)
     except _CONTROL_FLOW:
         raise

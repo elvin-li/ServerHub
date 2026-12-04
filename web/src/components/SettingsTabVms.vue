@@ -69,25 +69,3 @@ const {
 } = inject('settingsTab')
 </script>
 
-<style scoped>
-.form-grid {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  gap: 10px 14px;
-  align-items: center;
-  font-size: 13px;
-}
-
-.form-grid label { color: var(--sub); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
-
-.form-grid input[type=text],
-.form-grid input[type=password],
-.form-grid input[type=number] { width: 100%; }
-
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
-
-@media (max-width: 640px) {
-  .form-grid { grid-template-columns: 1fr; gap: 5px; }
-  .form-grid label { margin-top: 5px; }
-}
-</style>

@@ -266,7 +266,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref } from 'vue'
 import {
   backupConfigs,
   backupImmich,
@@ -286,7 +286,7 @@ import { asArray, asRecord, finiteN, finiteText, fmtTs, recGet } from '../lib/fi
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
-import ScheduleJobForm from '../components/ScheduleJobForm.vue'
+const ScheduleJobForm = defineAsyncComponent(() => import('../components/ScheduleJobForm.vue'))
 
 const toast = inject('toast')
 const { t } = injectI18n()

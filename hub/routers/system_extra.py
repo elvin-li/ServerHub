@@ -8,7 +8,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from hub import audit, auth, network_svc, system_settings_svc, tools_svc, vm_console, vms_svc
+from hub import audit, auth, identity_svc, network_svc, system_settings_svc, tools_svc, vm_console, vms_svc
 from hub.docker_cli import engine_up, peek_engine
 from hub.errors import api_error
 from hub.resource_mode import is_high
@@ -375,7 +375,7 @@ def _host_snapshot() -> dict:
     # from a patched/odd ``sh`` used to detonate these bare reads.
     return {
         "hostname": hostname if _rc_int(rc) == 0 else _as_text(platform.node()),
-        "platform": _as_text(platform.platform()),
+        "platform": _as_text(identity_svc.platform_string()),
         "arch": _as_text(platform.machine()),
         "python": _as_text(platform.python_version()),
         "cpu": model if _rc_int(rc3) == 0 else "",

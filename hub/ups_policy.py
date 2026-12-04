@@ -1002,6 +1002,11 @@ def sweep(now: int) -> list[dict]:
     """One state-machine tick.  Returns the alerts it emitted (already
     appended + notified via alerts.emit_alert; the list is informational,
     matching what the other checks hand back to check_once)."""
+    try:
+        if not _truthy(shutdown_settings().get("enabled")) and not STATE_FILE.exists():
+            return []
+    except OSError:
+        pass
     # File lock (outer) so only one process advances the state machine per
     # tick; thread lock (inner) so the alerter thread and POST /api/alerts/check
     # cannot tick concurrently within this process.

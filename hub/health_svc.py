@@ -9,14 +9,14 @@ import time
 
 from hub.config import cfg, override
 from hub.docker_cli import engine_up
-from hub.launchd_cache import running_labels as launchd_running_labels
+from hub.launchd_cache import read_plist_cached, running_labels as launchd_running_labels
 from hub.nginx_svc import overview as nginx_overview, test_config as nginx_test
 from hub.paths import AGENTS_DIR, SMARTCTL, user_home
 from hub.errors import exc_detail
 from hub.health_i18n import keys as _keys
 from hub.util import (
-    SMARTCTL_DISK_FAILING_BIT, fan_out, port_open, read_bytes_capped, sh, smartctl_readable,
-    strftime_now,
+    SMARTCTL_DISK_FAILING_BIT, fan_out, port_open, sh, smartctl_readable,
+    strftime_now, ttl_memo,
 )
 from hub.brew_cache import brew_services_list
 from pathlib import Path
@@ -696,6 +696,21 @@ def _brew_snapshot() -> list:
     return rows if _isa(rows, list) else []
 
 
+def _probe_disk0_health():
+    """Run unprivileged ``smartctl -H /dev/disk0`` first, falling back to sudo -n."""
+    res = sh([SMARTCTL, "-H", "/dev/disk0"], timeout=10)
+    if type(res) is tuple and len(res) == 3 and not smartctl_readable(_rc_int(res[0])):
+        res = sh(
+            ["/usr/bin/sudo", "-n", SMARTCTL, "-H", "/dev/disk0"], timeout=10
+        )
+    return res
+
+
+@ttl_memo(600.0)
+def _probe_disk0_health_cached(_key: str = "disk0"):
+    return _probe_disk0_health()
+
+
 def _smart_checks() -> list[dict]:
     """System-disk SMART health, empty when smartctl is unavailable.
 
@@ -705,21 +720,13 @@ def _smart_checks() -> list[dict]:
     root).  A hardcoded Homebrew path here matches no rule, so this probe would
     ask for a password nobody can type and the health card would go blank.
     """
-    # Guarded unwrap of the whole ``sh`` answer, not just its slots (the
-    # docker_cli.docker rule): this function does not own ``sh`` (tests and
-    # tooling patch it), and a leftover riding the *shape* of the return —
-    # a 2-tuple, a scalar, a tuple subclass whose ``__iter__`` raises, a
-    # lying-``__class__`` tuple impostor — used to detonate the bare
-    # ``rc, out, _ = …`` unpack itself; ``_safe`` swallowed the raise and
-    # the SMART row silently vanished from GET /api/health/checks.  A junk
-    # shape carries no exit status and no output: it reads as the same
-    # ``-255`` failure ``_rc_int`` assigns junk rc values — never the
-    # ``-1`` timeout / not-found sentinel, never success — and keeps the
-    # empty-row fallback.
     try:
-        rc, out, _err = sh(
-            ["/usr/bin/sudo", "-n", SMARTCTL, "-H", "/dev/disk0"], timeout=10
+        res = (
+            _probe_disk0_health()
+            if os.environ.get("SERVERHUB_NO_SH_MEMO")
+            else _probe_disk0_health_cached("disk0")
         )
+        rc, out, _err = res
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -1284,7 +1291,7 @@ def _collect_checks() -> dict:
     # running_labels was built once at the top of this function.
     # One bad plist (array payload, .get on a list) used to raise here
     # after the fan-out and empty the whole /api/health/checks payload.
-    import glob, plistlib
+    import glob
     try:
         # list() inside the same try: a patched glob answering a lazily
         # raising iterable would otherwise detonate the loop header below,
@@ -1303,7 +1310,7 @@ def _collect_checks() -> dict:
         agent_paths = []
     for path in agent_paths:
         try:
-            pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
+            pl = read_plist_cached(path, _PLIST_CAP)
             if not _isa(pl, dict):
                 continue
             # str() probe via _as_text, with the plist filename as the

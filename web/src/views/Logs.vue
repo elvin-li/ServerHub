@@ -77,6 +77,7 @@ const filter = ref('')
 let timer = null
 let loadGeneration = 0
 let pageAlive = true
+const pendingRevokes = new Set()
 
 function lineText(value) {
   const rendered = finiteText(value, '')
@@ -219,7 +220,12 @@ function downloadLog() {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  const entry = { timer: 0, url }
+  entry.timer = setTimeout(() => {
+    pendingRevokes.delete(entry)
+    URL.revokeObjectURL(url)
+  }, 1000)
+  pendingRevokes.add(entry)
 }
 
 function stopAutoRefresh() {
@@ -251,6 +257,11 @@ onUnmounted(() => {
   loadGeneration += 1
   if (typeof timer === 'function') timer()
   timer = null
+  for (const entry of pendingRevokes) {
+    clearTimeout(entry.timer)
+    URL.revokeObjectURL(entry.url)
+  }
+  pendingRevokes.clear()
 })
 </script>
 

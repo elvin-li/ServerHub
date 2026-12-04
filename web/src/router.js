@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import {
   clearStaleChunkFlag, isChunkLoadError, recoverFromStaleChunk,
 } from './lib/chunkRecovery'
-import { applyAuthStatus, authState, MEMBER_ROUTE_NAMES } from './lib/authState'
+import { applyAuthStatus, MEMBER_ROUTE_NAMES } from './lib/authState'
 
 // Every page, including the two entry points, is an on-demand chunk.
 //

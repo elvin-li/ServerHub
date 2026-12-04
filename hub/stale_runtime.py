@@ -19,16 +19,15 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import plistlib
 import re
 import threading
 import time
 from pathlib import Path
 
 from hub.health_i18n import keys as _health_keys
-from hub.launchd_cache import invalidate_launchd, listing as launchd_listing
+from hub.launchd_cache import invalidate_launchd, listing as launchd_listing, read_plist_cached
 from hub.paths import AGENTS_DIR, UID
-from hub.util import read_bytes_capped, sh
+from hub.util import sh
 
 log = logging.getLogger("serverhub.stale_runtime")
 #: Leftover multi-MB LaunchAgent plist used to OOM GET /api/health/checks.
@@ -283,7 +282,7 @@ def scan() -> list[dict]:
         return []
     for path in paths:
         try:
-            pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
+            pl = read_plist_cached(path, _PLIST_CAP)
         except _CONTROL_FLOW:
             raise
         except BaseException:
@@ -435,6 +434,11 @@ def remediate(now: int | float | None = None) -> list:
             raise
         except BaseException:
             log.exception("stale_runtime alert for %s", label)
+    if _last_kick and len(_last_kick) > 128:
+        cutoff = now - KICK_COOLDOWN_SEC * 2
+        with _kick_lock:
+            for k in [k for k, ts in _last_kick.items() if ts < cutoff]:
+                _last_kick.pop(k, None)
     if kicked:
         try:
             invalidate_launchd()

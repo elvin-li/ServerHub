@@ -445,7 +445,6 @@ import {
   restoreCatalogBuiltin,
   routeCloudflareDns,
   runAppAutostartNow,
-  runStack,
   saveAppCredential,
   setAppAutostart,
   setCatalogRemoteSource,
@@ -582,15 +581,6 @@ const CAT_I18N = {
   backup: 'apps.cat_backup',
   other: 'apps.cat_other',
 }
-
-const jobMap = computed(() => {
-  const m = {}
-  for (const j of asArray(jobs.value)) {
-    const stackId = recGet(j, 'stack_id')
-    if (stackId) m[stackId] = recGet(j, 'job_id')
-  }
-  return m
-})
 
 function fieldText(value) {
   const text = finiteText(value, '')
@@ -1761,24 +1751,6 @@ async function doUninstall(tpl) {
   if (stillOnApps(generation)) busy.value = false
 }
 
-async function run(s, action) {
-  if (action === 'down' && !confirm(t('apps.confirm_down', { name: finiteText(recGet(s, 'name')) }))) return
-  if (action === 'update' && !confirm(t('apps.confirm_update', { name: finiteText(recGet(s, 'name')) }))) return
-  const generation = appsDataGeneration
-  busy.value = true
-  try {
-    const r = asRecord(await runStack(recGet(s, 'id'), action))
-    if (!stillOnApps(generation)) return
-    toast('🚀 ' + (finiteText(recGet(r, 'message'), '') || t('common.ok')))
-    if (recGet(r, 'job_id')) openJob(recGet(r, 'job_id'), recGet(s, 'name'))
-    refresh(true)
-  } catch (e) {
-    if (!stillOnApps(generation)) return
-    toast('❌ ' + finiteText(e.message))
-  }
-  if (stillOnApps(generation)) busy.value = false
-}
-
 function openJob(jobId, title) {
   stopJobPolling()
   managedLogGeneration += 1
@@ -2197,12 +2169,6 @@ provide('appsDrawer', {
   flex: 0 0 auto;
 }
 
-.chip-inline {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-
 /* Modal */
 
 .install-modal {
@@ -2351,12 +2317,6 @@ provide('appsDrawer', {
   font-weight: 700;
 }
 
-.act-btn.link {
-  /* --accent-text, not the raw hover hue: as ink on --card the hover step is
-     still 2.7-4.2:1 in most themes (styles.css sizes the tint per palette). */
-  color: var(--accent-text);
-}
-
 .act-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -2370,13 +2330,6 @@ provide('appsDrawer', {
 .policy-select {
   font-size: 11px;
   max-width: 140px;
-}
-
-.hint-line {
-  margin: 0 0 12px;
-  color: var(--sub);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .empty-row {

@@ -2001,8 +2001,9 @@ describe('operations polling and submission guards', () => {
     const settings = readSettings()
     const drawer = readFileSync(resolve(SRC, 'components/ServiceDetailDrawer.vue'), 'utf8')
     const poll = readFileSync(resolve(SRC, 'lib/poll.js'), 'utf8')
-    const client = ['api/client.js', 'api/core.js', 'api/domains.js']
-      .map((rel) => readFileSync(resolve(SRC, rel), 'utf8'))
+    const client = readdirSync(resolve(SRC, 'api'))
+      .filter((rel) => rel.endsWith('.js'))
+      .map((rel) => readFileSync(resolve(SRC, 'api', rel), 'utf8'))
       .join('\n')
     expect(dismiss).toContain('function stillOn')
     expect(dismiss).toMatch(/await Promise\.resolve\(\)\s*\n\s*if \(!stillOn\(generation\)\) return/)

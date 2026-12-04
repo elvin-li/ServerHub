@@ -25,6 +25,9 @@ _cached_exe: str | None = None
 
 def _kind_lock(kind: str) -> threading.Lock:
     with _snap_lock:
+        if kind not in _inflight_locks and len(_inflight_locks) > 64:
+            for k in [k for k, lk in _inflight_locks.items() if not lk.locked()]:
+                _inflight_locks.pop(k, None)
         lk = _inflight_locks.get(kind)
         if lk is None:
             lk = threading.Lock()
@@ -153,6 +156,8 @@ def _buildkit_runtime_age() -> float | None:
     Reads the process table in memory (one sysctl, no CLI spawn, no disk).
     None as well when the table cannot be read, so nothing is stopped then.
     """
+    if executable() is None:
+        return None
     now = time.time()
     rows = proc_names.process_rows()
     for pid, comm, started in rows or ():
