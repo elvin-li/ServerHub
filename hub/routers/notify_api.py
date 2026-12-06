@@ -20,33 +20,19 @@ from hub import audit, notify_channels
 from hub.auth import request_client_id, request_username
 from hub.errors import api_error
 from hub.util import strftime_now
+from hub import _safe
 
 router = APIRouter(tags=["notify"])
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 _LEVELS = ("info", "warn", "down")
 _SLUG_RE = re.compile(r"[^a-z0-9._-]+")
 
 #: Longest single config value (and list element, by its str() form).
-#: Channel records land in services.yaml, whose reader caps at 1MB: one
-#: unbounded value used to write a config every later cfg() answered {}
-#: for — the admin account and every sibling setting vanished from the
-#: panel's view, and the next mutate() persisted the wipe from that empty
-#: snapshot.  Same class (and same 400 shape) as vms.name_too_long.
 _VALUE_MAX = 1000
 #: Most entries in a list-valued config field (the email ``to`` list).
 _LIST_MAX = 100
@@ -220,14 +206,14 @@ def create_channel(body: ChannelBody, request: Request):
     )
     try:
         _require_secrets(cid, body.type)
-        # save_channel sits inside the same cleanup net: a services.yaml
-        # that turned unreadable refuses this write with the coded 503
-        # (config.mutate -> _read_disk_for_mutate), and the mandatory
-        # secret just written for the never-created channel used to stay
-        # behind in notify-credentials.json — an orphaned live credential
-        # no channel row references, invisible to the list and unreachable
-        # by DELETE.  The half-completed *delete* mirror of this is exactly
-        # what the pre-write wipe above exists for.
+        # save_channel sits inside the same cleanup net: a services.yaml that
+        # turned unreadable refuses this write with the coded 503
+        # (config.mutate -> _read_disk_for_mutate), and the mandatory secret
+        # just written for the never-created channel can otherwise stay behind
+        # in notify-credentials.json — an orphaned live credential no channel
+        # row references, invisible to the list and unreachable by DELETE. The
+        # half-completed *delete* mirror of this is exactly what the pre-write
+        # wipe above exists for.
         notify_channels.save_channel(record)
     except _CONTROL_FLOW:
         raise
@@ -262,10 +248,10 @@ def update_channel(cid: str, body: ChannelBody, request: Request):
         raise api_error("notify.type_immutable", id=cid)
     record, secrets_patch = _validated_record(body, cid)
     # require= refuses inside the secrets lock, before the write: clearing a
-    # mandatory secret (``secrets: {"url": ""}``) used to persist the wipe
-    # and *then* 400 on the after-write check — the "rejected" edit left the
-    # channel secretless, and every later alert dispatch on it failed
-    # silently.  The after-write check stays as the dying-disk backstop.
+    # mandatory secret (``secrets: {"url": ""}``) can otherwise persist the
+    # wipe and *then* 400 on the after-write check — the "rejected" edit left
+    # the channel secretless, and every later alert dispatch on it failed
+    # silently. The after-write check stays as the dying-disk backstop.
     previous = notify_channels.channel_secrets(cid)
     notify_channels.set_channel_secrets(
         cid, secrets_patch, require=_spec_for(body.type)["secret_required"]

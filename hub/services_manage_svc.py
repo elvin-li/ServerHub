@@ -1,5 +1,6 @@
 """Per-service management for the Services page: detail, logs, overrides."""
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -33,40 +34,14 @@ from hub.status import _jsonable, full_status, invalidate_status
 from hub.util import read_bytes_capped, safe_json_loads, sh, tail_file_lines
 
 
-def _isinst(value, types) -> bool:
-    """isinstance that a leftover raising ``__class__`` cannot 500 through."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    if _isinst(value, str):
-        return value
-    if _isinst(value, (bytes, bytearray)):
-        return value.decode("utf-8", "replace")
-    if value is None:
-        return ""
-    try:
-        return str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_as_text = _safe.as_text
 
 
 def _utf8_clean(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
+    """Drop lone surrogates so Starlette's UTF-8 encode cannot 500."""
     return _as_text(value).encode("utf-8", "replace").decode("utf-8")
 
 
@@ -90,16 +65,16 @@ def _clamp_lines(raw, default: int = 150) -> int:
 def _cfg_entry_id(raw) -> str:
     """Configured entry id as text; ``""`` drops it (the jobs._task_id rule).
 
-    YAML numeric ids (``id: 8080``) load as int.  The discovery collectors
+    YAML numeric ids (``id: 8080``) load as int. The discovery collectors
     already coerce them (``discovery.apps._entry_id``) so the Services page
     renders the row — with edit/forget buttons — under ``"8080"``, but the
     bare ``entry.get("id") == sid`` compares here still matched int against
     str and answered ``services.script_not_found`` for a managed script the
-    page itself offered to edit.  A renderable int coerces through the
-    ``str()`` probe; an over-cap hex leftover (``id: 0xfff…`` loads uncapped
+    page itself offered to edit. A renderable int coerces through the
+    ``str()`` probe; an over-cap malformed hex (``id: 0xfff…`` loads uncapped
     and its ``str()`` raises the digit-cap ValueError ``json.dumps`` would)
-    drops only its entry; bool passes ``_isinst(int)`` and must not
-    become ``"True"``.
+    drops only its entry; bool passes ``_isinst(int)`` and must not become
+    ``"True"``.
     """
     if _isinst(raw, (bytes, bytearray)):
         raw = bytes(raw).decode("utf-8", "replace")
@@ -139,12 +114,12 @@ def find_service(sid: str, force: bool = False) -> dict | None:
 
 
 def _svc_meta(svc: dict | None) -> dict:
-    """Discovery ``meta`` must be a mapping; a list leftover must not 500."""
+    """Discovery ``meta`` must be a mapping; a list malformed must not 500."""
     raw = (svc or {}).get("meta")
     return raw if _isinst(raw, dict) else {}
 
 
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/services.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/services.
 _PLIST_CAP = 256 * 1024
 
 
@@ -162,17 +137,14 @@ def _plist_label(path: Path) -> str:
     """The job launchd registered, not the filename stem."""
     pl = _plist_dict(path)
     if pl and pl.get("Label"):
-        # leftover RecursionError on ``str(Label)`` used to 500 GET /api/services.
+        # malformed RecursionError on ``str(Label)`` can otherwise trigger
+        # HTTP 500 GET /api/services.
         return _as_text(pl["Label"]) or path.stem
     return path.stem
 
 
 def _plist_path(label: str) -> Path | None:
-    """Resolve a launchd job to its plist by Label, then filename stem.
-
-    Discovery keys rows on ``Label``.  A renamed file used to make detail
-    and logs look for ``<label>.plist`` and miss the job.
-    """
+    """Resolve a launchd job to its plist by Label, then filename stem."""
     wanted = str(label or "")
     if not wanted:
         return None
@@ -209,16 +181,15 @@ def _tail_file(path: str | Path, lines: int = 150) -> str:
     try:
         p = Path(os.path.expanduser(text))
     except (OSError, ValueError, TypeError, RuntimeError):
-        # RuntimeError: leftover HOME unset on a ``~/…`` StandardOutPath.
-        # _as_text, not ``{path!s}``: re-formatting an over-cap int here
-        # would raise the same digit-cap ValueError inside the handler.
+        # RuntimeError: malformed HOME unset on a ``~/…`` StandardOutPath.
         return f"(invalid log path: {text})"
     try:
         if not p.is_file():
             return f"(log file does not exist: {p})"
         return "\n".join(tail_file_lines(p, _clamp_lines(lines)))
     except (OSError, ValueError, RuntimeError, RecursionError) as e:
-        # leftover ``str(e)`` RecursionError used to 500 GET /api/services logs.
+        # malformed ``str(e)`` RecursionError can otherwise trigger HTTP 500
+        # GET /api/services logs.
         return f"(read failed: {_as_text(e)})"
 
 
@@ -239,7 +210,7 @@ def _docker_inspect(name: str) -> dict:
     try:
         parsed = safe_json_loads(out)
     except (TypeError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested ``{{json .}}`` is not ValueError.
+        # RecursionError: deeply-nested ``{{json .}}`` is not ValueError.
         return {}
     if not _isinst(parsed, dict):
         return {}
@@ -344,7 +315,8 @@ def service_detail(sid: str) -> dict:
         pp = _plist_path(sid)
         detail["plist"] = str(pp) if pp else None
         argv = pl.get("ProgramArguments")
-        # leftover RecursionError on ``str(argv-item)`` used to 500 GET detail.
+        # malformed RecursionError on ``str(argv-item)`` can otherwise trigger
+        # HTTP 500 GET detail.
         argv = [_as_text(a) for a in argv] if _isinst(argv, list) else []
         detail["program"] = pl.get("Program") or (" ".join(argv) if argv else None)
         detail["working_dir"] = pl.get("WorkingDirectory")
@@ -519,17 +491,16 @@ def service_logs(sid: str, lines: int = 150) -> dict:
         text = _as_text(err) or _as_text(out)
         unreachable = looks_engine_down(text) or (
             # A DOCKER binary that vanished before this spawn is sh()'s exact
-            # ``(-1, "not found")`` sentinel — it used to come back as the
-            # container's untranslatable "log" body.  The sentinel alone is
+            # ``(-1, "not found")`` sentinel — it can otherwise come back as
+            # the container's untranslatable "log" body. The sentinel alone is
             # not proof (any FileNotFoundError spawn collapses into it), so
             # the binary must be confirmed gone from disk first — the
             # compose_svc / catalog convention.
             rc == -1 and looks_cli_vanished(text) and not cli_on_disk()
         )
         if rc != 0 and unreachable and not engine_up(force=True):
-            # A dead daemon used to hand its raw untranslated stderr back as
-            # the container's "log".  Coded 503 like the Containers page; the
-            # probe is forced (5s memo) and only runs on this failure path.
+            # A dead daemon can otherwise hand its raw untranslated stderr
+            # back as the container's "log".
             raise api_error("container.engine_down")
         log = (_as_text(out) or _as_text(err)).strip() or f"(no output · exit {rc})"
         source = f"docker logs {sid}"
@@ -560,9 +531,9 @@ def service_logs(sid: str, lines: int = 150) -> dict:
         for p in paths[:4]:
             # _utf8_clean, not ``{p}``: an over-cap plist ``<integer>`` log
             # path (hex spelling dodges the int(str) parse cap) raised the
-            # digit-cap ValueError inside this f-string and 500'd
-            # GET /api/services/{sid}/logs — the exact sibling of the
-            # apps_manage_svc._launchd_logs leftover.
+            # digit-cap ValueError inside this f-string and would otherwise
+            # trigger HTTP 500 on GET /api/services/{sid}/logs — the exact
+            # sibling of the apps_manage_svc.malformed _launchd_logs.
             chunks.append(
                 f"===== {_utf8_clean(p) or '(unprintable)'} =====\n"
                 f"{_tail_file(p, lines)}"
@@ -632,7 +603,8 @@ def service_logs(sid: str, lines: int = 150) -> dict:
             for key in ("StandardErrorPath", "StandardOutPath"):
                 if pl.get(key):
                     # Same over-cap plist ``<integer>`` guard as the
-                    # launchd-kind branch above: the raw f-string 500'd here.
+                    # launchd-kind branch above: the raw f-string would
+                    # otherwise trigger HTTP 500 on here.
                     chunks.append(
                         f"===== {_utf8_clean(pl[key]) or '(unprintable)'} =====\n"
                         f"{_tail_file(pl[key], lines)}"
@@ -688,9 +660,9 @@ def update_override(sid: str, patch: dict) -> dict:
             if v is None or (_isinst(v, str) and not v.strip()):
                 clean[k] = None  # clear
             else:
-                # _utf8_clean: a JSON ``"\ud800"`` name/group/url used to be
-                # stored verbatim and 500 the echoed override on Starlette's
-                # UTF-8 response encode.
+                # _utf8_clean: a JSON ``"\ud800"`` name/group/url can
+                # otherwise be stored verbatim and 500 the echoed override on
+                # Starlette's UTF-8 response encode.
                 clean[k] = (
                     normalize_local_url(_utf8_clean(v))
                     if k == "url"
@@ -751,14 +723,7 @@ def _process_command_path(pid) -> str:
 
 
 def _clean_cmd(value) -> str | None:
-    """A single-line command, or None. Newlines would become extra argv later.
-
-    Encodable strings only, the scheduler-command rule: a lone surrogate (a
-    JSON ``"\\ud800"`` body) can never be spawned — Popen's argv UTF-8 encode
-    refuses it — yet _utf8_clean used to *mangle* it silently (``x\\ud800rm``
-    became ``x?rm``) and store a command the operator never wrote.  Coded 400
-    instead, like scheduler.bad_params.
-    """
+    """A single-line command, or None. Newlines would become extra argv later."""
     if value is None:
         return None
     if _isinst(value, str):
@@ -783,11 +748,12 @@ def _taken_service_ids(data: dict | None = None) -> set[str]:
         for entry in entries:
             if not _isinst(entry, dict):
                 continue
-            # _cfg_entry_id, not bare str(): one over-cap hex YAML id
-            # (``id: 0xfff…`` loads uncapped) raised the int->str digit-cap
-            # ValueError here and 500'd POST /api/services/{sid}/adopt and
-            # GET detail of every auto row — the poisoned entry costs only
-            # itself, exactly as the collectors already drop it.
+            # _cfg_entry_id, not bare str(): one over-cap hex YAML id (``id:
+            # 0xfff…`` loads uncapped) raised the int->str digit-cap
+            # ValueError here and would otherwise trigger HTTP 500 on POST
+            # /api/services/{sid}/adopt and GET detail of every auto row — the
+            # poisoned entry costs only itself, exactly as the collectors
+            # already drop it.
             sid = _cfg_entry_id(entry.get("id"))
             if sid:
                 taken.add(sid)
@@ -894,7 +860,7 @@ def adopt_service(sid: str, patch: dict | None = None) -> dict:
 
     id_candidate = str(patch.get("id") or "").strip() or defaults["id"]
     new_id = suggest_id(id_candidate, taken=_taken_service_ids())
-    # _utf8_clean: a JSON ``"\ud800"`` name/group/url used to be stored
+    # _utf8_clean: a JSON ``"\ud800"`` name/group/url can otherwise be stored
     # verbatim and 500 the echoed entry on Starlette's UTF-8 response encode.
     entry: dict = {
         "id": new_id,
@@ -994,8 +960,8 @@ def adopt_service(sid: str, patch: dict | None = None) -> dict:
     result = {"ok": True, "id": new_id, "entry": entry}
     if stored_sig:
         result["signature"] = stored_sig
-    # Defaults come from discovery (lsof / plists), which can carry leftover
-    # junk of its own; clean the whole echo, not just the operator fields.
+    # Defaults come from discovery (lsof / plists), which can carry stale junk
+    # of its own; clean the whole echo, not just the operator fields.
     cleaned = _jsonable(result)
     return cleaned if _isinst(cleaned, dict) else {"ok": True, "id": new_id}
 
@@ -1067,7 +1033,7 @@ def update_script(sid: str, patch: dict | None = None) -> dict:
         for entry in data.get("scripts") or []:
             if not _isinst(entry, dict) or _cfg_entry_id(entry.get("id")) != sid:
                 continue
-            # _utf8_clean: a JSON ``"\ud800"`` name/group/url used to be
+            # _utf8_clean: a JSON ``"\ud800"`` name/group/url can otherwise be
             # stored verbatim and 500 the echoed entry on the response encode.
             if "name" in patch:
                 name = _utf8_clean(patch.get("name") or "").strip()
@@ -1104,8 +1070,8 @@ def update_script(sid: str, patch: dict | None = None) -> dict:
     if not updated:
         raise api_error("services.script_not_found", id=sid)
     invalidate_status()
-    # A hand-edited services.yaml entry can carry leftover junk (inf ports,
-    # a lone surrogate); clean the echoed entry, not just the patch fields.
+    # A hand-edited services.yaml entry can carry stale junk (inf ports, a
+    # lone surrogate); clean the echoed entry, not just the patch fields.
     cleaned = _jsonable({"ok": True, "id": sid, "entry": updated})
     return cleaned if _isinst(cleaned, dict) else {"ok": True, "id": sid}
 
@@ -1141,7 +1107,7 @@ def forget_script(sid: str) -> dict:
         raise api_error("services.script_not_found", id=sid)
     invalidate_status()
     # The removed row is whatever services.yaml held — clean the echo so a
-    # hand-edited leftover (inf, ``\ud800``) cannot 500 the DELETE response.
+    # hand-malformed edited (inf, ``\ud800``) cannot 500 the DELETE response.
     cleaned = _jsonable({"ok": True, "id": sid, "removed": removed})
     return cleaned if _isinst(cleaned, dict) else {"ok": True, "id": sid}
 

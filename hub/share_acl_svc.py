@@ -31,21 +31,22 @@ from pathlib import Path
 
 from hub import macos_admin
 from hub.util import sh
+from hub import _safe
 
 CHMOD = "/bin/chmod"
 LS = "/bin/ls"
 DSCL = "/usr/bin/dscl"
 
-#: Real control flow must keep propagating even through the bomb guards
-#: (the modules12/jobs13/apps13 convention): swallowing a Ctrl-C or an
-#: interpreter shutdown to save one JSON field would turn the sanitizer
-#: into a hang.  Everything else BaseException-shaped that a leftover
-#: raises out of its own hooks is a bomb like any other — the users12
-#: sweep sealed the raising-runner/admin seams, but every guard in this
-#: module stopped at ``except Exception``, so a leftover whose hooks raise
-#: a *BaseException* subclass (the watchdog/timeout shape the sibling
-#: sweeps sealed on their own surfaces) sailed past every catch at once
-#: and 500'd GET and PUT /api/shares/acl raw.
+#: Real control flow must keep propagating even through the bomb guards (the
+#: modules12/jobs13/apps13 convention): swallowing a Ctrl-C or an interpreter
+#: shutdown to save one JSON field would turn the sanitizer into a hang.
+#: Everything else BaseException-shaped that a malformed raises out of its own
+#: hooks is a bomb like any other — the users12 sweep sealed the
+#: raising-runner/admin seams, but every guard in this module stopped at
+#: ``except Exception``, so a malformed whose hooks raise a *BaseException*
+#: subclass (the watchdog/timeout shape the sibling sweeps sealed on their own
+#: surfaces) sailed past every catch at once and would otherwise trigger HTTP
+#: 500 on GET and PUT /api/shares/acl raw.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 #: Canonical grants written by set_user_access.  Inheritance flags are included
@@ -82,30 +83,7 @@ _ACL_LINE = re.compile(
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$")
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``_plain_result``'s dict gate 500'd
-    PUT /api/shares/acl one line ahead of the laundering built to absorb
-    junk shapes.  A real subclass still matches through the C-level type
-    check; only a value that cannot answer what it is takes the
-    non-matching branch.
-
-    ``except BaseException``: the users9 guard stopped at ``Exception``,
-    so a leftover whose ``__class__`` property raises a *BaseException*
-    subclass sailed past this catch — the gate every sanitizer arm in
-    this module stands on — and past every sibling ``except Exception``
-    up the stack, a raw 500 on GET and PUT /api/shares/acl.  Only genuine
-    control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>`` and the function /
@@ -113,246 +91,23 @@ def _isa(value, kinds) -> bool:
 #: bookmarks/assistant/files13 rule).  Only the free-text *coercion* arm of
 #: ``_as_text`` is scrubbed with it; real str/bytes storage is data — an ls
 #: line may legitimately contain the pattern — and stays verbatim.
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 GET /api/shares/acl.
-
-    The type gates match through a *lying* ``__class__`` too (isinstance
-    consults it once the real-MRO check misses), so each arm can be handed a
-    value whose real storage belongs to a different arm — and the old flow
-    degraded honest data at the wrong rank (the files13/notify13/logs13
-    recover-the-real-storage rule): a genuine str whose ``__class__`` lied
-    ``bytes`` failed both base decodes, then fell to the *dispatching*
-    ``str(value)``, so a bombed ``__str__`` vanished the perfectly readable
-    ls/dscl text to ``""`` — GET /api/shares/acl answered the coded read
-    failure where the honest listing should have parsed, and a legible
-    coded ``error`` ("cancelled") on PUT degraded to the generic
-    authorization failure in place of its own refusal.  Real str storage now
-    reads through the unbound ``str.encode`` no matter what the claim says.
-
-    The free-text coercion arm ran ``str()`` on any leftover shape, and for
-    a type that never overrode ``__str__``/``__repr__`` the answer is the
-    default ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap
-    address — which a junk ls answer carried verbatim into the GET
-    /api/shares/acl body (the ``group`` column of the parsed header) and a
-    junk RealName read into every picker row (the bookmarks/assistant
-    address-leak rule).  A slot probe on the real ``type(value)`` refuses
-    the shape, and the regex belt catches what the probe cannot see
-    (C-level ``__repr__`` overrides and container renders embedding a
-    default repr).  Only the coercion arm is scrubbed — real str/bytes
-    storage is data and stays verbatim.
-    """
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode (the brew6 rule): a leftover bytes-subclass
-        # whose bound ``.decode`` raises used to escape read_acl untyped and
-        # 500 GET /api/shares/acl past the share gate.  Both bases are
-        # tried, real layout first-come (the jobs13/modules12/apps13 decode
-        # rule): the users9 arm picked the base off the *claimed*
-        # ``__class__`` (``bytes if _isa(value, bytes)``), so a genuine
-        # ``bytearray`` whose ``__class__`` lied ``bytes`` was handed to
-        # ``bytes.decode``, rejected by the descriptor, and its perfectly
-        # decodable ls/dscl text fell through to the str() rank — a
-        # ``bytearray(b'…')`` repr where the honest listing should have
-        # parsed.  A total impostor (real type is neither base) still falls
-        # through so a legible impostor renders instead of costing the
-        # route; honest str storage behind a lying-bytes ``__class__``
-        # recovers through the unbound str read below.
-        for base in (bytes, bytearray):
-            try:
-                value = base.decode(value, "utf-8", "replace")
-                break
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-    if value is None:
-        return ""
-    if _isa(value, str):
-        # Unbound base read, not the dispatching ``str()``: real str storage
-        # keeps its text even when the subclass ``__str__`` raises (and a
-        # ``__str__`` answering *self* can no longer ride its bound
-        # ``encode`` bomb out of this line — the modules6 rule).  Exact strs
-        # take this arm untouched: real storage is data, never belt-scrubbed.
-        try:
-            return str.encode(value, "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Claims str, carries no character storage: a lying impostor —
-            # fall to the coercion arm so a legible one still renders.
-            pass
-    # Free-text coercion arm: only a type that renders *itself* may coerce.
-    # For a type that never overrode ``__str__``/``__repr__`` the coercion
-    # answers the default ``object.__repr__`` — a raw heap address — which
-    # used to ride into the GET body verbatim.
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    if type(value) is not str:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A ``__str__`` bomb raising a *BaseException* subclass used to
-            # sail past the ``except Exception`` here and 500 GET and PUT
-            # /api/shares/acl at value, field and message rank.
-            return ""
-    if not _isa(value, str):
-        return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    # Belt for what the slot probe cannot see: a function / bound-method
-    # leftover (C-level ``__repr__`` override) and a rendering that embeds a
-    # default repr (``{'x': <_Junk object at 0x...>}``) still answered an
-    # address.  Only this coercion arm is scrubbed.
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False).
-
-    ``except BaseException``: a ``__bool__`` bomb raising a *BaseException*
-    subclass (a stderr slot riding ``_pick``'s truth test, a privileged
-    result's ``ok`` / ``message``) sailed past the old catch — a raw 500
-    on GET and PUT /api/shares/acl out of the very probes built to absorb
-    the Exception-shaped twin.
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _pick(value, fallback):
-    """``value or fallback`` that a leftover ``__bool__`` bomb cannot 500."""
+    """``value or fallback`` that a malformed ``__bool__`` bomb cannot 500."""
     return value if _truthy(value) else fallback
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; junk reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it — the
-    health9 / host_address / docker10 ``_rc_int`` rule), and every probe
-    compared the *rc* slot raw: an rc-subclass whose ``__eq__``/``__ne__``
-    raises detonated ``rc != 0`` in ``read_acl`` and ``local_users`` — raw
-    500s on GET and PUT /api/shares/acl past every coded refusal — and the
-    same bomb in ``_run_unprivileged`` blew the PUT one line ahead of its
-    failure funnel.  ``-255`` is no honest exit status and is distinct from
-    the ``-1`` spawn-failure sentinel, so junk can never be misread as
-    success or as a vanished CLI.
-    """
-    # Identity, not ``isinstance(rc, bool)``, for the real singletons:
-    # ``bool`` is final, so a value that answers the bool gate without
-    # *being* True or False is a lying-``__class__`` impostor, and the old
-    # ``int(rc)`` arm dispatched into its own ``__int__`` — a bool-liar
-    # answering ``0`` forged a *success* exit status for a spawn that never
-    # succeeded (the vms10 bool-liar rule: junk is never consent to claim
-    # success).
-    if rc is True:
-        return 1
-    if rc is False:
-        return 0
-    try:
-        # Bare isinstance on bool: for a genuine int-subclass rc, the
-        # real-type check misses and CPython consults ``__class__``.  A
-        # BaseException-raising property must read as junk (-255), not
-        # fall through ``_isa(int)`` (which answers True on the C-level
-        # type check) into ``int.__index__`` and forge exit 0.
-        if isinstance(rc, bool):
-            return -255
-        if type(rc) is bool:
-            # Passed the final-type gate without being either singleton:
-            # a lying impostor, junk by definition.
-            return -255
-        # Unbound base coercion: a subclass ``__index__``/``__int__`` bomb
-        # cannot fire, and a lying-``__class__`` impostor TypeErrors here
-        # instead of passing the gate (the modules5 unbound convention).
-        # ``int(rc)`` for everything else keeps the shares10 contract: a
-        # stringy "0" from an odd stub parses (the str->int path is
-        # parse-capped, so a 4300+-digit string is ValueError -> junk).
-        value = int.__index__(rc) if _isa(rc, int) else int(rc)
-        if type(value) is not int:
-            return -255
-        # Digit-cap probe: past CPython's int->str cap the status cannot be
-        # rendered by any log line or JSON encoder — junk, reads as failure.
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # The bare ``isinstance`` gates inside the try read a raising
-        # ``__class__`` property, and an rc whose property — or whose
-        # ``__int__`` coercion — raises a *BaseException* subclass sailed
-        # past the users11 catch: raw 500s out of every ``!=`` / ``==``
-        # probe on GET and PUT /api/shares/acl.
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and every call site unpacked the
-    answer raw: ``rc, output, error = sh(...)`` dispatched into the answer's
-    own iteration, so a tuple-subclass whose bound ``__iter__`` bombs — or a
-    lying ``__class__`` impostor claiming tuple/list over no real sequence
-    storage, a wrong-arity tuple, a bare ``None`` — raised straight out of
-    ``read_acl``, ``local_users`` (both dscl reads) and
-    ``_run_unprivileged``: raw 500s on GET and PUT /api/shares/acl past
-    every coded refusal (the vms10/network10 sequence-unwrap class).  The
-    unbound base reads see the real C-level storage, so an honest answer in
-    a subclass wrapper survives untouched — the ``-1`` vanished-spawn
-    sentinel included — while junk degrades to ``(-255, "", "")``: nonzero
-    (a poisoned answer is not consent to claim success) and never the
-    ``-1`` sentinel (an unusable answer cannot forge the vanished-CLI 503).
-    BaseException-shaped failure reads take the same junk branch as their
-    Exception twins; only genuine control flow keeps propagating.
-    """
-    # ``except BaseException`` on both storage reads: a lying-``__class__``
-    # impostor whose failure shape is a *BaseException* subclass sailed
-    # past the users11 catches and blew the unwrap it was built for.
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _sh_call(argv, *, timeout) -> tuple:
@@ -360,26 +115,24 @@ def _sh_call(argv, *, timeout) -> tuple:
 
     ``_sh3`` launders the answer's shape, but every seam still ran the call
     bare — and this module does not own ``sh`` (tests and tooling patch it;
-    the wireguard ``_sh_answer`` guarded-call rule).  A leftover stub that
-    *raises* instead of answering blew ``read_acl`` (a raw 500 on GET and
-    PUT /api/shares/acl before any gate ran), both dscl reads in
-    ``local_users`` (a raw 500 through the picker half of the GET, or one
-    poisoned per-user RealName read costing the whole picker) and
-    ``_run_unprivileged`` (a raw 500 on the PUT's owner-run path one line
-    ahead of its failure funnel).  A raising runner reads as
-    ``(-255, "", "")``: nonzero (a runner that cannot answer is never
-    consent to claim success) and never the ``-1`` spawn sentinel, and with
-    no marker text it can never mint the disk-confirmed vanished-CLI 503
-    either.  An honest answer — the ``-1`` sentinel included — keeps riding
-    ``_sh3`` untouched.
+    the wireguard ``_sh_answer`` guarded-call rule). A malformed stub that
+    *raises* instead of answering blew ``read_acl`` (a raw 500 on GET and PUT
+    /api/shares/acl before any gate ran), both dscl reads in ``local_users``
+    (a raw 500 through the picker half of the GET, or one poisoned per-user
+    RealName read costing the whole picker) and ``_run_unprivileged`` (a raw
+    500 on the PUT's owner-run path one line ahead of its failure funnel). A
+    raising runner reads as ``(-255, "", "")``: nonzero (a runner that cannot
+    answer is never consent to claim success) and never the ``-1`` spawn
+    sentinel, and with no marker text it can never mint the disk-confirmed
+    vanished-CLI 503 either. An honest answer — the ``-1`` sentinel included —
+    keeps riding ``_sh3`` untouched.
 
-    ``except BaseException``: the users12 guard stopped at ``Exception``,
-    so a leftover runner raising a *BaseException* subclass (the
-    watchdog/timeout shape) sailed past the guard built for it — the same
-    raw 500s on GET and PUT /api/shares/acl the guard exists to absorb,
-    one exception rank over.  Only genuine control flow keeps propagating:
-    a Ctrl-C mid-spawn must still stop the process, not read as one more
-    failed ls.
+    ``except BaseException``: the users12 guard stopped at ``Exception``, so a
+    malformed runner raising a *BaseException* subclass (the watchdog/timeout
+    shape) sailed past the guard built for it — the same raw 500s on GET and
+    PUT /api/shares/acl the guard exists to absorb, one exception rank over.
+    Only genuine control flow keeps propagating: a Ctrl-C mid-spawn must still
+    stop the process, not read as one more failed ls.
     """
     try:
         answer = sh(argv, timeout=timeout)
@@ -426,28 +179,17 @@ def _str_keyed(plain: dict) -> dict:
 
 
 def _plain_result(result) -> dict:
-    """A privileged-helper result as a plain dict with a real bool ``ok``.
-
-    A leftover dict-*subclass* result from ``run_admin_sequence`` (the
-    jobs/metrics row-bomb class: passes an isinstance gate, then ``.get()``
-    raises) used to 500 PUT /api/shares/acl right out of
-    ``if not result.get("ok")`` — and again out of the ``{**result, ...}``
-    merge below it.  ``dict()`` copies through the C-level storage, so an
-    overridden method cannot fire; junk shapes degrade to the coded failure.
-    _isa, not a bare isinstance: a ``__class__``-property bomb detonated
-    the gate itself before the non-dict branch could answer.
-    """
+    """A privileged-helper result as a plain dict with a real bool ``ok``."""
     if _isa(result, dict):
         try:
-            # _str_keyed after the copy: a hash-shadowing ``ok`` key kept
-            # its raising ``__eq__`` through ``dict()`` and detonated the
-            # very next ``plain.get("ok")`` probe — and the ``{**result,
-            # "error": ...}`` merge in set_user_access after it — raw 500s
-            # on PUT /api/shares/acl out of the laundering itself.
-            # ``except BaseException``: a subclass whose ``keys()`` /
-            # ``__iter__`` raises a *BaseException* subclass took
-            # ``dict()``'s slow path past the users10 catch — the same
-            # detonation one rank over.
+            # _str_keyed after the copy: a hash-shadowing ``ok`` key kept its
+            # raising ``__eq__`` through ``dict()`` and would fail on the very
+            # next ``plain.get("ok")`` probe — and the ``{**result, "error":
+            # ...}`` merge in set_user_access after it — raw 500s on PUT
+            # /api/shares/acl out of the laundering itself. ``except
+            # BaseException``: a subclass whose ``keys()`` / ``__iter__``
+            # raises a *BaseException* subclass took ``dict()``'s slow path
+            # past the users10 catch — the same detonation one rank over.
             plain = _str_keyed(dict(result))
         except _CONTROL_FLOW:
             raise
@@ -462,24 +204,12 @@ def _plain_result(result) -> dict:
 def _admin_sequence(commands) -> dict:
     """A plain admin result even when the privileged helper itself raises.
 
-    ``_plain_result`` launders ``run_admin_sequence``'s junk *answers*, but
-    both escalation seams in ``set_user_access`` ran the call bare — and
-    this module does not own the helper (tests and tooling patch it; the
-    usage/smart/wireguard guarded-call rule).  A leftover stub that raises
-    instead of answering 500'd PUT /api/shares/acl one seam ahead of the
-    launder built for its answers, in place of the coded authorization
-    failure.  A raising helper reads as the generic coded failure — with no
-    ``-1``-shaped message text it can never mint the disk-confirmed
-    vanished-CLI answer — while an honest answer keeps riding
-    ``_plain_result`` untouched, ``cancelled`` / ``password_required``
-    shapes included.
-
-    ``except BaseException``: the users12 guard stopped at ``Exception``,
-    so a leftover helper raising a *BaseException* subclass blew both
-    escalation seams past the guard built for it — a raw 500 on PUT
-    /api/shares/acl in place of the coded authorization failure.  Only
-    genuine control flow keeps propagating: an interpreter shutdown
-    mid-escalation must never be reported as one more failed grant.
+    ``except BaseException``: the users12 guard stopped at ``Exception``, so a
+    malformed helper raising a *BaseException* subclass blew both escalation
+    seams past the guard built for it — a raw 500 on PUT /api/shares/acl in
+    place of the coded authorization failure. Only genuine control flow keeps
+    propagating: an interpreter shutdown mid-escalation must never be reported
+    as one more failed grant.
     """
     try:
         answer = macos_admin.run_admin_sequence(commands)
@@ -543,11 +273,11 @@ def parse_acl_listing(output: str) -> dict:
         except ValueError:
             # ``(\d+)`` bounds the charset but not the length: ``int()`` of a
             # >4300-digit index is ValueError (CPython's str->int cap), not
-            # ShareAclError, so it used to raise past the routers' handler and
-            # 500 GET and PUT /api/shares/acl through read_acl.  The index is
-            # load-bearing — removals run ``chmod -a# <index>`` — so a row
-            # whose number is unusable is skipped like any other unparsable
-            # line rather than given a guessed position.
+            # ShareAclError, so it can otherwise raise past the routers'
+            # handler and 500 GET and PUT /api/shares/acl through read_acl.
+            # The index is load-bearing — removals run ``chmod -a# <index>`` —
+            # so a row whose number is unusable is skipped like any other
+            # unparsable line rather than given a guessed position.
             continue
         perms = [p for p in match.group("perms").split(",") if p]
         level = None
@@ -592,23 +322,20 @@ def _validated_dir(path: str) -> Path:
 def read_acl(path: str) -> dict:
     """ACL and ownership of *path* (validated absolute directory)."""
     resolved = _validated_dir(path)
-    # _sh_call (_sh3 inside): a leftover subclass/impostor answer used to
-    # blow this unpack itself — and a patched sh that *raises* blew the call
-    # one token earlier — a raw 500 on GET and PUT /api/shares/acl before
-    # any gate ran.
+    # _sh_call (_sh3 inside): a malformed subclass/impostor answer can
+    # otherwise blow this unpack itself — and a patched sh that *raises* blew
+    # the call one token earlier — a raw 500 on GET and PUT /api/shares/acl
+    # before any gate ran.
     rc, output, error = _sh_call([LS, "-lde", str(resolved)], timeout=8)
-    # _rc_int: an rc-subclass ``__ne__`` bomb from a patched/odd ``sh`` used
-    # to detonate this gate — a raw 500 on GET and PUT /api/shares/acl in
-    # place of the coded read failure.  Junk rc reads as failure, and the
+    # _rc_int: an rc-subclass ``__ne__`` bomb from a patched/odd ``sh`` can
+    # otherwise detonate this gate — a raw 500 on GET and PUT /api/shares/acl
+    # in place of the coded read failure. Junk rc reads as failure, and the
     # vanish classification below still needs the message marker plus the
     # fresh disk probe, so junk can never fake a vanished CLI.
     if _rc_int(rc) != 0:
         # An ls confirmed vanished by a fresh disk probe answers the coded
         # 503, not the 500 "the ACL could not be read" that blames the
-        # directory.  Probe on this failure path only.
-        # _pick, not ``or``: a leftover ``__bool__``-bomb stderr used to
-        # detonate the truth test itself and 500 GET and PUT /api/shares/acl
-        # past every coded refusal.
+        # directory.
         lowered = _as_text(_pick(error, output)).lower()
         if any(marker in lowered for marker in _VANISH_MARKERS) and not _tool_on_disk(LS):
             raise ShareAclError("shares.acl_tool_missing")
@@ -634,12 +361,12 @@ def local_users() -> list[dict]:
     (``_spotlight`` …) start with an underscore and real people start at
     uid 500 on macOS, so both filters together keep exactly the human set.
     """
-    # _sh_call (_sh3 inside): a poisoned dscl answer used to raise out of
-    # this unpack — and a raising patched sh out of the call itself — and
+    # _sh_call (_sh3 inside): a poisoned dscl answer can otherwise raise out
+    # of this unpack — and a raising patched sh out of the call itself — and
     # 500 GET /api/shares/acl through the picker half.
     rc, output, _ = _sh_call([DSCL, ".", "-list", "/Users", "UniqueID"], timeout=8)
-    # _rc_int: an rc-``__ne__`` bomb used to raise out of this gate and 500
-    # GET /api/shares/acl — the route reads the picker outside any try.
+    # _rc_int: an rc-``__ne__`` bomb can otherwise raise out of this gate and
+    # 500 GET /api/shares/acl — the route reads the picker outside any try.
     if _rc_int(rc) != 0:
         return []
     users: list[dict] = []
@@ -650,20 +377,22 @@ def local_users() -> list[dict]:
         try:
             uid = int(parts[1])
         except (TypeError, ValueError, OverflowError):
-            # Leftover UniqueID ``inf`` OverflowError'd GET /api/shares/acl.
+            # Malformed UniqueID ``inf`` would otherwise raise OverflowError
+            # on GET /api/shares/acl.
             continue
         if uid < 500:
             continue
         username = parts[0]
         real_name = ""
-        # _sh_call (_sh3 inside): one poisoned per-user RealName answer used
-        # to blow the unpack — and one raising read the call itself — and
-        # cost the whole picker as a raw 500.
+        # _sh_call (_sh3 inside): one poisoned per-user RealName answer can
+        # otherwise blow the unpack — and one raising read the call itself —
+        # and cost the whole picker as a raw 500.
         rc_name, name_out, _ = _sh_call(
             [DSCL, ".", "-read", f"/Users/{username}", "RealName"], timeout=5
         )
         # _rc_int: the same rc-``__eq__`` bomb class, per picked user — one
-        # poisoned RealName read used to cost the whole picker as a raw 500.
+        # poisoned RealName read can otherwise cost the whole picker as a raw
+        # 500.
         if _rc_int(rc_name) == 0:
             # Two shapes: "RealName: Alice" on one line, or the value alone on
             # the following line when it contains spaces.
@@ -687,7 +416,7 @@ def local_users() -> list[dict]:
 
 def _validate_username(username: str) -> str:
     try:
-        # A str() probe, not an isinstance gate: a numeric leftover keeps
+        # A str() probe, not an isinstance gate: a numeric malformed keeps
         # behaving as its string form, while a >4300-digit *already-int*
         # (YAML/plist hex loads with int(x, 16), exempt from the int(str)
         # parse cap) earns the coded refusal instead of the digit-cap
@@ -700,13 +429,12 @@ def _validate_username(username: str) -> str:
     known = {user["username"] for user in local_users()}
     if name not in known:
         # With dscl gone from disk, local_users() degrades to [] (the GET
-        # keeps its ACL data and just shows an empty picker), so a
-        # well-formed grant used to answer the 400 "unknown local macOS
-        # user" — blaming the operator's pick for a vanished CLI.  Same
-        # bar as routers/shares._share_directory's sharing_missing: the
-        # fresh disk probe runs on this empty-listing failure path only,
-        # and an honestly empty picker with dscl on disk keeps the
-        # honest refusal.
+        # keeps its ACL data and just shows an empty picker), so a well-formed
+        # grant can otherwise answer the 400 "unknown local macOS user" —
+        # blaming the operator's pick for a vanished CLI. Same bar as
+        # routers/shares._share_directory's sharing_missing: the fresh disk
+        # probe runs on this empty-listing failure path only, and an honestly
+        # empty picker with dscl on disk keeps the honest refusal.
         if not known and not _tool_on_disk(DSCL):
             raise ShareAclError("shares.acl_tool_missing")
         raise ShareAclError("shares.acl_bad_user")
@@ -826,22 +554,15 @@ def _timed_out_answer(resolved: Path, username: str, level: str, result: dict) -
 
 def _run_unprivileged(commands: list[list[str]]) -> dict:
     for command in commands:
-        # ``capture_output=True`` used to keep chmod chatter in RAM for the
-        # full timeout.  ``sh`` streams to a tempfile and already maps
-        # timeout/OSError to rc=-1 instead of raising into the Shares page.
-        # _sh_call (_sh3 inside): a poisoned chmod answer used to blow this
-        # unpack itself — and a raising patched sh the call one token
-        # earlier — a raw 500 on PUT /api/shares/acl on the owner-run path,
-        # one line ahead of the failure funnel.
+        # ``capture_output=True`` can otherwise keep chmod chatter in RAM for
+        # the full timeout.
         rc, out, err = _sh_call(command, timeout=15)
-        # _rc_int: an rc-``__ne__`` bomb used to blow this probe one line
-        # ahead of the funnel that classifies the failure — a raw 500 on
+        # _rc_int: an rc-``__ne__`` bomb can otherwise blow this probe one
+        # line ahead of the funnel that classifies the failure — a raw 500 on
         # PUT /api/shares/acl on the owner-run path.
         if _rc_int(rc) != 0:
-            # int/bytes/date leftovers used to AttributeError ``.strip`` /
-            # TypeError ``"denied" in bytes`` on PUT /api/shares/acl.
-            # _pick, not ``or``: a ``__bool__``-bomb stderr used to raise out
-            # of the fallback chain itself before _as_text could scrub it.
+            # int/bytes/date leftovers can otherwise AttributeError ``.strip``
+            # / TypeError ``"denied" in bytes`` on PUT /api/shares/acl.
             message = _as_text(_pick(err, _pick(out, "failed"))).strip()[:200]
             lowered = message.lower()
             if "operation not permitted" in lowered or "permission denied" in lowered:
@@ -899,9 +620,9 @@ def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
         for command in template
     ]
 
-    # _admin_sequence (_plain_result inside): a raising leftover stub for
-    # run_admin_sequence used to blow either escalation seam as a raw 500
-    # on PUT /api/shares/acl, one token ahead of the answer launder.
+    # _admin_sequence (_plain_result inside): a raising malformed stub for
+    # run_admin_sequence can otherwise blow either escalation seam as a raw
+    # 500 on PUT /api/shares/acl, one token ahead of the answer launder.
     run = _admin_sequence
     if before["owned_by_panel"]:
         result = _run_unprivileged(commands)
@@ -935,15 +656,15 @@ def _set_user_access_locked(resolved: Path, username: str, level: str) -> dict:
             result = {**result, "restored": restored,
                       "message": f"{message}; {note}" if message else note}
     if not result.get("ok"):
-        # _isa + _as_text, not a bare ``raw_error and``: the truth test
-        # detonated a str-subclass ``__bool__`` bomb, and keeping the subclass
+        # _isa + _as_text, not a bare ``raw_error and``: the truth test would
+        # fail on a str-subclass ``__bool__`` bomb, and keeping the subclass
         # instance let an ``__eq__`` bomb blow the ``== "failed"`` probe below
-        # (and the router's mapping lookup after it).  The unbound scrub reads
+        # (and the router's mapping lookup after it). The unbound scrub reads
         # the real text underneath the override, so a bombed-but-legible
-        # "cancelled" still earns its coded refusal instead of the generic one.
-        # _isa, not isinstance: an error value whose ``__class__`` is a
-        # raising property blew the gate itself and 500'd PUT /api/shares/acl
-        # one line ahead of the scrub.
+        # "cancelled" still earns its coded refusal instead of the generic
+        # one. _isa, not isinstance: an error value whose ``__class__`` is a
+        # raising property blew the gate itself and would otherwise trigger
+        # HTTP 500 on PUT /api/shares/acl one line ahead of the scrub.
         raw_error = result.get("error")
         error = (_as_text(raw_error) if _isa(raw_error, str) else "") or "failed"
         # A chmod confirmed vanished by a fresh disk probe answers the coded

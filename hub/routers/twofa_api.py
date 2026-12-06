@@ -176,15 +176,7 @@ def totp_confirm(body: TotpCodeBody, request: Request, response: Response):
         raise api_error("auth.bad_totp")
     auth.clear_login_failures(client)
     # Every outstanding session was issued under "password only"; enabling a
-    # second factor is exactly the moment to revoke them.  The bump changes the
-    # signed session version, so this browser gets a fresh cookie in the same
-    # response and stays signed in.
-    #
-    # Best effort, same posture as logout: 2FA is already enabled in the
-    # store, and this response is the only time the recovery codes exist in
-    # plaintext.  A failing services.yaml save (leftover junk, EIO) raising
-    # here used to turn the enrollment into a 503 that lost the codes for
-    # good — and the revocation had failed either way.
+    # second factor is exactly the moment to revoke them.
     try:
         auth.bump_session_epoch(username)
     except _CONTROL_FLOW:
@@ -267,9 +259,9 @@ def totp_regenerate_recovery(body: TotpCodeBody, request: Request):
     try:
         codes = twofa_svc.regenerate_recovery(username)
     except twofa_svc.NotEnabled:
-        # enabled() then regenerate is two lock acquisitions: an admin
-        # rescue in the other tab used to raise through as a 500 after the
-        # code had already been spent.
+        # enabled() then regenerate is two lock acquisitions: an admin rescue
+        # in the other tab can otherwise raise through as a 500 after the code
+        # had already been spent.
         raise api_error("auth.totp_not_enabled")
     audit.record(
         audit.TWOFA_RECOVERY_REGENERATED,

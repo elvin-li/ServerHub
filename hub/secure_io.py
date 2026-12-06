@@ -26,17 +26,12 @@ from hub.util import read_bytes_capped
 
 SECRET_MODE = 0o600
 SECRET_DIR_MODE = 0o700
-#: Leftover multi-MB source used to OOM ``copy_secret_file`` (settings backup).
+#: Multi-MB source can otherwise OOM ``copy_secret_file`` (settings backup).
 SECRET_COPY_CAP = 1024 * 1024
 
 
-def drop_leftover_nonfile(path: Path | str) -> None:
-    """Unlink a leftover directory/socket occupying a file the panel writes.
-
-    ``os.replace`` onto a leftover directory is ``IsADirectoryError`` and used
-    to 500 the request that persisted credentials, peer registry, PhotosHub
-    config, or alert state.
-    """
+def drop_leftover_nonfile(path: Path | str, *, keep_symlink: bool = False) -> None:
+    """Unlink a non-regular filesystem node occupying a target file path."""
     p = Path(path)
     try:
         st = os.lstat(p)
@@ -44,7 +39,7 @@ def drop_leftover_nonfile(path: Path | str) -> None:
         return
     except OSError:
         return
-    if stat.S_ISREG(st.st_mode):
+    if stat.S_ISREG(st.st_mode) or (keep_symlink and stat.S_ISLNK(st.st_mode)):
         return
     try:
         if stat.S_ISDIR(st.st_mode):
@@ -233,10 +228,6 @@ def copy_secret_file(
     reproduces that mode.  Reading the source and re-writing it through
     ``write_secret_text`` gets both right: the destination is 0600 from its
     first byte regardless of what the source was.
-
-    Bytes rather than text so this stays usable for non-UTF-8 payloads.
-    Unbounded reads of leftover multi-MB services.yaml used to OOM
-    PUT /api/settings during the pre-save backup.
     """
     s, d = Path(src), Path(dst)
     data = read_bytes_capped(s, max_bytes)
@@ -265,13 +256,6 @@ def append_text(
     points.  Audit, metrics and alerts journals live under a writable data
     directory; a planted symlink would redirect the next line onto another
     file the panel user can write.
-
-    ``O_NONBLOCK`` + the regular-file check: a leftover FIFO occupying a
-    journal used to park this open until a reader appeared — the metrics
-    sampler wedged holding its buffer lock, and GET /api/metrics hung behind
-    it.  A FIFO now raises OSError (ENXIO from the open, or EINVAL from the
-    check when a reader exists), the same failure class a leftover directory
-    already produced.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -293,7 +277,7 @@ def append_text(
 
 
 def _lock_fd(lock_path: Path) -> int | None:
-    """flock fd, or None when a leftover node / EIO blocks creating it."""
+    """flock fd, or None when a stale node / EIO blocks creating it."""
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -322,17 +306,9 @@ def file_lock(path: Path | str):
     atomic tmp+replace writers in this module swap the target's inode and a
     lock held on the old inode silently stops excluding anybody.
 
-    A leftover directory named ``<name>.lock``, or EIO creating it, must not
+    A stale directory named ``<name>.lock``, or EIO creating it, must not
     break the caller — the context simply runs unlocked in that case, which is
     exactly the in-process-lock-only behaviour callers had before.
-
-    The same fallback covers ``flock`` itself.  ENOLCK/EIO from the lock call
-    (data/ on NFS with lockd down is the classic) used to raise out of the
-    context manager; audit.record()'s logging-never-breaks-the-request except
-    then swallowed it and the sign-in line was silently lost even though the
-    trail was perfectly writable.  Unlock failures after the body are eaten
-    for the same reason: the write already happened, and ``os.close`` releases
-    the lock regardless.
     """
     p = Path(path)
     fd = _lock_fd(p.with_name(p.name + ".lock"))

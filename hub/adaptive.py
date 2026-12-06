@@ -21,77 +21,15 @@ from hub.libproc_listen import listen_rows
 from hub.paths import user_home
 from hub.service_signatures import configured_signatures, identify, unescape_proc_name
 from hub.util import port_open, read_text_capped, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in plist ProgramArguments, env
-    Sockets, launchd snapshot rows and signature walk — GET /api/status
-    and GET /api/nginx answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover ``\\ud800`` so GET /api/nginx cannot UTF-8 500."""
-    if value is None:
-        return ""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 # Common flags that take a port as next argument
 _PORT_FLAGS = {
@@ -103,6 +41,14 @@ _ENV_PORT_KEYS = re.compile(
     re.I,
 )
 _URL_ENV_KEYS = re.compile(r"^(APP_PUBLIC_URL|PUBLIC_URL|BASE_URL|URL)$", re.I)
+_PLIST_ARG_PORT_RE = re.compile(r"^(?:-p|--port=)(\d{2,5})$")
+_PLIST_COLON_PORT_RE = re.compile(r":(\d{4,5})$")
+_ENV_VAL_PORT_RE = re.compile(r":(\d{2,5})(?:/|$)")
+_LSOF_PORT_RE = re.compile(r":(\d+)$")
+_HTTP_STATUS_RE = re.compile(rb"HTTP/\d\.\d\s+(\d{3})")
+_NGINX_PORT_RE = re.compile(r"(\d+)")
+_NGINX_SERVER_NAME_RE = re.compile(r"server_name\s+([^;]+);")
+_NGINX_PROXY_PASS_RE = re.compile(r"proxy_pass\s+([^;]+);")
 
 
 def host_ip() -> str:
@@ -117,8 +63,9 @@ def ports_from_plist(pl: dict) -> list[int]:
     raw_args = pl.get("ProgramArguments")
     if not _isinst(raw_args, list):
         raw_args = []
-    # leftover RecursionError on ``str(argv-item)`` / leftover ``\\ud800``
-    # used to 500 GET /api/status (adaptive port scan of LaunchAgents).
+    # malformed RecursionError on ``str(argv-item)`` / malformed ``\\ud800``
+    # can otherwise trigger HTTP 500 GET /api/status (adaptive port scan of
+    # LaunchAgents).
     args = [_utf8_text(a) for a in raw_args]
     skip_next = False
     for i, a in enumerate(args):
@@ -137,11 +84,11 @@ def ports_from_plist(pl: dict) -> list[int]:
             except (ValueError, OverflowError):
                 pass
         # -p8200 or --port=8200
-        m = re.match(r"^(?:-p|--port=)(\d{2,5})$", a)
+        m = _PLIST_ARG_PORT_RE.match(a)
         if m:
             ports.append(int(m.group(1)))
         # bare :8125 style rare
-        m = re.search(r":(\d{4,5})$", a)
+        m = _PLIST_COLON_PORT_RE.search(a)
         if m and "://" not in a:
             try:
                 ports.append(int(m.group(1)))
@@ -158,7 +105,7 @@ def ports_from_plist(pl: dict) -> list[int]:
             except (ValueError, OverflowError, TypeError):
                 pass
         if _URL_ENV_KEYS.match(key):
-            m = re.search(r":(\d{2,5})(?:/|$)", val)
+            m = _ENV_VAL_PORT_RE.search(val)
             if m:
                 ports.append(int(m.group(1)))
     # Sockets in plist (rare)
@@ -214,15 +161,32 @@ _lsof_generation = 0
 #: and lsof failing or timing out) answers these instead of ``[]``, which
 #: made every agent lose its ports for the whole TTL.
 _lsof_last_good: list[dict[str, Any]] | None = None
+_lsof_pid_index: dict[str, tuple[int, ...]] | None = None
+
+
+def _build_lsof_pid_index(rows: list[dict[str, Any]]) -> dict[str, tuple[int, ...]]:
+    idx: dict[str, list[int]] = {}
+    for row in rows:
+        pid = row.get("pid")
+        port = row.get("port")
+        if type(pid) is not str or type(port) is not int or not 1 <= port <= 65535:
+            continue
+        bucket = idx.get(pid)
+        if bucket is None:
+            idx[pid] = [port]
+        elif port not in bucket:
+            bucket.append(port)
+    return {k: tuple(v) for k, v in idx.items()}
 
 
 def invalidate_lsof_snapshot() -> None:
     """Drop the listener snapshot so the next read reflects current reality."""
-    global _lsof_generation, _lsof_last_good
+    global _lsof_generation, _lsof_last_good, _lsof_pid_index
     with _lsof_lock:
         _lsof_generation += 1
         # After a start/stop the old rows are not "last good" any more.
         _lsof_last_good = None
+        _lsof_pid_index = None
         _lsof_cache["t"] = 0.0
         _lsof_cache["v"] = None
 
@@ -243,7 +207,7 @@ def _parse_lsof_listen(out: str) -> list[dict[str, Any]]:
         # A rare `addr:port->peer:port` NAME would make `:(\d+)$` take the
         # remote port; the listen we care about is the local side.
         local = bind.split("->", 1)[0]
-        m = re.search(r":(\d+)$", local)
+        m = _LSOF_PORT_RE.search(local)
         if not m:
             continue
         try:
@@ -263,7 +227,7 @@ def _parse_lsof_listen(out: str) -> list[dict[str, Any]]:
 
 def lsof_listen_snapshot() -> list[dict[str, Any]]:
     """Every listening TCP socket on the host, cached behind a short TTL."""
-    global _lsof_last_good
+    global _lsof_last_good, _lsof_pid_index
     now = time.time()
     with _lsof_lock:
         if _lsof_cache["v"] is not None and now - _lsof_cache["t"] < _LSOF_TTL:
@@ -315,17 +279,15 @@ def lsof_listen_snapshot() -> list[dict[str, Any]]:
                 return rows
             _lsof_cache["t"] = time.time()
             _lsof_cache["v"] = rows
+            _lsof_pid_index = _build_lsof_pid_index(rows)
         return rows
 
 
-def ports_for_pid(pid: str | int) -> list[int]:
-    """Listening TCP ports owned by pid, read from the shared lsof snapshot.
+_ORIG_LSOF_SNAPSHOT = lsof_listen_snapshot
 
-    This used to shell out `lsof -a -p <pid>` per call (~43ms).  A status
-    refresh resolves one pid per running agent, so the cost scaled with the
-    number of installed LaunchAgents — 15 agents meant 15 subprocesses and
-    644ms.  The shared snapshot answers every pid from one 61ms call.
-    """
+
+def ports_for_pid(pid: str | int) -> list[int]:
+    """Listening TCP ports owned by pid, read from the shared lsof snapshot."""
     try:
         pid = int(pid)
     except (TypeError, ValueError, OverflowError):
@@ -333,8 +295,14 @@ def ports_for_pid(pid: str | int) -> list[int]:
     if pid <= 0:
         return []
     want = str(pid)
-    ports: list[int] = []
     snapshot = lsof_listen_snapshot()
+    if lsof_listen_snapshot is _ORIG_LSOF_SNAPSHOT:
+        with _lsof_lock:
+            cached_rows = _lsof_cache.get("v")
+            pid_index = _lsof_pid_index
+        if snapshot is cached_rows and pid_index is not None:
+            return list(pid_index.get(want, ()))
+    ports: list[int] = []
     if not _isinst(snapshot, list):
         return []
     for row in snapshot:
@@ -455,7 +423,7 @@ def _probe_protocol(port: int) -> tuple[str, bytes]:
 
 def _status_from_head(head: bytes) -> int | None:
     """The status code out of an HTTP status line, if it parses."""
-    m = re.match(rb"HTTP/\d\.\d\s+(\d{3})", head)
+    m = _HTTP_STATUS_RE.match(head)
     return int(m.group(1)) if m else None
 
 
@@ -606,7 +574,8 @@ def guess_group(label: str, pl: dict, interval: bool) -> str:
     if interval:
         return "Scheduled Tasks"
     if not _isinst(label, str):
-        # leftover RecursionError on ``str(label)`` used to 500 GET /api/status.
+        # malformed RecursionError on ``str(label)`` can otherwise trigger
+        # HTTP 500 GET /api/status.
         label = _utf8_text(label)
     if not _isinst(pl, dict):
         pl = {}
@@ -674,8 +643,9 @@ def enrich_service(item: dict, *, pl: dict | None = None, pid: str | None = None
             meta = {}
             item["meta"] = meta
         meta["adaptive"] = True
-    # FUSE leftover ``\ud800`` in a name / URL / detail used to 500
-    # GET /api/status when this row was encoded without a later sanitizer.
+    # FUSE malformed ``\ud800`` in a name / URL / detail can otherwise trigger
+    # HTTP 500 GET /api/status when this row was encoded without a later
+    # sanitizer.
     for key in ("url", "detail", "name", "id", "group"):
         val = item.get(key) if key in item else None
         if _isinst(val, (str, bytes, bytearray)):
@@ -685,9 +655,9 @@ def enrich_service(item: dict, *, pl: dict | None = None, pid: str | None = None
 
 def discover_orphan_listeners(known_ports: set[int], known_names: set[str]) -> list[dict]:
     """Expose listening ports not already owned by a known service (auto-discovered apps)."""
-    # Same snapshot ports_for_pid reads: this scan used to be a third global
-    # lsof running after the status thread pool had already joined, adding
-    # ~106ms of pure serial tail latency to every refresh.
+    # Same snapshot ports_for_pid reads: this scan can otherwise be a third
+    # global lsof running after the status thread pool had already joined,
+    # adding ~106ms of pure serial tail latency to every refresh.
     rows = lsof_listen_snapshot()
     if not _isinst(rows, list):
         rows = []
@@ -727,8 +697,7 @@ def discover_orphan_listeners(known_ports: set[int], known_names: set[str]) -> l
         by_port[port] = {"proc": unescape_proc_name(proc), "pid": pid, "bind": name}
 
     # Same process, several ports (Redis 6379+6380, a UI plus its metrics
-    # port) used to become one card each.  Group by pid so adopt writes one
-    # managed entry that health-checks every listen the process owns.
+    # port) can otherwise become one card each.
     by_pid: dict[str, list[tuple[int, dict]]] = {}
     names = known_names if _isinst(known_names, (set, list, tuple, frozenset)) else ()
     for port, info in by_port.items():
@@ -859,7 +828,7 @@ def scan_new_compose_projects() -> list[dict]:
         if not root.is_dir():
             return found
     except (OSError, ValueError):
-        # Dying mount EIO; leftover NUL in a path is ValueError, not OSError.
+        # Dying mount EIO; stale NUL in a path is ValueError, not OSError.
         return found
     comps: list[Path] = []
     for pattern in ("*/docker-compose.y*ml", "*/compose.y*ml"):
@@ -868,7 +837,8 @@ def scan_new_compose_projects() -> list[dict]:
         except (OSError, ValueError):
             continue
     for comp in sorted(comps):
-        # FUSE leftover ``\ud800`` in a stack dir used to 500 GET /api/adaptive/compose-scan.
+        # FUSE stale ``\ud800`` in a stack dir can otherwise trigger HTTP 500
+        # GET /api/adaptive/compose-scan.
         found.append({
             "id": _utf8_text(comp.parent.name),
             "path": _utf8_text(comp.parent),
@@ -900,7 +870,7 @@ def _nginx_listen_ports(text: str) -> list[int]:
             token = token.split("]:", 1)[1]
         elif ":" in token:
             token = token.rsplit(":", 1)[-1]
-        m = re.match(r"(\d+)", token)
+        m = _NGINX_PORT_RE.match(token)
         if not m:
             continue
         try:
@@ -912,7 +882,7 @@ def _nginx_listen_ports(text: str) -> list[int]:
     return ports
 
 
-#: Leftover multi-MB ``*.conf`` used to OOM GET /api/nginx.
+#: Multi-MB ``*.conf`` can otherwise OOM GET /api/nginx.
 _NGINX_CONF_CAP = 256 * 1024
 
 
@@ -928,13 +898,12 @@ def nginx_sites() -> list[dict]:
             return sites
         files = sorted(conf_d.glob("*.conf"))
     except (OSError, ValueError):
-        # Dying mount EIO; leftover NUL in conf.d is ValueError, not OSError.
+        # Dying mount EIO; stale NUL in conf.d is ValueError, not OSError.
         return sites
     for f in files:
         try:
-            # Directories named ``*.conf`` and character devices are not sites.
-            # MemoryError / ValueError (huge file, embedded NUL) used to 500
-            # GET /api/nginx because only OSError was caught.
+            # Directories named ``*.conf`` and character devices are not
+            # sites.
             if not f.is_file():
                 continue
             text = read_text_capped(f, _NGINX_CONF_CAP, errors="replace")
@@ -951,12 +920,12 @@ def nginx_sites() -> list[dict]:
                     _utf8_text(s.strip())
                     # Commented-out ``# server_name old.example;`` lines and
                     # trailing comments are not names the site answers to.
-                    for s in re.findall(r"server_name\s+([^;]+);", uncommented)
+                    for s in _NGINX_SERVER_NAME_RE.findall(uncommented)
                 ],
                 "upstreams": [
                     _utf8_text(p.strip())
                     # Same for a commented-out ``# proxy_pass http://old:3000;``.
-                    for p in re.findall(r"proxy_pass\s+([^;]+);", uncommented)[:8]
+                    for p in _NGINX_PROXY_PASS_RE.findall(uncommented)[:8]
                 ],
             })
         except (OSError, ValueError, TypeError, MemoryError, UnicodeError):

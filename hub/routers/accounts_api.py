@@ -68,7 +68,9 @@ def _text(value) -> str:
 
 
 def _resource_ids(raw) -> list:
-    """JSON list of grant ids.  A leftover mapping/int used to 500 GET accounts."""
+    """JSON list of grant ids. A malformed mapping/int can otherwise trigger HTTP 500
+    GET accounts.
+    """
     if not auth._isinst(raw, list):
         return []
     out = []
@@ -87,8 +89,8 @@ def _resource_ids(raw) -> list:
 def _public_view(acct) -> dict | None:
     """Account record without its hash, plus 2FA state for the admin table.
 
-    One leftover row (hostile grants list, raising field) costs itself only
-    — never GET /api/auth/accounts for every sibling.
+    One malformed row (hostile grants list, raising field) costs itself only —
+    never GET /api/auth/accounts for every sibling.
     """
     try:
         if not auth._isinst(acct, dict):

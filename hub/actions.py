@@ -19,80 +19,18 @@ from hub.errors import api_error
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import AGENTS_DIR, BREW, DOCKER, ORB, UID, UTMCTL
 from hub.util import read_bytes_capped, reap_async, sh, utf8_env
+from hub import _safe
 
 _PROCESS_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
-#: Leftover multi-MB LaunchAgent plist used to OOM start/stop and GET registry.
+#: Multi-MB LaunchAgent plist can otherwise OOM start/stop and GET registry.
 _PLIST_CAP = 256 * 1024
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in :func:`registry` (YAML apps /
-    scripts rows, Orb machine rows), :func:`_plist_dict` (LaunchAgent
-    loads), :func:`_registry_id`, and :func:`_script_argv` — POST
-    ``/api/action`` and GET registry consumers answered HTTP 500 instead
-    of dropping the junk row.  Fail-closed: treat the leftover as none of
-    the claimed types.  A lying ``__class__`` (answers ``int``) is *not*
-    an error and still reports its claim here.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 action JSON."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _path_is_file(path) -> bool:
@@ -107,10 +45,11 @@ def _app_process_name(name: str) -> str:
     try:
         value = str(name or "").strip()
     except ValueError:
-        # A hand-edited hex leftover (``process: 0xfff…`` loads uncapped
+        # A hand-edited malformed hex (``process: 0xfff…`` loads uncapped
         # through YAML) raised the int->str digit-cap ValueError here and
-        # 500'd POST /api/action; it can never name a real process, so it
-        # gets the same coded 400 as an option-shaped name.
+        # would otherwise trigger HTTP 500 on POST /api/action; it can never
+        # name a real process, so it gets the same coded 400 as an
+        # option-shaped name.
         raise api_error("actions.bad_process_name")
     if not _PROCESS_NAME_RE.fullmatch(value):
         raise api_error("actions.bad_process_name")
@@ -119,28 +58,30 @@ def _app_process_name(name: str) -> str:
 
 def _script_argv(command) -> list[str]:
     if _isinst(command, (list, tuple)):
-        # ``str()`` not ``_as_text``: leftover ``!!binary`` ``b'--all'`` must
+        # ``str()`` not ``_as_text``: stale ``!!binary`` ``b'--all'`` must
         # stay ``"b'--all'"``, not decode into a real ``--all`` option.
         argv = []
         for part in command:
             try:
                 argv.append(str(part))
             except ValueError:
-                # A hand-edited hex leftover (``start: [cmd, 0xfff…]`` loads
+                # A hand-edited malformed hex (``start: [cmd, 0xfff…]`` loads
                 # uncapped through YAML) raised the int->str digit-cap
-                # ValueError here and 500'd POST /api/action; the scalar path
-                # already collapses the same leftover into this coded 400.
+                # ValueError here and would otherwise trigger HTTP 500 on POST
+                # /api/action; the scalar path already collapses the same
+                # malformed into this coded 400.
                 raise api_error("actions.empty_script")
     else:
         try:
             argv = shlex.split(str(command))
         except ValueError:
-            # Unmatched quotes (and other shlex parse errors) used to 500
-            # start/stop of a script target instead of a 400.
+            # Unmatched quotes (and other shlex parse errors) can otherwise
+            # trigger HTTP 500 start/stop of a script target instead of a 400.
             raise api_error("actions.empty_script")
     if not argv:
         raise api_error("actions.empty_script")
-    # Leftover ``\ud800`` used to UnicodeEncodeError ``Popen`` on start.
+    # Malformed ``\ud800`` can otherwise UnicodeEncodeError ``Popen`` on
+    # start.
     checked = cli_args.as_argv([_as_text(part) for part in argv])
     if checked is None:
         raise api_error("actions.empty_script")
@@ -290,11 +231,11 @@ def _registry_id(raw) -> str:
     ``isinstance(sid, str)`` gate silently hid the entry from this registry
     while ``collect_apps`` / ``collect_scripts`` still rendered its row with
     start/stop buttons — POST /api/action answered ``actions.unknown_target``
-    for a service the dashboard itself offered.  The jobs._task_id rule: a
-    renderable int coerces through the ``str()`` probe; an over-cap hex
-    leftover (``id: 0xfff…`` loads uncapped; its ``str()`` raises the same
+    for a service the dashboard itself offered. The jobs._task_id rule: a
+    renderable int coerces through the ``str()`` probe; an over-cap malformed
+    hex (``id: 0xfff…`` loads uncapped; its ``str()`` raises the same
     digit-cap ValueError ``json.dumps`` would) drops only its entry; bool
-    passes ``isinstance(int)`` and must not become ``"True"``.  Matches
+    passes ``isinstance(int)`` and must not become ``"True"``. Matches
     ``discovery.apps._entry_id`` so the id a row serves is the key here.
     """
     if _isinst(raw, (bytes, bytearray)):
@@ -400,8 +341,8 @@ def registry():
 def vm_restart_async(name):
     from hub import vms_svc
 
-    # One worker per VM, shared with the vms_svc restart: a repeated POST used
-    # to start another thread that force-stopped the machine again.
+    # One worker per VM, shared with the vms_svc restart: a repeated POST can
+    # otherwise start another thread that force-stopped the machine again.
     if not vms_svc.claim_restart(name):
         return 0, "Restart already in progress (takes about 1-2 minutes)", ""
 
@@ -431,7 +372,7 @@ def vm_restart_async(name):
 
 
 def run_action(target, action):
-    # YAML leftover ``.inf`` / ``\\ud800`` used to AttributeError
+    # YAML malformed ``.inf`` / ``\\ud800`` can otherwise AttributeError
     # ``startswith`` or UnicodeEncodeError the action JSON.
     target = _as_text(target)
     action = _as_text(action)
@@ -515,19 +456,17 @@ def run_action(target, action):
         text = _as_text(err) or _as_text(out)
         unreachable = looks_engine_down(text) or (
             # A DOCKER binary that vanished before this spawn is sh()'s exact
-            # ``(-1, "not found")`` sentinel — it used to fall through as an
-            # uncoded ``{ok: false, message: "not found"}`` the SPA cannot
-            # translate.  The sentinel alone is not proof (any
+            # ``(-1, "not found")`` sentinel — it can otherwise fall through
+            # as an uncoded ``{ok: false, message: "not found"}`` the SPA
+            # cannot translate. The sentinel alone is not proof (any
             # FileNotFoundError spawn collapses into it), so the binary must
-            # be confirmed gone from disk first — the compose_svc /
-            # catalog convention.
+            # be confirmed gone from disk first — the compose_svc / catalog
+            # convention.
             rc == -1 and looks_cli_vanished(text) and not cli_on_disk()
         )
         if rc != 0 and unreachable and not engine_up(force=True):
-            # POST /api/action and the Services bulk path used to hand the
-            # raw untranslated daemon stderr back as an uncoded ok:false.
-            # Coded 503 like the Containers page; the probe is forced (5s
-            # memo) and only runs on this failure path.
+            # POST /api/action and the Services bulk path can otherwise hand
+            # the raw untranslated daemon stderr back as an uncoded ok:false.
             raise api_error("container.engine_down")
         if (
             rc == -1
@@ -537,12 +476,12 @@ def run_action(target, action):
         ):
             # ``sh`` collapses a FileNotFoundError spawn into rc -1 + the
             # two-word "not found" sentinel — a docker CLI that vanished
-            # between the registry read and the spawn used to hand that raw
-            # sentinel back as an uncoded HTTP 500.  Same operator-facing
-            # state as the daemon-socket branch above, so the same coded
-            # 503; the disk confirm keeps a vanished cwd (identical
-            # sentinel, CLI still present) on its raw result, and the
-            # forced probe stays the final arbiter.
+            # between the registry read and the spawn can otherwise hand that
+            # raw sentinel back as an uncoded HTTP 500. Same operator-facing
+            # state as the daemon-socket branch above, so the same coded 503;
+            # the disk confirm keeps a vanished cwd (identical sentinel, CLI
+            # still present) on its raw result, and the forced probe stays the
+            # final arbiter.
             raise api_error("container.engine_down")
         return rc, out, err
     # brew formula services (when not registered as local LaunchAgent)
@@ -626,7 +565,8 @@ def run_action(target, action):
                 )
                 reap_async(proc)
             except (OSError, ValueError, TypeError) as exc:
-                # Leftover ``\\ud800`` env UnicodeEncodeError is ValueError, not OSError.
+                # Malformed ``\\ud800`` env UnicodeEncodeError is ValueError,
+                # not OSError.
                 return 1, "", _as_text(exc)
             if meta.get("apple_container"):
                 from hub import apple_container

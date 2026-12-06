@@ -17,23 +17,24 @@ from typing import Optional
 from fastapi import Depends, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from hub import api_keys
+from hub import api_keys, secure_io
 from hub.config import cfg
 from hub.config import mutate as config_mutate
 from hub.errors import api_error
 from hub.paths import DATA_DIR
 from hub.util import read_text_capped
+from hub import _safe
 
 security = HTTPBasic(auto_error=False)
 
-#: Real control flow must keep propagating even through the bomb guards
-#: (the modules12/logs12 convention): swallowing a Ctrl-C or an interpreter
+#: Real control flow must keep propagating even through the bomb guards (the
+#: modules12/logs12 convention): swallowing a Ctrl-C or an interpreter
 #: shutdown to save one config read would turn the sanitizer into a hang.
-#: Everything else BaseException-shaped that a leftover raises out of its
-#: own hooks is a bomb like any other — and these helpers back GET
-#: /api/auth/status, POST /api/auth/login, POST /api/auth/change-password
-#: and every session-cookie check at once, so a raise out of any one guard
-#: here is a raw HTTP 500 across the whole account surface by definition.
+#: Everything else BaseException-shaped that a malformed raises out of its own
+#: hooks is a bomb like any other — and these helpers back GET
+#: /api/auth/status, POST /api/auth/login, POST /api/auth/change-password and
+#: every session-cookie check at once, so a raise out of any one guard here is
+#: a raw HTTP 500 across the whole account surface by definition.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 COOKIE_NAME = "serverhub_session"
@@ -42,7 +43,7 @@ SESSION_TTL = 7 * 24 * 3600
 SECRET_FILE = DATA_DIR / ".session-secret"
 SETUP_TOKEN_FILE = DATA_DIR / ".setup-token"
 LOCAL_TOKEN_FILE = DATA_DIR / ".local-client-token"
-#: Leftover multi-MB junk occupying these 32-byte tokens used to OOM login.
+#: Multi-MB junk occupying these 32-byte tokens can otherwise OOM login.
 _SECRET_CAP = 64
 _TOKEN_CAP = 128
 LOCAL_TOKEN_HEADER = "x-serverhub-local-token"
@@ -57,112 +58,21 @@ _LOGIN_WINDOW = 300.0
 _LOGIN_SWEEP_AT = 512
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    The ``hub.jobs._isinst`` rule, which these auth readers never got:
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew every bare ``isinstance`` gate in this module —
-    at cfg root, ``settings``, ``settings.auth``, the ``accounts`` list, a
-    row, a row's ``resources`` and the ``session_epochs`` mapping/value
-    ranks — straight out of GET /api/auth/status, POST /api/auth/login,
-    every session-cookie check (``verify_session`` → ``accounts()``) and
-    the ``require_auth`` local-client path at once.  Fails closed to
-    False: a value that cannot even answer what it is, is junk.
-
-    ``except BaseException``: the earlier guard stopped at ``Exception``,
-    so a leftover whose ``__class__`` property raises a *BaseException*
-    subclass (the watchdog/timeout shape the modules12/logs12/json13
-    sweeps sealed on their own surfaces) sailed past this catch — and past
-    every sibling guard in this module, because each one stopped at
-    ``Exception`` too — planted at any config rank it 500'd GET
-    /api/auth/status, POST /api/auth/login, POST /api/auth/change-password
-    and every session-cookie check raw.  Only genuine control flow keeps
-    propagating.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage is this type.
-
-    The ``hub.jobs._real`` rule: ``type(value)`` reads the C-level type
-    slot, which a lying ``__class__`` property cannot swap, so this is the
-    probe for the recover-the-real-storage arms below.  ``_isinst`` honours
-    the lie (that is its job — a raising property must fail closed), which
-    means it must not gate an arm whose *absence* throws honest storage
-    away: a genuine int logout counter whose ``__class__`` lied ``bool``
-    used to read as 0 through ``_epoch_count`` and quietly un-revoke every
-    session its bump had revoked.  Fail-closed like ``_isinst``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_real = _safe.safe_real
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb.
-
-    The ``hub.jobs._truthy`` rule: the truth test hidden in
-    ``a.get(key) or default`` used to detonate a junk config value whose
-    ``__bool__`` raises and 500 login / status.  Fails closed to False —
-    a bomb value is junk, not a credential or a name.
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A ``__bool__`` bomb raising a *BaseException* subclass used to
-        # sail past the ``except Exception`` here — one such leftover on
-        # the stored username slot 500'd the unauthenticated GET
-        # /api/auth/status and every login through ``_pick``.
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _pick(value, fallback):
-    """``value or fallback`` that a leftover ``__bool__`` bomb cannot 500."""
+    """``value or fallback`` that a malformed ``__bool__`` bomb cannot 500."""
     return value if _truthy(value) else fallback
 
 
-def _mapping_get(mapping, key):
-    """Field read that a dict-subclass ``.get`` bomb cannot 500.
-
-    The ``hub.ups_svc._mapping_get`` rule, which these auth readers never
-    got: ``isinstance(x, dict)`` passes an odd subclass whose ``get``
-    raises, and one such block planted as the config root / ``settings`` /
-    ``settings.auth`` used to raise out of :func:`_auth_cfg` and 500
-    GET /api/auth/status, POST /api/auth/login and — through
-    ``verify_session`` — every route behind a session cookie at once.
-    ``dict.get`` reads the real storage underneath the override, so a
-    subclass that only poisoned its method keeps its sane data.
-    """
-    if not _isinst(mapping, dict):
-        return None
-    try:
-        return mapping.get(key)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A ``.get`` bomb raising a *BaseException* subclass used to sail
-        # past the ``except Exception`` here, one line ahead of the
-        # dict.get salvage below (the logs12/notify12 rule) — planted as
-        # the ``settings`` block it 500'd status/login/cookie checks raw.
-        try:
-            return dict.get(mapping, key)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
+_mapping_get = _safe.mapping_get
 
 
 def _mapping_items(mapping) -> list:
@@ -179,10 +89,10 @@ def _mapping_items(mapping) -> list:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # An ``items()`` bomb raising a *BaseException* subclass used to
+        # An ``items()`` bomb raising a *BaseException* subclass can otherwise
         # sail past the ``except Exception`` here — planted as the
-        # ``session_epochs`` mapping it 500'd every login and cookie
-        # check through ``account_session_version``.
+        # ``session_epochs`` mapping it would otherwise trigger HTTP 500 on
+        # every login and cookie check through ``account_session_version``.
         try:
             return list(dict.items(mapping))
         except _CONTROL_FLOW:
@@ -194,15 +104,15 @@ def _mapping_items(mapping) -> list:
 def _iter_list(value) -> list:
     """Elements of a list, guarded against both bomb shapes at once.
 
-    Unbound ``list.__iter__`` (the modules rule) reads the C-level storage,
-    so a list-*subclass* ``__iter__`` bomb as ``accounts`` / ``resources``
-    yields its real elements instead of 500ing login.  But the same unbound
-    call is a *descriptor* that type-checks its operand, so a leftover whose
+    Unbound ``list.__iter__`` (the modules rule) reads the C-level storage, so
+    a list-*subclass* ``__iter__`` bomb as ``accounts`` / ``resources`` yields
+    its real elements instead of 500ing login. But the same unbound call is a
+    *descriptor* that type-checks its operand, so a malformed whose
     ``__class__`` property lies ``list`` — passing the ``_isinst`` gate one
     line up while its real type is not a list underneath — TypeError'd the
     call itself (``descriptor '__iter__' requires a 'list' object``) and rode
     that raise straight out of ``accounts`` / ``_account_rows``, 500ing every
-    login and session-cookie check through ``verify_session``.  The
+    login and session-cookie check through ``verify_session``. The
     ``_mapping_get`` / ``_mapping_items`` rule, which this reader never got:
     fail closed to an empty walk, so a value that only pretends to be a list
     is treated as no list at all rather than a server error.
@@ -218,38 +128,13 @@ def _iter_list(value) -> list:
 
 
 def _auth_cfg() -> dict:
-    """``settings.auth`` as a *plain* mapping — hostile subclasses laundered.
-
-    Bound ``.get`` on the config root / settings block used to detonate a
-    leftover dict-subclass ``.get`` bomb (see :func:`_mapping_get`), and the
-    block itself is rebuilt through unbound ``dict.items`` — the C-level
-    storage, same as ``config.settings_section`` — so every downstream
-    ``a.get(...)`` and ``or`` truth test in this module reads plain data.
-    Nested values (``session_epochs``, ``accounts`` rows) keep their own
-    guards.
-
-    The ``cfg()`` call is guarded (the ``config.settings_section`` /
-    ``jobs.maintenance_tasks`` union rule): a snapshot provider that raises
-    used to escape this helper and 500 GET /api/auth/status, login and every
-    cookie check while the guarded settings readers answered 200 over the
-    very same failure.
-
-    Keys are laundered to *exact* str: ``dict(auth)`` copied an exact-dict
-    source through the C level, which preserved a leftover str-*subclass*
-    key whose ``__eq__``/``__hash__`` raises — every later ``a.get("…")``
-    probe that landed on its hash slot then detonated the comparison from
-    inside a plain dict, 500ing login/status/cookie checks with no method
-    override left to bypass.  ``str.__str__`` reads the real text under the
-    override; non-str keys are junk for this block's string-keyed readers
-    and are dropped (``session_epochs``' own int keys live one level down,
-    untouched).
-    """
+    """``settings.auth`` as a *plain* mapping — hostile subclasses laundered."""
     try:
         root = cfg()
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A snapshot provider raising a *BaseException* subclass used to
+        # A snapshot provider raising a *BaseException* subclass can otherwise
         # sail past the ``except Exception`` here and 500 GET
         # /api/auth/status, login and every cookie check while the guarded
         # settings readers answered 200 over the very same failure.
@@ -312,11 +197,8 @@ def _epoch_count(raw) -> int:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # TypeError/ValueError/OverflowError for ordinary junk, plus a
-        # leftover ``__int__`` / ``__index__`` bomb — junk counts as 0.
-        # An ``__int__`` bomb raising a *BaseException* subclass used to
-        # sail past the ``except Exception`` here and 500 every login and
-        # cookie check through ``_session_epoch``.
+        # TypeError/ValueError/OverflowError for ordinary junk, plus a stale
+        # ``__int__`` / ``__index__`` bomb — junk counts as 0.
         return 0
     try:
         str(value)
@@ -328,11 +210,7 @@ def _epoch_count(raw) -> int:
 def _clean_epochs(raw) -> dict:
     """``session_epochs`` rows that YAML can re-dump, keyed by account name.
 
-    A leftover unrenderable-int epoch (or key) rode along untouched in every
-    auth write and ValueError'd ``yaml.safe_dump`` inside ``config.mutate`` --
-    setup, password changes and the TOTP epoch bump all 500'd on it.
-
-    Keys are normalised through :func:`_epoch_key`, so an int-keyed leftover
+    Keys are normalised through :func:`_epoch_key`, so an int-keyed malformed
     for a numeric account name folds onto its string spelling; when both
     spellings exist the *larger* counter wins, so neither copy can quietly
     un-revoke sessions the other had already revoked.
@@ -360,20 +238,11 @@ _DROP = object()
 def _renderable(value, depth: int = 0):
     """The auth-block subtree with unrenderable-int leftovers dropped.
 
-    ``_clean_epochs`` already pins ``session_epochs``, but a leftover
-    over-cap int *anywhere else* in ``settings.auth`` (a stray hand-edited
-    field, an explicit-key ``? 0x…`` mapping key, junk inside an accounts
-    row) still rode along in every auth write and ValueError'd
-    ``yaml.safe_dump`` inside ``config.mutate``.  ``_dump`` degrades that to
-    a coded 503, which meant: change-password and setup could never succeed
-    again, TOTP confirm enabled 2FA and then *lost the recovery codes* in a
-    503, and logout answered 200 while the epoch bump silently failed — the
-    "revoked" cookie stayed valid for its full 7-day TTL.
-
     Only ints past CPython's int->str digit cap are dropped: they cannot be
     re-serialized at all, so keeping them makes every future auth write
     fail.  Everything else (surrogates included — PyYAML escapes them) is
     preserved byte-for-byte.
+    
     """
     if depth > 32:
         return value
@@ -406,12 +275,8 @@ def _renderable(value, depth: int = 0):
 def _auth_block(data: dict) -> tuple[dict, dict]:
     """Ensure ``data['settings']['auth']`` are mappings before a mutate.
 
-    ``setdefault("settings", {})`` returns a pre-existing list, and
-    ``dict(settings.get("auth") or {})`` raises on ``auth: []``.  Password
-    setup and account writes used to 500 in both cases.
-
     The block is also passed through :func:`_renderable` so an over-cap int
-    leftover cannot poison ``yaml.safe_dump`` for every future auth write.
+    malformed cannot poison ``yaml.safe_dump`` for every future auth write.
     ``_clean_epochs`` runs first: it maps an unrenderable epoch *value* to 1
     (the account has logged out at least once), which the generic scrub must
     not pre-empt by dropping the row to 0.
@@ -432,30 +297,14 @@ def _auth_block(data: dict) -> tuple[dict, dict]:
 
 def _account_rows(auth_cfg: dict) -> list[dict]:
     # _isinst at list and row rank: a ``__class__``-property bomb planted as
-    # the accounts value (or one row) used to raise out of the bare
+    # the accounts value (or one row) can otherwise raise out of the bare
     # isinstance gates and 500 the account writers.
     rows = _mapping_get(auth_cfg, "accounts")
     if not _isinst(rows, list):
         return []
     out: list[dict] = []
-    # Unbound iteration + a laundered rebuild: a list-subclass __iter__
-    # bomb, or a row whose own keys()/__iter__ raises, costs itself only.
-    #
-    # Row *keys* are laundered to exact str, the :func:`_auth_cfg` rule this
-    # copy never got: ``dict(e)`` of an exact-dict row takes CPython's fast
-    # path — entries move over with their *cached* hashes, no ``__hash__`` /
-    # ``__eq__`` runs — so a leftover str-subclass key whose hash shadows
-    # ``"username"`` while its ``__eq__`` raises survived the copy intact.
-    # Every later plain ``row.get("username")`` probe that landed on its
-    # slot then detonated the comparison from inside the C-level lookup of
-    # an exact dict, with no method override left to bypass —
-    # ``set_account_password``'s accounts-list membership walk rode that
-    # raise straight out of POST /api/auth/change-password and the
-    # administrator reset endpoint as a raw 500.  ``str.__str__`` reads the
-    # real text underneath the override, so a bombed-but-clean key keeps
-    # its field; non-str keys (YAML int/bool spellings) pass through — they
-    # cannot shadow a string probe, and richcompare answers NotImplemented
-    # for them without consulting any override.
+    # Unbound iteration + a laundered rebuild: a list-subclass __iter__ bomb,
+    # or a row whose own keys()/__iter__ raises, costs itself only.
     for e in _iter_list(rows):
         if not _isinst(e, dict):
             continue
@@ -494,14 +343,7 @@ def _account_rows(auth_cfg: dict) -> list[dict]:
 
 
 def _utf8(text: str) -> bytes:
-    """UTF-8 bytes of *text*.  Lone surrogates must not 500 login or setup.
-
-    Unbound ``str.encode`` on an exact str (the json6 ``_utf8_text`` rule):
-    ``str(x)`` of a str *subclass* whose ``__str__`` returns itself keeps the
-    subclass, so the bound ``.encode`` dispatched into a leftover override —
-    a bomb there raised out of ``account_session_version`` past
-    ``verify_session``'s catch list and 500'd every cookie check.
-    """
+    """UTF-8 bytes of *text*.  Lone surrogates must not 500 login or setup."""
     value = text if isinstance(text, str) else str(text)
     if type(value) is not str:
         value = str.__str__(value)
@@ -516,27 +358,10 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 def _cfg_text(raw) -> str:
     """``str()`` of a config value that cannot 500 login / status / setup.
 
-    YAML hex (``0x…``) parses through ``int(x, 16)``, which CPython's
-    str↔int digit cap does not bound, so a leftover >4300-digit integer in
-    ``settings.auth`` loads fine and then ValueError'd ``str()`` — every
-    login attempt (``accounts()``), the unclaimed GET /api/auth/status
-    (``suggested_setup_username``) and ``setup_token_mode`` returned 500.
-
     Broad catch, not just ValueError (the ``backups._cfg_text`` rule): a
-    leftover int-subclass ``__str__`` bomb as a ``session_epochs`` key used
-    to raise past the digit-cap guard and 500 every login through
+    malformed int-subclass ``__str__`` bomb as a ``session_epochs`` key can
+    otherwise raise past the digit-cap guard and 500 every login through
     :func:`_session_epoch`.
-
-    Laundered to an *exact* str (the json6 ``panel_locale`` rule):
-    ``str(x)`` of a str subclass whose ``__str__`` returns itself keeps the
-    subclass, so every downstream bound dispatch reflected into leftover
-    overrides — ``.strip()`` in :func:`accounts` / :func:`_epoch_key` /
-    :func:`setup_token_mode`, ``.startswith`` in :func:`verify_password` /
-    :func:`verify_account_password`, ``in ROLES`` / ``not in ("",
-    "change-me")`` reflected ``__eq__``, and the resources walk — and one
-    such value planted anywhere in ``settings.auth`` 500'd GET
-    /api/auth/status, POST /api/auth/login and every session-cookie check
-    at once.
 
     Real str storage reads through *unbound* ``str.__str__`` (the jobs14
     ``_str_text`` rule, which this reader never got): the old dispatching
@@ -548,20 +373,21 @@ def _cfg_text(raw) -> str:
     unbound descriptor reads.  Real str data stays verbatim: no repr belt
     runs on this arm.
 
-    Only a type that renders *itself* may coerce (the jobs14 slot-probe
-    rule): the coercion arm ran ``str()`` on any leftover shape, and for a
-    type that never overrode ``__str__`` / ``__repr__`` the answer is the
-    default ``object.__repr__`` — ``<X object at 0x7f…>``, a raw heap
-    address — which rode verbatim into the *unauthenticated* GET
-    /api/auth/status suggested username, into GET /api/auth/accounts as an
-    account name and its resources, and into the POST /api/auth/login
-    response body.  The probe reads the real ``type(raw)`` slots, so a
-    flickering ``__class__`` property cannot steer it.  The address-regex
-    belt catches what the slot probe cannot see: a function / bound-method
-    leftover (C-level ``__repr__``) and an exception whose *message
-    object* renders a default repr (``RuntimeError(<X object at 0x…>)``).
-    Both scrubs run on the coercion arm only.
+    Only a type that renders *itself* may coerce (the jobs14 slot-probe rule):
+    the coercion arm ran ``str()`` on any malformed shape, and for a type that
+    never overrode ``__str__`` / ``__repr__`` the answer is the default
+    ``object.__repr__`` — ``<X object at 0x7f…>``, a raw heap address — which
+    rode verbatim into the *unauthenticated* GET /api/auth/status suggested
+    username, into GET /api/auth/accounts as an account name and its
+    resources, and into the POST /api/auth/login response body. The probe
+    reads the real ``type(raw)`` slots, so a flickering ``__class__`` property
+    cannot steer it. The address-regex belt catches what the slot probe cannot
+    see: a function / bound-malformed method (C-level ``__repr__``) and an
+    exception whose *message object* renders a default repr (``RuntimeError(<X
+    object at 0x…>)``). Both scrubs run on the coercion arm only.
     """
+    if type(raw) is str:
+        return raw
     if _real(raw, str):
         try:
             return str.__str__(raw)
@@ -584,21 +410,18 @@ def _cfg_text(raw) -> str:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A ``__str__`` bomb raising a *BaseException* subclass used to
-        # sail past the broad-but-Exception catch here — one such value on
-        # the stored hash slot 500'd status/login/cookie checks at once.
+        # A ``__str__`` bomb raising a *BaseException* subclass can otherwise
+        # sail past the broad-but-Exception catch here — one such value on the
+        # stored hash slot would otherwise trigger HTTP 500 on
+        # status/login/cookie checks at once.
         return ""
     return "" if _ADDR_REPR_RE.search(text) else text
 
 
 def _utf8_ok(text: str) -> bool:
-    """False for leftover YAML ``\\ud800`` — Starlette's JSON encoder rejects it.
-
-    Unbound ``str.encode`` + broad catch: a str-subclass ``encode`` bomb
-    used to raise past the UnicodeEncodeError-only catch.  The unbound call
-    reads the real text underneath the override, so a bombed-but-clean name
-    still answers True; anything else unanswerable fails closed to False.
-    """
+    """False when *text* cannot encode as strict UTF-8."""
+    if type(text) is str and text.isascii():
+        return True
     try:
         str.encode(text, "utf-8")
         return True
@@ -618,10 +441,6 @@ def constant_time_equals(supplied: str | None, expected: str | None) -> bool:
     an unhandled 500 on *every* protected endpoint -- reachable without any
     credential.  Comparing the UTF-8 encodings keeps the timing property and
     accepts arbitrary input, so a malformed value is a plain auth failure.
-
-    JSON bodies can also carry an unpaired surrogate (``\\ud800``).  Strict
-    UTF-8 encoding of that raises UnicodeEncodeError, which is a ValueError
-    and used to 500 ``/api/auth/setup`` instead of rejecting the token.
     """
     if supplied is None or expected is None:
         return False
@@ -657,11 +476,11 @@ def accounts() -> dict[str, dict]:
     a = _auth_cfg()
     out: dict[str, dict] = {}
 
-    # _pick, not ``or``: a leftover value whose ``__bool__`` raises used to
-    # detonate the truth test and 500 every login and cookie check.
+    # _pick, not ``or``: a malformed value whose ``__bool__`` raises can
+    # otherwise detonate the truth test and 500 every login and cookie check.
     legacy_name = _cfg_text(_pick(a.get("username"), "admin")).strip() or "admin"
     if not _utf8_ok(legacy_name):
-        # Lone-surrogate leftover: keep the hash under the default name so
+        # Lone-malformed surrogate: keep the hash under the default name so
         # setup/status can still JSON-encode a suggested username.
         legacy_name = "admin"
     legacy_hash = _cfg_text(_pick(a.get("password_hash"), _pick(a.get("password"), "")))
@@ -677,10 +496,10 @@ def accounts() -> dict[str, dict]:
     if not _isinst(rows, list):
         rows = []
     # _iter_list / _mapping_get / _pick / _isinst: a list-subclass
-    # ``__iter__`` bomb as the accounts list, a dict-subclass ``.get`` bomb
-    # as one row, a ``__bool__`` bomb in any field and a ``__class__``-
-    # property bomb at list/row/resources rank each used to 500 every login
-    # instead of costing (at most) the one poisoned row.
+    # ``__iter__`` bomb as the accounts list, a dict-subclass ``.get`` bomb as
+    # one row, a ``__bool__`` bomb in any field and a ``__class__``- property
+    # bomb at list/row/resources rank each can otherwise trigger HTTP 500
+    # every login instead of costing (at most) the one poisoned row.
     for raw in _iter_list(rows):
         if not _isinst(raw, dict):
             continue
@@ -691,10 +510,14 @@ def accounts() -> dict[str, dict]:
         if role not in ROLES:
             role = ROLE_MEMBER
         raw_res = _mapping_get(raw, "resources")
-        resources = [
-            _cfg_text(r) for r in _iter_list(raw_res)
-            if _cfg_text(r).strip() and _utf8_ok(_cfg_text(r))
-        ] if _isinst(raw_res, list) else []
+        if _isinst(raw_res, list):
+            resources = []
+            for r in _iter_list(raw_res):
+                res_text = _cfg_text(r)
+                if res_text.strip() and _utf8_ok(res_text):
+                    resources.append(res_text)
+        else:
+            resources = []
         # An explicit entry wins over the legacy pair for the same name, so
         # promoting the admin into the accounts list is a safe migration.
         out[name] = {
@@ -707,20 +530,21 @@ def accounts() -> dict[str, dict]:
     return out
 
 
-def account(username: str | None) -> dict | None:
+def account(username: str | None, *, _accts: dict[str, dict] | None = None) -> dict | None:
     """The account record for *username*, or None when no such account exists."""
     if not username:
         return None
-    return accounts().get(str(username))
+    table = accounts() if _accts is None else _accts
+    return table.get(str(username))
 
 
-def role_of(username: str | None) -> str:
+def role_of(username: str | None, *, _accts: dict[str, dict] | None = None) -> str:
     """Role for *username*; ``member`` for anything unrecognised.
 
     Defaulting to the least-privileged role means a lookup miss cannot hand out
     administrative access.
     """
-    acct = account(username)
+    acct = account(username, _accts=_accts)
     if not acct:
         return ROLE_MEMBER
     return str(acct.get("role") or ROLE_MEMBER)
@@ -758,12 +582,7 @@ def may_use_resource(username: str | None, resource: str | None) -> bool:
 
 
 def _auth_is_claimed(auth_cfg: dict) -> bool:
-    """Whether this auth mapping already has a usable credential.
-
-    _mapping_get / _truthy / _pick: a ``.get`` or ``__bool__`` bomb here
-    used to 500 the unauthenticated GET /api/auth/status.  A junk bomb
-    value reads as "no credential", same as any other unusable leftover.
-    """
+    """Whether this auth mapping already has a usable credential."""
     if not _isinst(auth_cfg, dict):
         return False
     if _truthy(_mapping_get(auth_cfg, "password_hash")):
@@ -792,27 +611,11 @@ def auth_enabled() -> bool:
     return not setup_required()
 
 
-def _drop_leftover_nonfile(path: Path) -> None:
-    """Unlink a leftover directory/socket occupying a token path."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    except OSError:
-        return
-    if stat.S_ISREG(st.st_mode):
-        return
-    try:
-        if stat.S_ISDIR(st.st_mode):
-            os.rmdir(path)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
+_drop_leftover_nonfile = secure_io.drop_leftover_nonfile
 
 
 def _read_capped_bytes(path: Path, cap: int) -> bytes:
-    """Read at most *cap* bytes.  Leftover multi-MB secrets used to OOM login."""
+    """Read at most *cap* bytes. multi-MB secrets can otherwise OOM login."""
     with path.open("rb") as fh:
         data = fh.read(cap + 1)
     if not data or len(data) > cap:
@@ -821,10 +624,7 @@ def _read_capped_bytes(path: Path, cap: int) -> bytes:
 
 
 #: Process-local values for token paths that cannot be persisted (read-only
-#: data/, a leftover file squatting the directory).  Same rationale as the
-#: ``_secret_cache`` fallback: the value handed out by one call must be the
-#: value a later call in this process compares against, or the disclosed
-#: setup token could never complete a claim.
+#: data/, a stale file squatting the directory).
 _token_fallbacks: dict[str, str] = {}
 _token_cache_lock = threading.Lock()
 #: path -> (mtime_ns, size, ino, value) — avoids opening & chmod'ing
@@ -848,20 +648,7 @@ def _remember_token(path: Path, value: str) -> None:
 
 
 def _persistent_token(path: Path) -> str:
-    """Read or atomically create a mode-0600 random bearer token.
-
-    Every branch degrades instead of raising: this helper sits behind
-    GET /api/auth/setup-token, POST /api/auth/setup and — through the
-    menu-bar local-client check inside ``require_auth`` — every protected
-    route a direct-loopback client calls with that header.  A read-only
-    ``data/`` directory (PermissionError out of the exclusive create) or a
-    leftover regular *file* squatting ``data/`` itself (FileExistsError out
-    of ``mkdir``) used to raise raw OSError out of all of them — a 500 on
-    the first-run claim, exactly like the shapes ``_secret()`` one screen
-    down already degrades.  When the token cannot be persisted, a
-    process-local value is minted and cached per path so the flow still
-    answers; it simply does not survive a restart.
-    """
+    """Read or atomically create a mode-0600 random bearer token."""
     key = str(path)
     try:
         st = os.lstat(path)
@@ -905,8 +692,8 @@ def _persistent_token(path: Path) -> str:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
-        # A leftover regular file squatting data/ raises FileExistsError
-        # (an OSError) out of mkdir even with exist_ok=True.
+        # A stale regular file squatting data/ raises FileExistsError (an
+        # OSError) out of mkdir even with exist_ok=True.
         pass
     # Reuse the process-local value for this path before minting another:
     # a second call must agree with what the first one already handed out.
@@ -927,9 +714,9 @@ def _persistent_token(path: Path) -> str:
                 _remember_token(path, existing)
             return existing
         except (OSError, UnicodeDecodeError):
-            # Unreadable leftover that also refuses to unlink (read-only
-            # parent): remember the minted value so the next call answers
-            # the same token instead of a fresh mismatch.
+            # Unreadable malformed value that also refuses to unlink
+            # (read-only parent): remember the minted value so the next call
+            # answers the same token instead of a fresh mismatch.
             _token_fallbacks[str(path)] = value
             return value
     except OSError:
@@ -977,8 +764,9 @@ def setup_token() -> str:
 
 
 def setup_token_mode() -> str:
-    # _pick, not ``or``: a leftover ``__bool__``-bomb value here 500'd the
-    # unauthenticated GET /api/auth/status through setup_token_required().
+    # _pick, not ``or``: a malformed ``__bool__``-bomb value here would
+    # otherwise trigger HTTP 500 on the unauthenticated GET /api/auth/status
+    # through setup_token_required().
     mode = _cfg_text(_pick(_auth_cfg().get("setup_token_mode"), "auto")).strip().lower()
     return mode if mode in SETUP_TOKEN_MODES else "auto"
 
@@ -1174,16 +962,16 @@ def setup_token_required(request: Request | None = None) -> bool:
 def consume_setup_token() -> None:
     """Remove the bootstrap secret after credentials are established.
 
-    Runs *after* :func:`set_password` has already committed the credential,
-    so a raise here is the worst possible shape: the panel is claimed, the
+    Runs *after* :func:`set_password` has already committed the credential, so
+    a raise here is the worst possible shape: the panel is claimed, the
     administrator exists, and POST /api/auth/setup answers 500 without ever
     setting the session cookie — the operator sees a failed claim on an
-    installation that is no longer claimable.  A read-only ``data/`` makes
-    ``unlink`` raise PermissionError, and a leftover directory occupying the
-    path raises IsADirectoryError/EPERM; both are OSError.  The token is a
-    one-time value whose window has closed either way (``setup_required()``
-    is now False, so :func:`complete_setup` refuses every later claim), so
-    failing to delete it must not cost the response.
+    installation that is no longer claimable. A read-only ``data/`` makes
+    ``unlink`` raise PermissionError, and a stale directory occupying the path
+    raises IsADirectoryError/EPERM; both are OSError. The token is a one-time
+    value whose window has closed either way (``setup_required()`` is now
+    False, so :func:`complete_setup` refuses every later claim), so failing to
+    delete it must not cost the response.
     """
     try:
         SETUP_TOKEN_FILE.unlink()
@@ -1235,13 +1023,7 @@ def local_client_token() -> str:
 
 
 def local_client_authenticated(request: Request) -> bool:
-    """Menu-bar token is only valid from a direct loopback hop.
-
-    Cloudflare Tunnel and nginx terminate on 127.0.0.1, so TCP-peer
-    loopback plus a copied ``.local-client-token`` used to unlock
-    ``POST /api/action`` for a tunneled visitor.  Same bar as the
-    setup-token path: proxy-hint headers or a public Host fail closed.
-    """
+    """Menu-bar token is only valid from a direct loopback hop."""
     supplied = request.headers.get(LOCAL_TOKEN_HEADER, "")
     return (
         is_direct_loopback(request)
@@ -1439,13 +1221,8 @@ def _valid_username(name: str) -> bool:
 
 
 def _clean_resources(resources) -> list[str]:
-    """Resource ids that Starlette can JSON-encode.  Leftover inf / ``\\ud800`` 500'd create.
-
-    ``_isinst`` + ``_iter_list``, not a bare ``isinstance``/walk: a leftover
-    mapping, a list-subclass ``__iter__`` bomb, or a ``__class__``-property
-    impostor as the grants list used to 500 PUT/POST on the Users panel
-    instead of failing closed to no grants.  One unanswerable id costs only
-    itself.
+    """Resource ids that Starlette can JSON-encode. Malformed inf / ``\\ud800`` would
+    otherwise trigger HTTP 500 on create.
     """
     if not _isinst(resources, list):
         return []
@@ -1546,8 +1323,9 @@ def set_account_password(username: str, password: str) -> None:
         raise ValueError("password_too_short")
     # The bare ``.get`` is sound only because ``_account_rows`` launders row
     # keys to exact str: this walk reads the *snapshot* (``_auth_cfg()``),
-    # where a leftover hash-shadowing row key used to detonate the lookup
-    # and 500 the password-change routes (see the laundering note there).
+    # where a malformed hash-shadowing row key can otherwise detonate the
+    # lookup and 500 the password-change routes (see the laundering note
+    # there).
     in_accounts_list = any(
         _cfg_text(_pick(raw.get("username"), "")).strip() == name
         for raw in _account_rows(_auth_cfg())
@@ -1608,7 +1386,7 @@ _secret_cache: tuple[str, int, bytes] | None = None
 
 
 def _secret() -> bytes:
-    """32-byte HMAC key.  A leftover directory or unreadable file must not 500."""
+    """32-byte HMAC key. A stale directory or unreadable file must not 500."""
     global _secret_cache
     path = SECRET_FILE
     try:
@@ -1640,9 +1418,9 @@ def _secret() -> bytes:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
-    # Reuse a process-local fallback for this path: leftover huge/unreadable
-    # files take FileExistsError after unlink, and minting a new key here
-    # used to make create_session then verify_session disagree.
+    # Reuse a process-local fallback for this path: huge/unreadable files take
+    # FileExistsError after unlink, and minting a new key here can otherwise
+    # make create_session then verify_session disagree.
     cached = _secret_cache
     if cached and cached[0] == str(path):
         return cached[2]
@@ -1663,9 +1441,8 @@ def _secret() -> bytes:
             pass
     except OSError:
         pass
-    # Leftover directory / no permission: process-local key so login/status
-    # stay up; cookies issued this way last until restart.  Cache against the
-    # leftover node's mtime so create_session then verify_session agree.
+    # Stale directory / no permission: process-local key so login/status stay
+    # up; cookies issued this way last until restart.
     try:
         mtime = os.stat(path).st_mtime_ns
     except OSError:
@@ -1677,25 +1454,17 @@ def _secret() -> bytes:
 def _session_epoch(username: str) -> int:
     """Per-account logout counter.  Bumping it invalidates that account's
     outstanding tokens without a server-side session store.
-
-    Matches on the *normalised* key, not ``epochs.get(username)``: a YAML
-    round-trip stores a numeric account name as an int key (``2024: 5``) and
-    the strict string lookup read 0 for it, so logout-everywhere silently
-    stopped revoking that account's tokens.  When both spellings exist the
-    larger counter wins, same rule as :func:`_clean_epochs`.  A leftover
-    hex int past the digit cap reads as 1 via :func:`_epoch_count` — it
-    used to 500 the f-string in ``account_session_version`` on every login
-    and pending-TOTP token.
     """
     # _isinst: a ``__class__``-property bomb planted as the whole
-    # session_epochs mapping used to raise out of the bare isinstance here.
+    # session_epochs mapping can otherwise raise out of the bare isinstance
+    # here.
     epochs = _auth_cfg().get("session_epochs")
     if not _isinst(epochs, dict):
         return 0
     target = str(username)
     # _mapping_items, not epochs.items(): a dict-subclass ``items()`` bomb
-    # planted as this mapping used to 500 every login and cookie check via
-    # account_session_version.
+    # planted as this mapping can otherwise trigger HTTP 500 every login and
+    # cookie check via account_session_version.
     matches = [
         _epoch_count(v) for k, v in _mapping_items(epochs) if _epoch_key(k) == target
     ]
@@ -1703,29 +1472,22 @@ def _session_epoch(username: str) -> int:
 
 
 def bump_session_epoch(username: str) -> None:
-    """Revoke every existing session for *username* (logout-everywhere).
-
-    A stateless HMAC token cannot be individually revoked, so "logout" used to
-    only drop the cookie — a captured token stayed valid for its full 7-day
-    TTL.  Folding this counter into the signed version means one increment
-    invalidates all of the account's tokens at once, which is what logout now
-    does.
-    """
+    """Revoke every existing session for *username* (logout-everywhere)."""
     def apply(data: dict) -> None:
         # _auth_block, not a hand-rolled copy: it pins session_epochs through
         # _clean_epochs *and* drops over-cap int leftovers elsewhere in the
-        # block, which used to ValueError yaml.safe_dump here — logout
+        # block, which can otherwise ValueError yaml.safe_dump here — logout
         # answered 200 while this revocation was silently lost, and TOTP
         # confirm 503'd after 2FA was already enabled.
         settings, auth = _auth_block(data)
         epochs = _clean_epochs(auth.get("session_epochs"))
         # The normalised (str-probed) counter, not raw_epochs.get(username):
-        # an int-keyed leftover for a numeric account name was invisible to
+        # an int-keyed malformed for a numeric account name was invisible to
         # the strict lookup, so the bump wrote a *lower* string-keyed copy
-        # beside it and the revocation the counter recorded was lost.  An
-        # unrenderable leftover reads back as 1 (_epoch_count), so the bump
-        # lands past it — yaml.safe_dump of the huge int used to 500 TOTP
-        # confirm before _clean_epochs pinned it.
+        # beside it and the revocation the counter recorded was lost. An
+        # unrenderable malformed reads back as 1 (_epoch_count), so the bump
+        # lands past it — yaml.safe_dump of the huge int can otherwise trigger
+        # HTTP 500 TOTP confirm before _clean_epochs pinned it.
         nxt = epochs.get(str(username), 0) + 1
         try:
             str(nxt)
@@ -1738,7 +1500,7 @@ def bump_session_epoch(username: str) -> None:
     config_mutate(apply)
 
 
-def account_session_version(username: str) -> str:
+def account_session_version(username: str, *, _accts: dict[str, dict] | None = None) -> str:
     """Version stamp tying a session to one account's current credential.
 
     Per account, not global: with a single shared stamp, rotating the admin
@@ -1750,7 +1512,8 @@ def account_session_version(username: str) -> str:
     The logout epoch is appended only once it is non-zero, so cookies issued
     before the first logout on an upgraded install keep verifying unchanged.
     """
-    acct = accounts().get(username) or {}
+    table = accounts() if _accts is None else _accts
+    acct = table.get(username) or {}
     basis = str(acct.get("password_hash") or "legacy")
     epoch = _session_epoch(username)
     if epoch:
@@ -1790,7 +1553,9 @@ def _split_signed(raw: bytes) -> tuple[bytes, bytes] | None:
 
 
 def _now() -> int:
-    """Finite unix timestamp. Leftover ``time.time() = inf`` OverflowError'd login."""
+    """Finite unix timestamp. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on login.
+    """
     try:
         return int(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -1804,50 +1569,66 @@ def create_session(username: str) -> str:
     return base64.urlsafe_b64encode(payload + b"." + sig).decode().rstrip("=")
 
 
-def verify_session(token: str | None) -> bool:
+def _verify_session_user(token: str | None) -> tuple[bool, str]:
     if not token:
-        return False
+        return False, ""
     try:
         split = _split_signed(_b64decode(token))
         if split is None:
-            return False
+            return False, ""
         payload, sig = split
         if not hmac.compare_digest(sig, hmac.new(_secret(), payload, hashlib.sha256).digest()):
-            return False
+            return False, ""
         username, exp_s, version = _parse_session_payload(
             payload.decode("utf-8", "surrogatepass")
         )
-        # Membership in the account registry, not equality with one name: that
-        # comparison is what made a second account impossible.  An unknown name
-        # still has no account and so still has no version to match.
-        if username not in accounts():
-            return False
-        # constant_time_equals: hmac.compare_digest on str TypeErrors a
-        # leftover non-ASCII version field and 500'd every cookie check.
-        return int(exp_s) > time.time() and constant_time_equals(
-            version, account_session_version(username)
+        accts = accounts()
+        if username not in accts:
+            return False, ""
+        ok = int(exp_s) > time.time() and constant_time_equals(
+            version, account_session_version(username, _accts=accts)
         )
+        return (True, username) if ok else (False, "")
     except (ValueError, UnicodeDecodeError, TypeError, OSError, OverflowError):
-        return False
+        return False, ""
+
+
+def verify_session(token: str | None) -> bool:
+    return _verify_session_user(token)[0]
+
+
+_ORIG_VERIFY_SESSION = verify_session
+
+
+def _request_session_entry(request: Request, token: str | None) -> tuple[bool, str]:
+    """Memoize ``(verified, username)`` on *request.state* for the request lifetime."""
+    def _eval() -> tuple[bool, str]:
+        if verify_session is not _ORIG_VERIFY_SESSION:
+            return bool(verify_session(token)), ""
+        return _verify_session_user(token)
+
+    try:
+        state = request.state
+    except Exception:
+        return _eval()
+    if state is not None and type(state).__name__ == "State":
+        cached = getattr(state, "_serverhub_session_cache", None)
+        if isinstance(cached, tuple) and len(cached) >= 2 and cached[0] == token:
+            ok = bool(cached[1])
+            if len(cached) == 3:
+                return ok, cached[2]
+        ok, username = _eval()
+        try:
+            state._serverhub_session_cache = (token, ok, username)
+        except Exception:
+            pass
+        return ok, username
+    return _eval()
 
 
 def _request_session_verified(request: Request, token: str | None) -> bool:
     """Memoize session verification on *request.state* for the duration of one request."""
-    try:
-        state = request.state
-    except Exception:
-        return verify_session(token)
-    if state is not None and type(state).__name__ == "State":
-        cached = getattr(state, "_serverhub_session_cache", None)
-        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == token:
-            return bool(cached[1])
-        ok = verify_session(token)
-        try:
-            state._serverhub_session_cache = (token, ok)
-        except Exception:
-            pass
-        return ok
-    return verify_session(token)
+    return _request_session_entry(request, token)[0]
 
 
 def browser_authenticated(request: Request) -> bool:
@@ -1901,11 +1682,12 @@ def pending_totp_username(token: str | None) -> str:
         # Right-split, same reasoning as _parse_session_payload: exp and
         # version never contain "|", a username theoretically may.
         username, exp_s, version = rest.rsplit("|", 2)
-        if username not in accounts():
+        accts = accounts()
+        if username not in accts:
             return ""
         if int(exp_s) <= time.time():
             return ""
-        if not constant_time_equals(version, account_session_version(username)):
+        if not constant_time_equals(version, account_session_version(username, _accts=accts)):
             return ""
         return username
     except (ValueError, UnicodeDecodeError, TypeError, OSError, OverflowError):
@@ -1947,7 +1729,11 @@ def request_username(request: Request) -> str:
     per-account state.
     """
     token = request.cookies.get(COOKIE_NAME)
-    if _request_session_verified(request, token):
+    if _ORIG_VERIFY_SESSION is verify_session:
+        ok, username = _request_session_entry(request, token)
+        if not ok:
+            username = ""
+    elif _request_session_verified(request, token):
         try:
             split = _split_signed(_b64decode(token))
             username = (
@@ -2097,7 +1883,7 @@ def _route_has_own_admin_guard(request: Request) -> bool:
     if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
         return False
     path = request.url.path.rstrip("/") or "/"
-    return path.startswith("/api/shares/") or path.startswith("/api/launcher/")
+    return path.startswith(("/api/shares/", "/api/launcher/"))
 
 
 def require_auth(

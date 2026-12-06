@@ -69,7 +69,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { getAuthAudit } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, jsonText, recGet } from '../lib/finite'
@@ -82,7 +82,7 @@ const toast = inject('toast')
 const { t } = injectI18n()
 const { auditOutcome } = enumLabels(t)
 
-const entries = ref([])
+const entries = shallowRef([])
 const maxRetained = ref(0)
 // Without this the page rendered "no audit records" for the whole first request:
 // `!entries.length` cannot tell "not fetched yet" from "fetched, and empty".
@@ -146,8 +146,8 @@ function fmt(ts) {
     // "+08:00", and a strict parser answers Invalid Date for the former.
     const text = typeof ts === 'string' ? ts.replace(/([+-]\d{2})(\d{2})$/, '$1:$2') : ts
     const d = new Date(text)
-    // Invalid leftover values (Infinity, NaN, junk strings) used to be returned
-    // verbatim, so the time column printed the word "Infinity".
+    // Reject non-finite or unparseable timestamps cleanly instead of printing
+    // invalid date strings.
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleString()
   } catch {
     return ''

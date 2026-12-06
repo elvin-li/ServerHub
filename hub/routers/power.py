@@ -6,20 +6,10 @@ from pydantic import BaseModel
 
 from hub import audit, auth, power_svc, shares_svc
 from hub.errors import api_error
+from hub import _safe
 
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 router = APIRouter(tags=["power"])
@@ -84,8 +74,8 @@ def _set_screen_sharing(request: Request, enabled: bool) -> dict:
     result = shares_svc.set_system_service("screen_sharing", enabled)
     # Same event and shape as the shares router's system-service toggle:
     # Screen Sharing is remote-desktop access to the whole machine, and this
-    # endpoint used to flip it without a trace while /api/system/services/…
-    # recorded the equivalent change.
+    # endpoint can otherwise flip it without a trace while
+    # /api/system/services/… recorded the equivalent change.
     audit.record(
         audit.SYSTEM_SHARING_CHANGED,
         username=auth.request_username(request),
@@ -94,18 +84,19 @@ def _set_screen_sharing(request: Request, enabled: bool) -> dict:
         outcome="success" if _isinst(result, dict) and result.get("ok") else "failure",
         service="screen_sharing",
     )
-    # Leftover None AttributeError'd enable/disable; leftover inf / ``\\ud800``
-    # in an ok payload 500'd Starlette's allow_nan=False encoder.
+    # Malformed None AttributeError'd enable/disable; malformed inf /
+    # ``\\ud800`` in an ok payload would otherwise trigger HTTP 500 on
+    # Starlette's allow_nan=False encoder.
     if not _isinst(result, dict):
         raise api_error("shares.operation_failed")
     if result.get("ok"):
         cleaned = power_svc._jsonable(result)
         return cleaned if _isinst(cleaned, dict) else {"ok": True}
-    # A bare str() still crashed this failure path: a leftover over-cap int
-    # error raised CPython's int->str digit-cap ValueError and a recursive
-    # ``__str__`` raised RecursionError — both answered a raw uncoded 500
-    # one branch below the already-sanitized ok path.  _as_text also lets a
-    # leftover bytes ``b"cancelled"`` match its coded 409 instead of turning
+    # A bare str() still crashed this failure path: a stale over-cap int error
+    # raised CPython's int->str digit-cap ValueError and a recursive
+    # ``__str__`` raised RecursionError — both answered a raw uncoded 500 one
+    # branch below the already-sanitized ok path. _as_text also lets a
+    # malformed bytes ``b"cancelled"`` match its coded 409 instead of turning
     # into the repr ``"b'cancelled'"``.
     error = power_svc._as_text(result.get("error") or "failed").strip() or "failed"
     code = {

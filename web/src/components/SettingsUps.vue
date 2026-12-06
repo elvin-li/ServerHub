@@ -8,10 +8,8 @@
   <div class="card">
     <h2 class="section-title" style="margin-top:0">{{ t('settings.ups_alerts') }}</h2>
     <p class="hint" style="margin-top:0">{{ t('settings.ups_alerts_hint') }}</p>
-    <!-- Not gated on !upsInfo: on a *re*-load failure the previously
-         fetched status and form are still the best information available,
-         so the banner renders above them instead of the failure being
-         toast-only — the LoadFailure contract (Containers, Alerts, Users).
+    <!-- Not gated on !upsInfo: on a reload failure the already fetched status and
+         form stay visible under the banner (the LoadFailure contract).
          A failed first load still renders the banner alone. -->
     <LoadFailure v-if="upsError" :detail="upsError" :retry="loadUps" />
     <div class="form-grid" v-if="upsInfo">
@@ -418,8 +416,6 @@ onUnmounted(() => {
 .form-grid input[type=text],
 .form-grid input[type=password],
 .form-grid input[type=number] { width: 100%; }
-
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
 
 .ups-pick-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; flex-wrap: wrap; }
 

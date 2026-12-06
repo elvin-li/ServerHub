@@ -22,116 +22,35 @@ from typing import Any
 from urllib.parse import urlparse
 
 from hub.util import read_bytes_capped, sh, ttl_memo
+from hub import _safe
 
 LABEL = "com.elvin.wstunnel-wg-server"
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a snapshot (or value) whose ``__class__`` is a *raising
-    property* detonated the type gates themselves — a raw 500 on GET
-    /api/wireguard and GET /api/wireguard/settings (the wireguard_svc._isa
-    rule).  A real subclass still matches through the C-level type check.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__``/``__len__`` bomb."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status; a bomb reads as failure (the health9 rc rule).
-
-    :func:`local_ipv4s` does not own ``sh`` (tests and tooling patch it),
-    and an rc-subclass whose ``__eq__``/``__ne__`` raises used to detonate
-    the bare ``rc != 0`` probe — a raw 500 on GET /api/wireguard, GET
-    /api/wireguard/settings and /readiness through ``status()``'s
-    stale-restrict check.  ``int.__index__`` salvages the honest exit.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` so GET /api/wireguard cannot UTF-8 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _path_is_file(path) -> bool:
-    """``Path.is_file()`` re-raises EIO/ESTALE; that used to 500 GET /api/wireguard."""
+    """``Path.is_file()`` re-raises EIO/ESTALE; that can otherwise trigger HTTP 500
+    GET /api/wireguard.
+    """
     try:
         return Path(path).is_file()
     except (OSError, ValueError, TypeError):
         return False
 PLIST_PATH = Path("/Library/LaunchDaemons") / f"{LABEL}.plist"
-#: Leftover multi-MB wstunnel LaunchDaemon plist used to OOM GET /api/wireguard.
+#: Multi-MB wstunnel LaunchDaemon plist can otherwise OOM GET /api/wireguard.
 _PLIST_CAP = 256 * 1024
 DEFAULT_LISTEN = "ws://0.0.0.0:8444"
 LOG_OUT = "/var/log/wstunnel-wg-server.log"
@@ -227,7 +146,8 @@ def parse_process_table(text: str) -> dict[str, Any]:
         try:
             parsed["pid"] = int(pid_s)
         except (TypeError, ValueError, OverflowError):
-            # Leftover ``pid: .inf`` OverflowError'd GET /api/wireguard wstunnel.
+            # Malformed ``pid: .inf`` would otherwise raise OverflowError on
+            # GET /api/wireguard wstunnel.
             continue
         parsed["running"] = True
         try:
@@ -255,7 +175,8 @@ def read_plist(path: Path | None = None) -> dict[str, str]:
         # and a deeply-nested plist raises RecursionError — none of which the
         # old (OSError, InvalidFileException, ValueError, RecursionError)
         # tuple fully covered, so GET /api/wireguard, /api/wireguard/settings
-        # and /api/wireguard/readiness used to 500 on a half-written plist.
+        # and /api/wireguard/readiness can otherwise trigger HTTP 500 on a
+        # half-written plist.
         return {"listen": "", "restrict_to": ""}
     if not _isa(data, dict):
         return {"listen": "", "restrict_to": ""}
@@ -263,10 +184,11 @@ def read_plist(path: Path | None = None) -> dict[str, str]:
     if not _isa(argv, list):
         return {"listen": "", "restrict_to": ""}
     # _as_text, not str(): plistlib parses <integer>0x…</integer> through
-    # int(x, 16), which CPython's 4300-digit cap does not bound, so a leftover
-    # over-cap hex integer in the argv survived plistlib.loads and the bare
-    # str() here ValueError'd GET /api/wireguard, GET /api/wireguard/settings,
-    # GET /api/wireguard/readiness and GET /api/system/network.
+    # int(x, 16), which CPython's 4300-digit cap does not bound, so a
+    # malformed over-cap hex integer in the argv survived plistlib.loads and
+    # the bare str() here would otherwise raise ValueError on GET
+    # /api/wireguard, GET /api/wireguard/settings, GET
+    # /api/wireguard/readiness and GET /api/system/network.
     return parse_argv([_as_text(part) for part in argv])
 
 
@@ -398,8 +320,8 @@ def valid_restrict_to(value: str) -> bool:
     except ValueError:
         # The port here is split out of the raw value, not a bounded regex
         # capture: isdigit() passes a >4300-digit run (CPython's str->int cap)
-        # and superscripts, and the ValueError used to 500 PUT
-        # /api/wireguard/settings and POST /api/wireguard/remediate.
+        # and superscripts, and the ValueError can otherwise trigger HTTP 500
+        # PUT /api/wireguard/settings and POST /api/wireguard/remediate.
         return False
     host = restrict_host(raw)
     if not host:
@@ -481,12 +403,12 @@ def status(settings: dict | None = None) -> dict[str, Any]:
         except BaseException:
             cfg = {}
     # Laundered snapshot (the settings_section rule): this read does not own
-    # its provider — tests and tooling patch ``live`` — and a snapshot that
-    # is a dict *subclass* with a bombing ``.get`` used to raise out of the
+    # its provider — tests and tooling patch ``live`` — and a snapshot that is
+    # a dict *subclass* with a bombing ``.get`` can otherwise raise out of the
     # bare method calls below, a raw 500 on GET /api/wireguard, GET
-    # /api/wireguard/settings and /readiness.  ``dict(...)`` copies through
-    # the C-level storage; the values stay laundered individually below.
-    # _isa: a snapshot whose ``__class__`` is a raising property used to
+    # /api/wireguard/settings and /readiness. ``dict(...)`` copies through the
+    # C-level storage; the values stay laundered individually below. _isa: a
+    # snapshot whose ``__class__`` is a raising property can otherwise
     # detonate the shape gate itself.
     try:
         found = live()
@@ -503,27 +425,25 @@ def status(settings: dict | None = None) -> dict[str, Any]:
             found = {}
     else:
         found = {}
-    # _int_or_zero, not a bare ``int(... or 0)``: the ``or`` blank probe ran
-    # a leftover value's own ``__bool__``, and a raising one blew past the
-    # old arithmetic-trio except — the launder below degrades every bomb to
-    # 0 and already absorbs the over-cap int->str case.
+    # _int_or_zero, not a bare ``int(...
     listen_port = _int_or_zero(cfg.get("listen_port"))
     if not (0 <= listen_port <= 65535):
         # A YAML hex/octal int skips CPython's str->int digit cap, so an
-        # over-cap ``listen_port`` reached ``local_port`` here and ValueError'd
-        # ``json.dumps`` on GET /api/wireguard and the Network overview.
+        # over-cap ``listen_port`` reached ``local_port`` here and would
+        # otherwise raise ValueError on ``json.dumps`` on GET /api/wireguard
+        # and the Network overview.
         listen_port = 0
     # Launder-then-or (the wg9 ``found.get`` rule, on the *stored* side):
-    # ``cfg.get(...) or default`` ran a leftover value's own ``__bool__``
+    # ``cfg.get(...) or default`` ran a malformed value's own ``__bool__``
     # before the launder could absorb it.
     desired_listen = _as_text(cfg.get("wstunnel_listen")) or DEFAULT_LISTEN
     desired_restrict = _as_text(cfg.get("wstunnel_restrict_to")) or default_restrict_to(
         listen_port
     )
-    # _as_text straight on the stored value, no ``or ""`` first: the old
-    # blank probe reflected into a leftover value's own ``__bool__`` — a
-    # raw 500 on GET /api/wireguard and GET /api/wireguard/settings for a
-    # value the launder degrades to "" anyway.  Same for ``running`` and
+    # _as_text straight on the stored value, no ``or ""`` first: the old blank
+    # probe reflected into a malformed value's own ``__bool__`` — a raw 500 on
+    # GET /api/wireguard and GET /api/wireguard/settings for a value the
+    # launder degrades to "" anyway. Same for ``running`` and
     # ``binary``/``plist`` below (``_truthy``, launder-then-or).
     live_listen = _as_text(found.get("listen"))
     live_restrict = _as_text(found.get("restrict_to"))
@@ -546,10 +466,7 @@ def status(settings: dict | None = None) -> dict[str, Any]:
     stable = restrict_is_stable(restrict_to)
     stale = restrict_is_stale(restrict_to, addresses)
     # Default listen is always filled by settings(); it does not mean the
-    # operator turned this on.  A live process or an explicit public/restrict
-    # value does.  Laundered strings, not the raw snapshot values: the raw
-    # ``found.get(...)`` truthiness probes reflected into a leftover value's
-    # own ``__bool__`` and 500'd the read.
+    # operator turned this on.
     configured = bool(
         enabled
         or running
@@ -590,14 +507,7 @@ def status(settings: dict | None = None) -> dict[str, Any]:
 
 
 def _int_or_zero(value) -> int:
-    """Exact bounded int, or 0.
-
-    Base coercions plus a ``str()`` probe: the old bare ``int(value or 0)``
-    reflected into a leftover's own ``__bool__``/``__int__`` (raising past
-    the arithmetic-trio except), and passed a >4300-digit already-int
-    straight through to Starlette's ``json.dumps``, whose int->str digit cap
-    ValueError'd GET /api/wireguard one layer later.
-    """
+    """Exact bounded int, or 0."""
     try:
         if type(value) is bool:
             return int(value)
@@ -623,7 +533,7 @@ def _int_or_zero(value) -> int:
 
 def listener_row(snapshot: dict | None) -> dict[str, Any] | None:
     """A ports-tab row for a root wstunnel that ``lsof`` without sudo misses."""
-    # _isa: a snapshot whose ``__class__`` is a raising property detonated
+    # _isa: a snapshot whose ``__class__`` is a raising property would fail on
     # the bare shape gate itself.
     if not _isa(snapshot, dict):
         return None
@@ -637,9 +547,9 @@ def listener_row(snapshot: dict | None) -> dict[str, Any] | None:
         raise
     except BaseException:
         return None
-    # Unbound ``dict.get`` + laundered values: a dict-subclass snapshot with
-    # a bombing ``.get``, a listen value whose str-subclass methods raise
-    # under urlsplit, or an over-cap port used to raise out of this row
+    # Unbound ``dict.get`` + laundered values: a dict-subclass snapshot with a
+    # bombing ``.get``, a listen value whose str-subclass methods raise under
+    # urlsplit, or an over-cap port can otherwise raise out of this row
     # builder into the Network ports tab.
     port = _int_or_zero(dict.get(snapshot, "port"))
     listen = _as_text(dict.get(snapshot, "listen"))

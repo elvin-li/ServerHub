@@ -50,84 +50,24 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from hub import _safe
 
 log = logging.getLogger("serverhub.freshness")
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in :func:`configured_targets` and
-    :func:`check_freshness` — POST /api/alerts/check answered HTTP 500
-    instead of skipping the junk cell.  Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover types / lone surrogates so a stale-job row cannot 500."""
-    if value is None:
-        return ""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
 def _log_cell(value) -> str:
-    """A leftover-safe log fragment. ``logging`` itself calls ``isinstance``
-    on ``%r`` arguments, so a ``__class__`` bomb in ``log.warning(..., entry)``
-    used to 500 POST /api/alerts/check after the mapping gate already skipped.
+    """A malformed value-safe log fragment. ``logging`` itself calls ``isinstance``
+    on ``%r`` arguments, so a ``__class__`` bomb in ``log.warning(...,
+    entry)`` can otherwise trigger HTTP 500 POST /api/alerts/check after the
+    mapping gate already skipped.
     """
     try:
         return _utf8_text(type(value).__name__) or "<unrepr>"
@@ -189,8 +129,9 @@ def configured_targets(raw: list | None = None) -> tuple[Target, ...]:
         try:
             pattern = os.path.expanduser(_utf8_text(entry.get("pattern") or "").strip())
         except (TypeError, ValueError, RuntimeError, OSError):
-            # Path.home / expanduser RuntimeError when HOME is unset; leftover
-            # NUL is ValueError. Either used to 500 POST /api/alerts/check.
+            # Path.home / expanduser RuntimeError when HOME is unset;
+            # malformed NUL is ValueError. Either can otherwise trigger HTTP
+            # 500 POST /api/alerts/check.
             log.warning("freshness_targets: skipping malformed entry %s", _log_cell(entry))
             continue
         try:
@@ -275,7 +216,8 @@ def check_freshness(prev: dict, new_state: dict, now: int,
         try:
             now = int(time.time())
         except (TypeError, ValueError, OverflowError):
-            # Leftover ``time.time() = inf`` OverflowError'd POST /api/alerts/check.
+            # Malformed ``time.time() = inf`` would otherwise raise
+            # OverflowError on POST /api/alerts/check.
             now = 0
 
     last_fire = prev.get("_freshness_last")

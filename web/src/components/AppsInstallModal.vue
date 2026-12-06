@@ -188,18 +188,6 @@ useDismissable(() => true, () => emit('close'), panel)
   line-height: 1.4;
 }
 
-.notes {
-  font-size: 12px;
-  color: var(--txt);
-  background: color-mix(in srgb, var(--warn) 12%, var(--card));
-  border-left: 3px solid var(--warn);
-  padding: 8px 10px;
-  margin: 0 0 10px;
-  white-space: pre-wrap;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
 /* Red, not amber: elevated-access directives in a remote template deserve a
    louder tone than ordinary install notes. */
 
@@ -229,21 +217,6 @@ useDismissable(() => true, () => emit('close'), panel)
   font-weight: 700;
   margin: 2px 0;
   user-select: all;
-}
-
-.install-log {
-  margin-top: 12px;
-  max-height: 220px;
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--txt);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
 }
 
 .open-url {

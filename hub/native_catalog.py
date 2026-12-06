@@ -13,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-import re
 import shlex
 import shutil
 import threading
@@ -32,24 +31,20 @@ from hub.msg_i18n import text_keys
 # every install and uninstall goes through it.
 from hub.paths import BREW, user_home
 from hub.proc_cache import invalidate_processes, process_matches
-from hub.util import LazyPool, cached_snapshot, fan_out, launchctl_timeout_text, run_capped, sh
+from hub.util import LazyPool, brew_env as _brew_env_impl, cached_snapshot, fan_out, launchctl_timeout_text, run_capped, sh
+from hub import _safe
 
 _pool = LazyPool(3, "hub-native")
 
 
-def shutdown_executor() -> None:
-    _pool.shutdown()
-
-
 def _default_services_root() -> Path:
-    """Services tree under ``~/Services``.  ``Path.home()`` leftover must not 500 import."""
+    """Services tree under ``~/Services``. ``Path.home()`` stale must not 500 import."""
     home = user_home()
     return (home / "Services") if home is not None else Path("/var/empty/serverhub-services")
 
 
 SERVICES_ROOT = _default_services_root()
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 #: Install outcomes go to the panel's own log (~/Library/Logs/serverhub.err.log).
 #: An install that fails in a browser leaves no trace anywhere else: the response
@@ -85,153 +80,25 @@ CODES.setdefault(
 
 
 def _brew_env() -> dict:
-    env = dict(os.environ)
-    path = env.get("PATH", "")
-    for p in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
-        if p not in path:
-            path = p + ":" + path
-    env["PATH"] = path
-    env.setdefault("HOMEBREW_NO_AUTO_UPDATE", "1")
-    env.setdefault("HOMEBREW_NO_ANALYTICS", "1")
-    env.setdefault("HOMEBREW_NO_ENV_HINTS", "1")
-    return env
+    return _brew_env_impl(no_hints=True)
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` a leftover ``__class__``-property bomb cannot 500 through.
-
-    The catalog/docker_cli rule: CPython's ``isinstance`` reads the operand's
-    ``__class__`` whenever the real-type fast check misses, so a subprocess
-    leftover whose ``__class__`` is a raising property used to detonate
-    ``_as_text``'s bytes gate itself — straight out of the screen-sharing
-    install/uninstall probes and the filebrowser/homeassistant bootout scrub.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Subprocess leftovers (bytes/None/int/``\\ud800``) must not 500 native listing/install."""
-    decoded = None
-    if _isinst(value, (bytes, bytearray)):
-        # Unbound base decode: a leftover subclass ``.decode`` bomb cannot fire.
-        base = bytes if _isinst(value, bytes) else bytearray
-        try:
-            decoded = base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A *lying* ``__class__`` (claims bytes, is not): the unbound
-            # descriptor rejects the foreign operand.  A raise means "not
-            # really bytes" — render like any other object instead of 500ing
-            # the launchctl/brew output scrub (the modules9/json9 impostor
-            # class).
-            decoded = None
-    if decoded is not None:
-        text = decoded
-    elif _isinst(value, str):
-        text = value
-    elif value is None:
-        return ""
-    elif _isinst(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        if value != value or value in (float("inf"), float("-inf")):
-            return ""
-        text = str(value)
-    else:
-        try:
-            text = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    # Unbound base encode: a str subclass whose ``__str__`` returns self
-    # keeps its bound ``.encode`` bomb live (the modules5 unbound convention).
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text_finite
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; junk reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it — the
-    docker_cli / nfs_svc ``_rc_int`` rule), and every launchctl helper
-    compared the *rc* slot raw while ``_as_text`` laundered only the two
-    text streams:
-
-    * an rc-subclass whose ``__eq__`` / ``__ne__`` raises detonated the bare
-      ``rc == 0`` probes in ``_screen_sharing_on`` (a raw 500 on
-      POST /api/catalog/native-screen-sharing/install and /uninstall) and
-      the ``rc != 0`` / ``rc in (0, 3, 5)`` probes in ``_launchctl_unload``
-      (a raw 500 on POST /api/catalog/native-filebrowser/uninstall and
-      /native-homeassistant/uninstall);
-    * a >4300-digit int passed every comparison untouched and then
-      ValueError'd ``_launchctl_unload``'s ``f"exit {rc}"`` fallback and
-      ``_launchctl_load``'s ``f"bootstrap={…}"`` line past CPython's
-      int->str digit cap — the same routes, one step later.
-
-    ``int.__index__`` reads the real value underneath a subclass override;
-    a *lying* ``__class__`` impostor (claims int over no int storage)
-    TypeErrors on the unbound read and drops with the junk.  ``-255`` is no
-    honest exit status and is distinct from the ``-1`` timeout / not-found
-    sentinel, so junk can never be misread as a timeout, a vanished CLI, or
-    success.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        value = int.__index__(rc) if _isinst(rc, int) else int(rc)
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
-def _is_file(path: Path) -> bool:
-    try:
-        return path.is_file()
-    except OSError:
-        return False
+_is_file = _safe.safe_is_file
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
 def _is_symlink(path: Path) -> bool:
@@ -242,21 +109,22 @@ def _is_symlink(path: Path) -> bool:
 
 
 def _ensure_dir(path: Path) -> None:
-    """mkdir, or a coded 409 when a leftover file / symlink loop occupies *path*."""
+    """mkdir, or a coded 409 when a stale file / symlink loop occupies *path*."""
     try:
         path.mkdir(parents=True, exist_ok=True)
         if _is_dir(path):
             return
         raise OSError("not a directory")
     except OSError as exc:
-        # leftover ``str(exc)`` RecursionError used to 500 native FileBrowser / HA install.
+        # malformed ``str(exc)`` RecursionError can otherwise trigger HTTP 500
+        # native FileBrowser / HA install.
         raise api_error(
             "catalog.path_blocked", path=_as_text(path), detail=_as_text(exc)
         )
 
 
 def _resolved(path: Path) -> str:
-    """``Path.resolve`` raises RuntimeError on a leftover symlink loop."""
+    """``Path.resolve`` raises RuntimeError on a stale symlink loop."""
     try:
         return str(path.resolve())
     except (OSError, RuntimeError):
@@ -264,12 +132,7 @@ def _resolved(path: Path) -> str:
 
 
 def _which(name: str) -> str | None:
-    """Resolve a brew-installed CLI from known prefixes before PATH.
-
-    ``bin:`` install checks and filebrowser linking used to take the first
-    PATH hit, so a hijacked ``filebrowser`` would be reported as installed
-    and then copied into ~/Services.
-    """
+    """Resolve a brew-installed CLI from known prefixes before PATH."""
     if not name or "/" in name or "\\" in name or name.startswith("-"):
         return None
     for prefix in ("/opt/homebrew/bin", "/usr/local/bin"):
@@ -336,19 +199,7 @@ def _brew_list_installed() -> set[str]:
 
 
 def _installed_set(raw) -> set[str]:
-    """Laundered installed-package union for the ``pkg in inst`` probes.
-
-    This module does not own the brew snapshot the listing pool hands back
-    (tests and tooling patch ``_brew_list_installed``): a set whose
-    ``__bool__`` raises detonated the old ``... or set()`` fallback before a
-    single row was built, and a *hash-shadowing* member (same hash as a
-    catalog package name, raising ``__eq__``) detonated the C-level compare
-    inside ``pkg in inst`` — and because ``fan_out`` re-raises, either bomb
-    cost every native row of GET /api/catalog, not just itself.  Members are
-    rebuilt as exact strs (``_as_text`` reads the honest text underneath a
-    subclass override), so a bomb wrapper around a real package name still
-    answers that package.
-    """
+    """Laundered installed-package union for the ``pkg in inst`` probes."""
     if not _isinst(raw, (set, frozenset, list, tuple)):
         return set()
     try:
@@ -367,17 +218,7 @@ def _installed_set(raw) -> set[str]:
 
 
 def _service_states(rows) -> dict[str, str]:
-    """package -> lowercase status, laundered row by row.
-
-    The shared ``brew services list`` snapshot is another module's payload
-    (and a seam tests patch).  The old inline loop read it raw — a bare
-    ``isinstance`` (detonated by a ``__class__``-property bomb), a bound
-    ``s.get`` (a dict-subclass override), ``or`` truthiness on the name (a
-    ``__bool__`` bomb) and bare ``str()`` (a >4300-digit int is the digit-cap
-    ValueError) — so one poisoned row raised out of ``list_native_apps`` and
-    emptied the entire native half of GET /api/catalog while its honest
-    siblings were dropped with it.  Junk rows now cost only themselves.
-    """
+    """package -> lowercase status, laundered row by row."""
     states: dict[str, str] = {}
     if not _isinst(rows, (list, tuple)):
         return states
@@ -412,8 +253,8 @@ def _screen_sharing_on() -> bool:
         ["/bin/launchctl", "print", "system/com.apple.screensharing"],
         timeout=5,
     )
-    # _rc_int, not a bare compare: a leftover rc-subclass ``__eq__`` bomb
-    # used to detonate here, straight out of the screen-sharing install and
+    # _rc_int, not a bare compare: a malformed rc-subclass ``__eq__`` bomb can
+    # otherwise detonate here, straight out of the screen-sharing install and
     # uninstall routes (this probe runs after every enable/disable attempt).
     if _rc_int(rc) == 0 and "state = running" in _as_text(out):
         return True
@@ -434,13 +275,14 @@ NATIVE_APPS: list[dict[str, Any]] = [
         "category": "network",
         "tags": ["vpn", "wireguard", "native"],
         "featured": True,
-        # This entry used to be `brew_cask` / `package: wireguard`, which cannot
-        # install: `brew info --cask wireguard` answers "No Cask with this name
-        # exists".  Homebrew ships WireGuard only as formulae (wireguard-tools and
-        # wireguard-go); the official GUI client is a Mac App Store app, not a
-        # cask.  So every attempt to install this from the app store failed, and
-        # the check `app:WireGuard` never matched either, which left the entry
-        # permanently showing as not installed on a host where the tunnel worked.
+        # This entry can otherwise be `brew_cask` / `package: wireguard`,
+        # which cannot install: `brew info --cask wireguard` answers "No Cask
+        # with this name exists". Homebrew ships WireGuard only as formulae
+        # (wireguard-tools and wireguard-go); the official GUI client is a Mac
+        # App Store app, not a cask. So every attempt to install this from the
+        # app store failed, and the check `app:WireGuard` never matched
+        # either, which left the entry permanently showing as not installed on
+        # a host where the tunnel worked.
         "method": "brew_multi",
         "packages": ["wireguard-tools", "wireguard-go"],
         # bin:wg is the thing the panel actually needs; the brew: check keeps
@@ -959,9 +801,6 @@ def list_native_apps(force: bool = False) -> list[dict]:
             return fallback
 
     # `.result()` re-raises; a dead brew must not empty the Apps catalog.
-    # Laundered shapes, not bare ``or`` fallbacks: a snapshot whose
-    # ``__bool__`` raises used to detonate the truthiness probe itself, one
-    # step before the row loop — the same whole-half loss as a poisoned row.
     brew_inst = _installed_set(_result(f_installed, None))
     service_states = _service_states(_result(f_services, None))
     # The host is only ever consumed by _resolve_url, which launders it.
@@ -1042,20 +881,7 @@ def list_native_apps(force: bool = False) -> list[dict]:
 
 
 def _process_running(process_substr: str) -> bool:
-    """True if any process command line contains substr (best-effort).
-
-    The table comes from :mod:`hub.proc_cache`.  This used to take a pass-scoped
-    snapshot object, which was the right idea one scope too small: sharing one
-    `ps aux` across the catalog listing still left `/api/apps/managed` reading the
-    table twice, because cloudflared's liveness probe kept its own copy of this
-    same scan.  The cache is process-wide and short-lived, so a listing pass and
-    every other reader in     the same request now share one spawn.
-
-    Guarded: the table is another module's payload (and a seam tests patch).
-    A raising provider used to escape every ``probe`` in the listing pass —
-    and because ``fan_out`` re-raises, one bad scan emptied the whole native
-    half of GET /api/catalog instead of reading as "not running".
-    """
+    """True if any process command line contains substr (best-effort)."""
     try:
         return bool(process_matches(process_substr))
     except _CONTROL_FLOW:
@@ -1066,11 +892,6 @@ def _process_running(process_substr: str) -> bool:
 
 class _LaunchdSnapshot:
     """Marks a caller as walking a collection, rather than asking about one app.
-
-    The listing itself lives in :mod:`hub.launchd_cache` and is shared with
-    ``health_svc``, ``autostart_svc`` and ``immich_svc``, which each used to run
-    their own.  What survives here is the *distinction*, because it decides whether
-    a spawn is worth paying for:
 
     * Inside a listing, a label missing from the session is overwhelmingly a job
       that is simply not loaded, and there are dozens of them.  Asking launchd
@@ -1083,8 +904,9 @@ class _LaunchdSnapshot:
       probe, and one machine's worth of agreement between the two is not evidence
       that the listing can never miss a job.
 
-    ``launchctl list`` prints ``PID\\tStatus\\tLabel``, and a numeric pid in column
+    ``launchctl list`` prints ``PID\tStatus\tLabel``, and a numeric pid in column
     one means running -- which is exactly what ``state = running`` reports.
+    
     """
 
     __slots__ = ()
@@ -1126,7 +948,7 @@ def _launchd_or_process_running(
                 ["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"],
                 timeout=5,
             )
-            # _rc_int: a leftover rc bomb must read as "not running", not
+            # _rc_int: a malformed rc bomb must read as "not running", not
             # raise out of the Home Assistant install path.
             if _rc_int(rc) == 0 and "state = running" in _as_text(out):
                 return True
@@ -1134,7 +956,7 @@ def _launchd_or_process_running(
 
 
 def _port_list(raw) -> list:
-    # _isinst gates throughout: a leftover ``__class__``-property bomb must
+    # _isinst gates throughout: a malformed ``__class__``-property bomb must
     # answer False, not raise out of the listing.
     if _isinst(raw, list):
         try:
@@ -1159,10 +981,10 @@ def _port_list(raw) -> list:
         return []
     out = []
     for p in items:
-        # ``p == ""`` used to run first: an item whose ``__eq__`` raises
-        # detonated the loop and emptied the whole row's ports instead of
-        # costing only itself.  Identity/_isinst gates carry no ``__eq__``;
-        # the empty-string drop moved into the str arm below.
+        # ``p == ""`` can otherwise run first: an item whose ``__eq__`` raises
+        # would fail on the loop and emptied the whole row's ports instead of
+        # costing only itself. Identity/_isinst gates carry no ``__eq__``; the
+        # empty-string drop moved into the str arm below.
         if p is None or _isinst(p, bool):
             continue
         if _isinst(p, float) and type(p) is float and (
@@ -1182,7 +1004,7 @@ def _port_list(raw) -> list:
                 except BaseException:
                     continue
             try:
-                # Digit-cap probe: a leftover >4300-digit port renders
+                # Digit-cap probe: a malformed value >4300-digit port renders
                 # nowhere — ``str(port)`` in _resolve_url was the ValueError
                 # that emptied the native half of GET /api/catalog.
                 str(p)
@@ -1219,12 +1041,12 @@ def _port_list(raw) -> list:
 def _resolve_url(hint: str, host: str, ports: list) -> str:
     """Fill {{HOST}} / build http URL from first web port when hint empty."""
     # _isinst + unbound base encode, not the bare isinstance gate: a host
-    # whose ``__class__`` is a raising property detonated the gate itself,
-    # a host ``__bool__`` bomb detonated the truthiness probe, and a lying
+    # whose ``__class__`` is a raising property would fail on the gate itself,
+    # a host ``__bool__`` bomb would fail on the truthiness probe, and a lying
     # ``__class__`` impostor claiming str passed the old gate and blew
     # ``hint.replace`` — each emptied every native row of GET /api/catalog
-    # (fan_out re-raises).  Junk degrades to the same "localhost" the old
-    # gate answered for any non-str host.
+    # (fan_out re-raises). Junk degrades to the same "localhost" the old gate
+    # answered for any non-str host.
     if _isinst(host, str):
         try:
             host = str.encode(host, "utf-8", "replace").decode("utf-8")
@@ -1245,7 +1067,8 @@ def _resolve_url(hint: str, host: str, ports: list) -> str:
         except BaseException:
             hint = ""
     else:
-        # A mapping leftover used to raise on hint.replace and 500 the store.
+        # A mapping malformed can otherwise raise on hint.replace and 500 the
+        # store.
         hint = ""
     if hint:
         return (
@@ -1332,16 +1155,7 @@ def _brew_refuses_root(msg: str) -> bool:
 
 
 def _brew_vanished(result: dict) -> bool:
-    """Whether a ``_run`` result means the brew binary itself is gone.
-
-    ``run_capped`` reports a FileNotFoundError spawn as the exact sentinel
-    ``(-1, "not found")`` — never a real brew exit (the vms_svc / brew_svc /
-    hub.backups convention).  A brew that vanished between install_native's
-    up-front ``catalog.brew_missing`` gate and the spawn used to fall through
-    as an uncoded ``{ok: false, message: "not found"}`` the SPA cannot
-    translate.  A timeout keeps its own message ("command timed out") and a
-    genuine non-zero brew exit keeps its raw output — that is then the truth.
-    """
+    """Whether a ``_run`` result means the brew binary itself is gone."""
     return (
         result.get("rc") == -1
         and _as_text(result.get("message")).strip() == "not found"
@@ -1369,21 +1183,13 @@ def _run_brew(
 ) -> dict:
     """Run brew as the panel's own user, reporting sudo needs instead of hiding them.
 
-    There used to be a retry here that re-ran the whole brew command as root,
-    through `osascript ... with administrator privileges`.  It could never
-    succeed: Homebrew refuses to run as root outright, exempting only
-    `services`, `--prefix`, `setup-sandbox` and `as-console-user`
-    (Library/Homebrew/brew.sh: check-run-command-as-root).  So a pkg-based cask
-    install popped a password dialog -- on the Mac's own display, which nobody is
-    watching when the panel is driven from a phone -- waited up to 900 seconds for
-    it, and then failed with Homebrew's root warning as the error message.
-
     What actually needs root is the macOS package installer that brew invokes
     *internally*, not brew itself.  When the SPA supplies the operator's macOS
     administrator password (``X-Admin-Password``), we prime a sudo ticket with
     ``sudo -v`` and retry brew as the same user — brew's inner ``sudo installer``
     then reuses that ticket.  Without a password we answer ``password_required`` so
     the in-browser admin dialog can collect one and retry.
+    
     """
     from hub.macos_admin import admin_password_supplied, prime_sudo_ticket
 
@@ -1494,12 +1300,12 @@ def _write_launchagent(label: str, program_args: list[str], *,
         pl["StandardErrorPath"] = stderr
     if env:
         pl["EnvironmentVariables"] = env
-    # Merge over the plist already there for this label: a reinstall (the
-    # Home Assistant adopt path, a second FileBrowser install) used to rebuild
-    # it from scratch and drop keys the operator added by hand
-    # (ThrottleInterval, Nice, extra EnvironmentVariables).  Managed keys
-    # still win; a plist for another label, or one that does not parse, is
-    # replaced as before.
+    # Merge over the plist already there for this label: a reinstall (the Home
+    # Assistant adopt path, a second FileBrowser install) can otherwise
+    # rebuild it from scratch and drop keys the operator added by hand
+    # (ThrottleInterval, Nice, extra EnvironmentVariables). Managed keys still
+    # win; a plist for another label, or one that does not parse, is replaced
+    # as before.
     try:
         from hub.util import read_bytes_capped
         prior = plistlib.loads(read_bytes_capped(pl_path, 256 * 1024))
@@ -1518,9 +1324,9 @@ def _write_launchagent(label: str, program_args: list[str], *,
         pl_path.parent.mkdir(parents=True, exist_ok=True)
         secure_io.replace_bytes(pl_path, plistlib.dumps(pl))
     except OSError as exc:
-        # A leftover directory named <label>.plist used to IsADirectoryError
-        # and 500 native FileBrowser / Home Assistant install. leftover
-        # ``str(exc)`` RecursionError did the same on the write.
+        # A stale directory named <label>.plist can otherwise
+        # IsADirectoryError and 500 native FileBrowser / Home Assistant
+        # install.
         raise api_error(
             "catalog.plist_write_failed", label=label, detail=_as_text(exc)
         )
@@ -1541,10 +1347,10 @@ def _forget_host_state() -> None:
 def _launchctl_is_loaded(label: str) -> bool:
     from hub.paths import UID
     rc, out, _ = sh(["/bin/launchctl", "print", f"gui/{UID}/{label}"], timeout=5)
-    # _rc_int + _as_text: a leftover rc-subclass ``__eq__`` bomb and a
-    # stdout whose ``__bool__`` raises each used to detonate this probe —
-    # a raw 500 on the filebrowser / homeassistant uninstall routes, which
-    # ask it whether the bootout worked.
+    # _rc_int + _as_text: a malformed rc-subclass ``__eq__`` bomb and a stdout
+    # whose ``__bool__`` raises each can otherwise detonate this probe — a raw
+    # 500 on the filebrowser / homeassistant uninstall routes, which ask it
+    # whether the bootout worked.
     return _rc_int(rc) == 0 and bool(_as_text(out))
 
 
@@ -1581,11 +1387,12 @@ def _launchctl_load(label: str, plist: Path) -> dict:
     if not ok:
         time.sleep(0.5)
         ok = _launchd_or_process_running(label, label.split(".")[-1])
-    # _rc_int + _as_text on every slot: a >4300-digit rc used to ValueError
-    # this f-string past the int->str digit cap, a stream whose ``__bool__``
-    # raises used to detonate the ``or`` chain, and a lone-surrogate stream
-    # rode raw into the install response body where Starlette's UTF-8
-    # encode 500'd it after the install itself had already succeeded.
+    # _rc_int + _as_text on every slot: a >4300-digit rc can otherwise
+    # ValueError this f-string past the int->str digit cap, a stream whose
+    # ``__bool__`` raises can otherwise detonate the ``or`` chain, and a
+    # lone-surrogate stream rode raw into the install response body where
+    # Starlette's UTF-8 encode would otherwise trigger HTTP 500 on it after
+    # the install itself had already succeeded.
     msg = (
         f"bootstrap={_rc_int(r1[0])} kickstart={_rc_int(r2[0])} "
         f"{(_as_text(r1[2]) or _as_text(r1[1]))} "
@@ -1601,9 +1408,9 @@ def _launchctl_unload(label: str) -> dict:
     # prefer bootout; also try legacy unload
     rc, out, err = sh(["/bin/launchctl", "bootout", target], timeout=10)
     # _rc_int next to the text launder: the ``rc != 0`` / ``rc in (0, 3, 5)``
-    # probes and the ``f"exit {rc}"`` fallback below each used to be a raw
-    # 500 on the filebrowser / homeassistant uninstall routes under an
-    # rc-subclass ``__ne__``/``__eq__`` bomb or a >4300-digit leftover rc.
+    # probes and the ``f"exit {rc}"`` fallback below each can otherwise be a
+    # raw 500 on the filebrowser / homeassistant uninstall routes under an
+    # rc-subclass ``__ne__``/``__eq__`` bomb or a >4300-digit malformed rc.
     rc, out, err = _rc_int(rc), _as_text(out), _as_text(err)
     if rc != 0:
         home = user_home()
@@ -1663,7 +1470,8 @@ def _enable_screen_sharing() -> dict:
     logs = []
     for cmd in cmds:
         binary = cmd[2] if cmd[0] == "/usr/bin/sudo" and len(cmd) > 2 else cmd[0]
-        # Path.exists() re-raises EIO/ESTALE; that used to 500 Screen Sharing.
+        # Path.exists() re-raises EIO/ESTALE; that can otherwise trigger HTTP
+        # 500 Screen Sharing.
         if binary and not _exists(Path(binary)):
             continue
         r = _run(cmd, timeout=30)
@@ -1877,12 +1685,13 @@ def _install_native(app: dict, app_id: str) -> dict:
         }
 
     if method == "brew_multi":
-        # `ok = ok and (_brew_install_ok(...) or True)` used to stand here, which
-        # is `ok = ok and True` -- so this branch reported success no matter what
-        # brew did, and the `ok = _is_installed(app) or ok` after it could not undo
-        # that, because `or` on an already-true value never looks at the left side.
-        # Every failed brew_multi install came back with a green tick and an app
-        # that was not there, native-wireguard included.
+        # `ok = ok and (_brew_install_ok(...) or True)` can otherwise stand
+        # here, which is `ok = ok and True` -- so this branch reported success
+        # no matter what brew did, and the `ok = _is_installed(app) or ok`
+        # after it could not undo that, because `or` on an already-true value
+        # never looks at the left side. Every failed brew_multi install came
+        # back with a green tick and an app that was not there,
+        # native-wireguard included.
         pkgs = [str(p) for p in (app.get("packages") or []) if p]
         if not pkgs:
             raise api_error("catalog.entry_incomplete", app=app_id)
@@ -1950,8 +1759,9 @@ def _install_filebrowser(app: dict, app_id: str, logs: list[str]) -> dict:
                 bin_path.symlink_to(brew_bin)
                 logs.append(f"linked {bin_path} → {brew_bin}")
             except OSError:
-                # Dying-mount copy2 EIO used to 500 FileBrowser install after
-                # symlink_to / is_symlink already failed the same way.
+                # Dying-mount copy2 EIO can otherwise trigger HTTP 500
+                # FileBrowser install after symlink_to / is_symlink already
+                # failed the same way.
                 try:
                     shutil.copy2(brew_bin, bin_path)
                     bin_path.chmod(0o755)
@@ -2148,7 +1958,8 @@ def _install_homeassistant(app: dict, app_id: str, logs: list[str]) -> dict:
             )
         upd.chmod(0o755)
     except OSError:
-        # Leftover file or directory named like the script; keep the operator's copy.
+        # Stale file or directory named like the script; keep the operator's
+        # copy.
         pass
 
     url = _app_url(app) or f"http://{_host_for_url()}:8123"
@@ -2242,11 +2053,11 @@ def _uninstall_native(app: dict, app_id: str, *, remove_data: bool = False) -> d
         }
 
     if method == "brew_formula":
-        # _raise_if_brew_vanished on every spawn, same as the brew_cask branch's
-        # _run_brew: a brew that vanished mid-request used to fall through the
-        # `not _is_installed(app)` fallback — which cannot see a formula while
-        # `brew list` itself is gone — and report a *successful* uninstall of
-        # an app that is still fully installed.
+        # _raise_if_brew_vanished on every spawn, same as the brew_cask
+        # branch's _run_brew: a brew that vanished mid-request can otherwise
+        # fall through the `not _is_installed(app)` fallback — which cannot
+        # see a formula while `brew list` itself is gone — and report a
+        # *successful* uninstall of an app that is still fully installed.
         pkg = app["package"]
         if app.get("service"):
             r0 = _raise_if_brew_vanished(_run([BREW, "services", "stop", pkg], timeout=120))

@@ -22,6 +22,7 @@ from hub.disk_snapshot import (
 )
 from hub.errors import api_error
 from hub.util import fan_out, run_bytes, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -60,116 +61,24 @@ def _vanished_spawn(rc: int, out: str, err: str) -> bool:
     binary on disk the raw failure is the truth and keeps its own message.
     """
     # _rc_int, not a bare compare: callers hand over the raw ``sh`` answer,
-    # and an rc-subclass ``__eq__`` bomb used to detonate this very probe.
+    # and an rc-subclass ``__eq__`` bomb can otherwise detonate this very
+    # probe.
     if _rc_int(rc) == 0:
         return False
     blob = f"{out}\n{err}".lower()
     return any(marker in blob for marker in _VANISH_MARKERS)
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so an ``sh`` stdout / plist field wearing a *raising property*
-    used to detonate ``_text``/``_req_text``/``_ident``'s own bare gates —
-    a raw 500 on POST /api/storage/manage/{id} one line before the scrub
-    built to absorb exactly this class of junk (the storage_svc rule).
-    A real subclass still matches through the C-level type check.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==``/``!=`` probes; a bomb reads as failure.
+_rc_int = _safe.rc_int
 
-    This module does not own ``sh`` / ``run_bytes`` (tests and tooling
-    patch them), and an rc-*subclass* whose ``__eq__``/``__ne__`` raises
-    used to detonate the bare ``rc != 0`` probe inside ``disk_action``'s
-    ``run()`` and the ``"ok": rc == 0`` result build — a raw 500 on
-    POST /api/storage/manage/{id} where the degraded ``ok: false`` body is
-    the contract (the disk_power_svc rule).  ``-255`` is no honest exit
-    status and never ``sh``'s ``-1`` timeout sentinel; the digit-cap probe
-    keeps a >4300-digit already-int rc out of any later render.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            rc = int.__index__(rc)
-        else:
-            rc = int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
-    try:
-        str(rc)
-    except ValueError:
-        return -255
-    return rc
-
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and ``disk_action``'s ``run()``
-    unpacked the answer bare: a tuple *subclass* whose bound ``__iter__``
-    bombs — or a lying ``__class__`` impostor claiming tuple over no real
-    sequence storage, or a wrong-arity answer — detonated every manage
-    mutation one seam before the ``_rc_int`` guard storage10 built (a raw
-    500 on POST /api/storage/manage/{id} where the degraded ``ok: false``
-    body is the contract; the vms11/network10 ``_sh3`` rule).  The unbound
-    base reads see the real C-level storage, so an honest answer in a
-    subclass wrapper survives untouched; junk degrades to
-    ``(-255, "", "")`` — nonzero, and never ``sh``'s ``-1`` sentinel, so
-    an unusable answer cannot forge the vanished-diskutil 503 either.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and a leftover runner that raises
-    instead of answering used to 500 every mount/unmount/rename/erase out
-    of ``run()``'s bare call (the vms11 runner-seam rule).  A raising
-    runner reads as ``(-255, "", "")``: nonzero — a runner that cannot
-    answer is not consent to claim a mutation succeeded — with empty
-    streams, so it can match no vanished-CLI marker.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
 # Formats we allow for eraseVolume / eraseDisk
@@ -205,9 +114,9 @@ def _plist(cmd: list[str], timeout: int = 30) -> dict | list | None:
         # Binary plist: UTF-8 ``sh()`` would corrupt it.  ``run_bytes``
         # streams to a tempfile and refuses a payload past the cap.
         rc, stdout, _ = run_bytes(cmd, timeout=timeout, runner=subprocess.run)
-        # _rc_int: an honest rc-bomb zero from a poisoned runner used to
-        # raise into the except arm and read as "no plist" — the whole
-        # manage listing emptied where the table was readable.
+        # _rc_int: an honest rc-bomb zero from a poisoned runner can otherwise
+        # raise into the except arm and read as "no plist" — the whole manage
+        # listing emptied where the table was readable.
         rc = _rc_int(rc)
         if rc < 0:
             # run_bytes' own failures (timeout, not found, spawn error).
@@ -380,35 +289,11 @@ def _prefetch_disk_info(nodes: list[str]) -> None:
     fan_out(_fetch_shared, pending, max_workers=min(_INFO_WORKERS, len(pending)))
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False).
-
-    The nas_common rule: a plist flag that passes ``isinstance`` with a
-    ``__bool__`` that raises used to 500 POST /api/storage/manage/{id}
-    straight out of the boot-volume guard's ``and`` chain, and to drop a
-    whole node from the manage listing where only its own field is
-    unreadable.
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _exact_str_keys(entries) -> dict:
-    """(key, value) pairs re-keyed to exact base strs, junk entries dropped.
-
-    The storage9 hash-shadowing rule at the *copy* seam: a plain-dict copy
-    keeps a str-*subclass* key whose ``__eq__`` raises, and every later
-    field read that hashes to its slot runs the *stored* key's own
-    comparison — ``info.get("VolumeName")`` on the confirmed-erase path
-    used to 500 POST /api/storage/manage/{id} for a shadow key the plist
-    never honestly carries.  ``str.__str__`` base copies keep the honest
-    subclass key's text, so the field still reads; a key that is not str
-    at all cannot name a plist field and drops alone.
-    """
+    """(key, value) pairs re-keyed to exact base strs, junk entries dropped."""
     out: dict = {}
     for k, v in entries:
         if type(k) is not str:
@@ -425,19 +310,8 @@ def _exact_str_keys(entries) -> dict:
 
 
 def _plain_info(info) -> dict:
-    """*info* as a plain ``dict`` with exact base-str keys, or empty.
-
-    A dict-*subclass* leftover in the ``diskutil info`` cache (the
-    jobs/metrics row-bomb class) passes the isinstance gate with a
-    ``__bool__``/``__len__``/``.get`` that raises; ``disk_action``'s own
-    ``if not info`` truthiness probe used to 500 every manage mutation on
-    such a value.  ``dict.items`` copies through the C-level storage, so
-    an overridden method cannot fire; a subclass whose copy itself raises
-    is junk and reads as "no info".  Keys are laundered to exact base strs
-    (see :func:`_exact_str_keys`) so the bare ``info.get`` / ``in info``
-    probes downstream cannot run a stored shadow key's ``__eq__``.
-    """
-    # _isa: a ``__class__``-property bomb in the info cache used to
+    """*info* as a plain ``dict`` with exact base-str keys, or empty."""
+    # _isa: a ``__class__``-property bomb in the info cache can otherwise
     # detonate this very gate on POST /api/storage/manage/{id}.
     if not _isa(info, dict):
         return {}
@@ -454,20 +328,7 @@ def _plain_info(info) -> dict:
 
 
 def _info_read(node: str) -> dict:
-    """One guarded ``diskutil info`` read: a raising provider reads as no info.
-
-    ``_plain_info`` launders every *shape* the cache can answer, but the
-    call itself was still bare, and this module does not own the provider
-    at the seam (tests and tooling patch ``_diskutil_info``): a provider
-    that *raises* instead of answering used to unwind out of
-    ``disk_action``'s first read — a raw 500 on POST /api/storage/manage/{id}
-    — and to drop every node from the manage listing walk (with a single
-    disk, the whole listing) where the wedged-diskutil contract this module
-    already ships is ``{}``: the node renders without details, and the
-    mutation path keeps its own eligibility gates (an unreadable disk0
-    child still refuses ``disk.system_protected``; the storage11
-    runner-seam rule one provider up).
-    """
+    """One guarded ``diskutil info`` read: a raising provider reads as no info."""
     try:
         return _plain_info(_diskutil_info(node))
     except _CONTROL_FLOW:
@@ -477,17 +338,7 @@ def _info_read(node: str) -> dict:
 
 
 def _ident(value) -> str:
-    """Plist device identifier as a string.
-
-    ``DeviceIdentifier`` / ``ParentWholeDisk`` are strings in a healthy
-    diskutil plist.  An array-shaped or non-string value used to TypeError
-    ``re.match`` / ``set.add`` and 500 the manage listing.  Leftover
-    ``bytes`` used to stringify as     ``b'disk4'`` and drop the node.  A
-    leftover ``\\ud800`` identifier used to 500 the same JSON encoder.
-
-    _isa gates (the storage9 rule): a ``__class__``-property bomb
-    identifier used to detonate the first bare isinstance below.
-    """
+    """Plist device identifier as a string."""
     if _isa(value, (list, tuple)):
         try:
             value = value[0] if value else ""
@@ -531,24 +382,7 @@ def _ident(value) -> str:
 
 
 def _text(value) -> str:
-    """Plist display field as a JSON-safe string.
-
-    ``VolumeName`` / ``MountPoint`` / ``MediaName`` are strings in a healthy
-    diskutil plist.  ``inf`` used to fail Starlette's ``allow_nan=False``
-    encoder and ``bytes`` used to TypeError ``json.dumps``.  A leftover
-    ``\\ud800`` name still 500'd the UTF-8 encode of GET /api/storage.
-
-    Subclass bombs (the modules5/tools5 class) go through unbound base
-    coercions: a float ``__eq__`` bomb used to blow the NaN probe, a
-    str-subclass ``encode`` bomb the final re-encode, and either one cost
-    the whole node (with a single disk, the whole manage listing) where
-    only its own field is unreadable.
-
-    _isa throughout (the storage9 rule this scrub missed): a
-    ``__class__``-property bomb riding the ``sh`` seam into ``run()``'s
-    log lines — or a plist field — used to detonate the *first* bare
-    isinstance gate below, a raw 500 on POST /api/storage/manage/{id}.
-    """
+    """Plist display field as a JSON-safe string."""
     if _isa(value, (list, tuple)):
         try:
             value = value[0] if value else ""
@@ -584,7 +418,7 @@ def _text(value) -> str:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # ``in`` reflects into the leftover's own ``__eq__``.
+            # ``in`` reflects into the malformed value's own ``__eq__``.
             return ""
         if _isa(value, (dict, set, frozenset)):
             return ""
@@ -624,22 +458,18 @@ def _req_text(raw) -> str:
     """Mutation argument as text via the str() probe (never the digit-cap raise).
 
     Arguments arrive as str through Pydantic, but the service is also called
-    in-process, and a leftover YAML/plist hex int is *already-int* —
-    ``int(x, 16)`` is exempt from CPython's 4300-digit parse cap — so a bare
-    ``str()`` raises the int->str digit-cap ValueError where every other junk
-    value gets the coded refusal.  A str() probe, not an ``isinstance(str)``
-    gate: a finite numeric leftover keeps behaving as its string form (the
-    raid_svc._req_text convention).  Two deliberate differences from the plist
+    in-process, and a malformed YAML/plist hex int is *already-int* — ``int(x,
+    16)`` is exempt from CPython's 4300-digit parse cap — so a bare ``str()``
+    raises the int->str digit-cap ValueError where every other junk value gets
+    the coded refusal. A str() probe, not an ``isinstance(str)`` gate: a
+    finite numeric malformed keeps behaving as its string form (the
+    raid_svc._req_text convention). Two deliberate differences from the plist
     display sanitizer ``_text`` above: a container coerces to "" rather than
     unwrapping — ``["Backups"]`` must never read as a plausible rename label —
     and lone surrogates are kept, so the strict validators downstream
     (``_label_ok``, the anchored ``DISK_RE``, the FS_TYPES lookup) refuse them
     with the same coded error junk text earns; ``errors.error_payload`` scrubs
     the refusal's own message and params before Starlette's UTF-8 encode.
-
-    _isa gates (the storage9 rule): a ``__class__``-property bomb argument
-    used to detonate the first bare isinstance below instead of earning
-    the coded refusal its junk siblings get.
     """
     if raw is None or _isa(raw, bool):
         return ""
@@ -659,15 +489,15 @@ def _req_text(raw) -> str:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # The digit-cap ValueError, or a leftover whose __str__ raises.
+            # The digit-cap ValueError, or a malformed whose __str__ raises.
             return ""
     if type(raw) is str:
         return raw
     try:
-        # Base copy that bypasses a self-returning ``__str__`` override:
-        # a str-subclass ``__bool__`` bomb returned raw here used to raise
-        # out of the erase path's ``_req_text(name) or vol_name`` fallback
-        # for in-process callers.  Surrogates survive the copy, as above.
+        # Base copy that bypasses a self-returning ``__str__`` override: a
+        # str-subclass ``__bool__`` bomb returned raw here can otherwise raise
+        # out of the erase path's ``_req_text(name) or vol_name`` fallback for
+        # in-process callers. Surrogates survive the copy, as above.
         return str.__str__(raw)
     except _CONTROL_FLOW:
         raise
@@ -676,8 +506,8 @@ def _req_text(raw) -> str:
 
 
 def _opt_bool(value):
-    # _isa: a ``__class__``-property bomb flag used to detonate this gate
-    # outside the try below and drop the node from the listing.
+    # _isa: a ``__class__``-property bomb flag can otherwise detonate this
+    # gate outside the try below and drop the node from the listing.
     if _isa(value, bool):
         # ``bool`` is final: only a real bool may pass through unchanged
         # (a lying ``__class__`` impostor falls to the guarded coercion).
@@ -688,8 +518,8 @@ def _opt_bool(value):
     try:
         if _isa(value, float) and (value != value or value in (float("inf"), float("-inf"))):
             return None
-        # ``__bool__``/``__eq__`` bombs (the tools5 class) used to raise out
-        # of the listing walk and drop the whole node for one bad flag.
+        # ``__bool__``/``__eq__`` bombs (the tools5 class) can otherwise raise
+        # out of the listing walk and drop the whole node for one bad flag.
         return bool(value)
     except _CONTROL_FLOW:
         raise
@@ -699,9 +529,10 @@ def _opt_bool(value):
 
 def _size_bytes(raw) -> int:
     try:
-        # ``except Exception``: ``raw or 0`` reflects into a leftover's own
-        # ``__bool__`` and ``int()`` into a subclass ``__int__``/``__index__``
-        # — neither bomb is one of the three usual conversion errors.
+        # ``except Exception``: ``raw or 0`` reflects into a malformed value's
+        # own ``__bool__`` and ``int()`` into a subclass
+        # ``__int__``/``__index__`` — neither bomb is one of the three usual
+        # conversion errors.
         size = int(raw or 0)
     except _CONTROL_FLOW:
         raise
@@ -710,19 +541,17 @@ def _size_bytes(raw) -> int:
     try:
         str(size)
     except ValueError:
-        # A leftover plist Size already past CPython's int->str digit cap
+        # A malformed plist Size already past CPython's int->str digit cap
         # survives ``int()`` unchanged; the 400-digit class only overflowed
-        # the GB conversion, this one ValueError'd json.dumps itself on
-        # GET /api/storage/manage.
+        # the GB conversion, this one would otherwise raise ValueError on
+        # json.dumps itself on GET /api/storage/manage.
         return 0
     return size
 
 
 def _size_gb(size: int):
-    """``round(10**400 / 2**30)`` OverflowError'd the manage listing.
-
-    ``int(inf)`` is already caught by ``_size_bytes``; a huge *finite* plist
-    integer is a valid Python int and used to escape on the GB conversion.
+    """``round(10**400 / 2**30)`` would otherwise raise OverflowError on the manage
+    listing.
     """
     if not size:
         return None
@@ -741,16 +570,16 @@ def _label_ok(value: str) -> bool:
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
-        # Leftover ``\\ud800`` used to UnicodeEncodeError ``subprocess`` argv
-        # on POST /api/storage/manage rename/erase.
+        # Malformed ``\\ud800`` can otherwise UnicodeEncodeError
+        # ``subprocess`` argv on POST /api/storage/manage rename/erase.
         return False
     return not any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
 
 
 def _normalize_id(device: str) -> str:
     # _req_text, not an isinstance gate: the route hands the id over as str,
-    # but the service is also called in-process, and a finite numeric leftover
-    # must keep behaving as its string form.  An over-cap already-int
+    # but the service is also called in-process, and a finite numeric
+    # malformed must keep behaving as its string form. An over-cap already-int
     # (YAML/plist hex loads uncapped) coerces to "" instead of leaving the
     # error body's ``{device}`` placeholder unfilled after
     # errors._jsonable_param drops the raw int.
@@ -762,8 +591,9 @@ def _normalize_id(device: str) -> str:
 
 def _is_system_related(info: dict, device_id: str) -> bool:
     """Block ops on boot/system volumes and their parent whole disk."""
-    # Mounted at system paths.  Leftover plist ``bytes`` used to stringify as
-    # ``b'/'`` and skip the boot-volume guard on POST /api/storage/manage.
+    # Mounted at system paths. Malformed plist ``bytes`` can otherwise
+    # stringify as ``b'/'`` and skip the boot-volume guard on POST
+    # /api/storage/manage.
     mp = _text(info.get("MountPoint"))
     if mp in ("/", "/System/Volumes/Data", "/System/Volumes/Preboot", "/System/Volumes/VM"):
         return True
@@ -782,9 +612,10 @@ def _is_system_related(info: dict, device_id: str) -> bool:
     # Parent whole of a system volume
     whole = _ident(info.get("ParentWholeDisk"))
     if whole == "disk0":
-        # only if this is internal system — still be careful for partitions of disk0
-        # _truthy: a leftover ``__bool__`` bomb on either flag used to raise
-        # out of this ``and`` chain — a bare 500 on POST /api/storage/manage.
+        # only if this is internal system — still be careful for partitions of
+        # disk0 _truthy: a malformed ``__bool__`` bomb on either flag can
+        # otherwise raise out of this ``and`` chain — a bare 500 on POST
+        # /api/storage/manage.
         if _truthy(info.get("Internal")) and _truthy(info.get("SolidState")):
             # APFS system container
             fs = (_text(info.get("FilesystemType")) or _text(info.get("FilesystemName"))).lower()
@@ -823,9 +654,10 @@ def list_managed_volumes() -> list[dict]:
             raise
         except BaseException:
             # _plist guards its own body, but the probe must not raise either:
-            # fan_out re-raises on iteration, and a raising tree read used to
-            # cost GET /api/storage/manage a bare 500 (the pool5 guard-the-call
-            # rule) where an empty listing is the honest degrade.
+            # fan_out re-raises on iteration, and a raising tree read can
+            # otherwise cost GET /api/storage/manage a bare 500 (the pool5
+            # guard-the-call rule) where an empty listing is the honest
+            # degrade.
             return {}
         return found if _isa(found, dict) else {}
 
@@ -859,9 +691,9 @@ def list_managed_volumes() -> list[dict]:
     def probe_root_info() -> dict:
         try:
             # _exact_str_keys: a str-subclass shadow key riding a patched
-            # shared read used to detonate the bare
-            # ``root_details.get("ParentWholeDisk")`` below and cost the
-            # whole manage listing through the route's catch.
+            # shared read can otherwise detonate the bare
+            # ``root_details.get("ParentWholeDisk")`` below and cost the whole
+            # manage listing through the route's catch.
             return _exact_str_keys(dict(root_info()).items())
         except _CONTROL_FLOW:
             raise
@@ -883,14 +715,14 @@ def list_managed_volumes() -> list[dict]:
         system_wholes.add(parent_whole)
     # Physical store of APFS container
     stores = root_details.get("APFSPhysicalStores") or []
-    # _isa: a ``__class__``-property bomb here used to raise out of the
+    # _isa: a ``__class__``-property bomb here can otherwise raise out of the
     # whole listing where only the stores hint is unreadable.
     if _isa(stores, list):
         try:
             # Materialize under a guard: a list *subclass* passes the
             # isinstance gate with an ``__iter__`` that raises (the
-            # storage4/pool4 iteration-bomb class) and used to raise out of
-            # this loop — a bare 500 on GET /api/storage/manage.
+            # storage4/pool4 iteration-bomb class) and can otherwise raise out
+            # of this loop — a bare 500 on GET /api/storage/manage.
             stores = list(stores)
         except _CONTROL_FLOW:
             raise
@@ -913,9 +745,8 @@ def list_managed_volumes() -> list[dict]:
     if _isa(raw_disks, list):
         try:
             # Same iteration-bomb class as the stores list above: the
-            # comprehension itself used to 500 the whole listing.  _isa on
-            # each node: a class-bomb entry drops alone instead of costing
-            # every healthy sibling disk through the except arm.
+            # comprehension itself can otherwise trigger HTTP 500 the whole
+            # listing.
             all_disks = [n for n in raw_disks if _isa(n, dict)]
         except _CONTROL_FLOW:
             raise
@@ -952,13 +783,13 @@ def list_managed_volumes() -> list[dict]:
             # still record whole disk summary
             if is_whole:
                 # _info_read (_plain_info plus the guarded call): a
-                # dict-subclass leftover in the info cache whose ``.get``
-                # raises — or a provider that raises outright — used to
-                # drop this node (with a single disk, the whole listing)
-                # on the first field read.
+                # dict-subclass malformed value in the info cache whose
+                # ``.get`` raises — or a provider that raises outright — can
+                # otherwise drop this node (with a single disk, the whole
+                # listing) on the first field read.
                 info = _info_read(ident)
                 # _size_bytes / _text each candidate before ``or``: the bare
-                # ``a or b`` chain reflected into a leftover value's own
+                # ``a or b`` chain reflected into a malformed value's own
                 # ``__bool__`` and dropped the node for one bad field.
                 size = _size_bytes(node.get("Size")) or _size_bytes(info.get("TotalSize"))
                 content = _text(node.get("Content")) or _text(info.get("Content"))
@@ -1062,8 +893,9 @@ def list_managed_volumes() -> list[dict]:
             raise
         except BaseException:
             # Same pool5 class as the walk: a dict subclass whose ``.get``
-            # raises passed the isinstance gate and 500'd the prefetch pass
-            # before the walk (and its own per-node guard) even started.
+            # raises passed the isinstance gate and would otherwise trigger
+            # HTTP 500 on the prefetch pass before the walk (and its own
+            # per-node guard) even started.
             return []
         if not ident:
             return []
@@ -1090,9 +922,9 @@ def list_managed_volumes() -> list[dict]:
             raise
         except BaseException:
             # One hostile top-level node costs its own subtree, never the
-            # listing: pre-fix it raised out of this loop and answered a
-            # bare 500 on GET /api/storage/manage while every healthy
-            # sibling disk was droppable collateral.
+            # listing: unguarded it raised out of this loop and answered a
+            # bare 500 on GET /api/storage/manage while every healthy sibling
+            # disk was droppable collateral.
             continue
 
     # de-dupe by id
@@ -1112,8 +944,9 @@ def _actions_for(info: dict, device_id: str, is_whole: bool, system: bool) -> li
     if system:
         return []  # no management actions on system volumes
     actions = []
-    # _truthy throughout: a leftover ``__bool__`` bomb on a plist flag used
-    # to raise out of this row build and drop the node from the listing.
+    # _truthy throughout: a malformed ``__bool__`` bomb on a plist flag can
+    # otherwise raise out of this row build and drop the node from the
+    # listing.
     mounted = _truthy(info.get("MountPoint"))
     if is_whole:
         actions.append("mountDisk")
@@ -1211,10 +1044,10 @@ def disk_action(
         # that carried this name before.
         invalidate_disk_info()
         invalidate_disks()
-    # _info_read: a dict-subclass leftover in the info cache whose
-    # ``__bool__``/``__len__``/``.get`` raises used to 500 every manage
-    # mutation right out of the truthiness probe below — and a provider
-    # that raises outright blew the call itself, one seam earlier.
+    # _info_read: a dict-subclass malformed value in the info cache whose
+    # ``__bool__``/``__len__``/``.get`` raises can otherwise trigger HTTP 500
+    # every manage mutation right out of the truthiness probe below — and a
+    # provider that raises outright blew the call itself, one seam earlier.
     failures_before = _READ_FAILURES
     info = _info_read(did)
     if not info and action not in ("mount", "mountDisk"):
@@ -1235,8 +1068,6 @@ def disk_action(
         except BaseException:
             # Fail closed (the sleep_disk rule): a disk whose eligibility
             # cannot be read must never be mounted over, renamed or erased.
-            # Pre-fix a residual bomb here was a bare 500 in place of the
-            # coded refusal.
             system = True
     else:
         # No info (diskutil did not answer, or no such node): the boot
@@ -1264,22 +1095,22 @@ def disk_action(
     if system:
         raise api_error("disk.system_protected")
 
-    # _req_text: a leftover non-str action AttributeError'd ``.strip()`` (a
+    # _req_text: a malformed non-str action AttributeError'd ``.strip()`` (a
     # 500 for in-process callers) where ``disk.unknown_action`` is the
     # contract.
     action = _req_text(action).strip()
     log: list[str] = []
 
     def run(args: list[str], timeout: int = 120) -> tuple[int, str, str]:
-        # _spawn, not bare sh(): a runner that raises instead of answering
-        # — or answers a wrong shape / an iteration bomb — used to blow the
-        # unpack itself, one seam before every guard below.
+        # _spawn, not bare sh(): a runner that raises instead of answering —
+        # or answers a wrong shape / an iteration bomb — can otherwise blow
+        # the unpack itself, one seam before every guard below.
         rc, out, err = _spawn(args, timeout)
-        # _rc_int before any probe: an rc-subclass ``__eq__``/``__ne__``
-        # bomb from a poisoned runner used to detonate the bare
-        # ``rc != 0`` below (and every caller's ``"ok": rc == 0`` result
-        # build) — a raw 500 on POST /api/storage/manage/{id} where the
-        # degraded ``ok: false`` body is the contract.
+        # _rc_int before any probe: an rc-subclass ``__eq__``/``__ne__`` bomb
+        # from a poisoned runner can otherwise detonate the bare ``rc != 0``
+        # below (and every caller's ``"ok": rc == 0`` result build) — a raw
+        # 500 on POST /api/storage/manage/{id} where the degraded ``ok:
+        # false`` body is the contract.
         rc = _rc_int(rc)
         out, err = _text(out), _text(err)
         log.append(f"$ {' '.join(args)}\n{out}\n{err}".strip())
@@ -1299,13 +1130,13 @@ def disk_action(
         # directly.
         invalidate_disks()
         # A diskutil that vanished between the eligibility checks and the
-        # spawn (an OS update mid-flight, a dying system volume) used to
-        # surface as HTTP 200 ``{"ok": false, "message": "not found"}`` —
-        # a body that reads like a missing *disk* and misdirects the
-        # operator.  The coded 503 fires only after a fresh disk probe
-        # confirms the binary is really gone (the raid_svc rule); with
-        # diskutil still on disk the raw failure keeps its own message.
-        # The probe runs only on this failure path, never on success.
+        # spawn (an OS update mid-flight, a dying system volume) can otherwise
+        # surface as HTTP 200 ``{"ok": false, "message": "not found"}`` — a
+        # body that reads like a missing *disk* and misdirects the operator.
+        # The coded 503 fires only after a fresh disk probe confirms the
+        # binary is really gone (the raid_svc rule); with diskutil still on
+        # disk the raw failure keeps its own message. The probe runs only on
+        # this failure path, never on success.
         if rc != 0 and _vanished_spawn(rc, out, err) and not _diskutil_on_disk():
             raise api_error("disk.diskutil_missing")
         return rc, out, err
@@ -1346,8 +1177,8 @@ def disk_action(
         if not confirm:
             raise api_error("disk.confirm_required")
         # _text each candidate before ``or``: the bare ``a or b`` chain
-        # reflected into a leftover value's own ``__bool__`` and 500'd the
-        # confirmed erase path.
+        # reflected into a malformed value's own ``__bool__`` and would
+        # otherwise trigger HTTP 500 on the confirmed erase path.
         vol_name = (
             _text(info.get("VolumeName")) or _text(info.get("MediaName")) or did
         ).strip()
@@ -1360,13 +1191,13 @@ def disk_action(
                 raise api_error("disk.confirm_name_mismatch", name=vol_name, id=did)
         # Same probe for fs: the old isinstance gate passed the raw non-str
         # into the error params, where errors._jsonable_param drops an
-        # over-cap int and the message's ``{fs}`` placeholder stayed
-        # unfilled.  None/"" keeps the ExFAT default; every other shape
-        # coerces and is judged by its string form.  Identity + exact-type
-        # gate, not ``fs in (None, "")``: the old containment probe
-        # reflected into a leftover fs value's own ``__eq__`` for
-        # in-process callers — junk still earns the coded refusal below
-        # rather than silently defaulting a destructive format.
+        # over-cap int and the message's ``{fs}`` placeholder stayed unfilled.
+        # None/"" keeps the ExFAT default; every other shape coerces and is
+        # judged by its string form. Identity + exact-type gate, not ``fs in
+        # (None, "")``: the old containment probe reflected into a malformed
+        # fs value's own ``__eq__`` for in-process callers — junk still earns
+        # the coded refusal below rather than silently defaulting a
+        # destructive format.
         if fs is None or (type(fs) is str and not fs):
             fs_key = "ExFAT"
         else:
@@ -1377,10 +1208,7 @@ def disk_action(
                 "disk.unsupported_fs", fs=fs_key[:20],
                 choices=", ".join(sorted(set(FS_TYPES))),
             )
-        # ``subprocess.run`` ValueError's a NUL in argv.  Rename already
-        # rejected control characters; erase used to 500 POST /api/storage/manage.
-        # _req_text probe: a numeric label keeps its string form, an over-cap
-        # already-int coerces to "" and falls back to the volume's own name.
+        # ``subprocess.run`` ValueError's a NUL in argv.
         new_label = ((_req_text(name) or vol_name or "UNTITLED").strip()[:32] or "UNTITLED")
         if not _label_ok(new_label):
             raise api_error("disk.name_required")

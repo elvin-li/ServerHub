@@ -1,10 +1,6 @@
 /**
- * Single source of truth for what a service entry offers in the UI.
- *
- * Services.vue renders the same service three ways — dense table row, card,
- * detail drawer — and each used to carry its own copy of these predicates.
- * They live here so the offers cannot drift apart again;
- * components/ServiceActions.vue consumes them for all three renderings.
+ * Single source of truth for what a service entry offers in the UI, shared
+ * across dense table rows, cards, and the detail drawer via ServiceActions.vue.
  *
  * Everything in this module is pure: no Vue, no i18n instance, no API calls.
  * Label helpers take `t` from the caller so the maps stay single-sourced

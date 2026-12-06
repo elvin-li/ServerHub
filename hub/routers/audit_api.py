@@ -39,20 +39,13 @@ router = APIRouter(tags=["audit"])
 MAX_LIMIT = 500
 
 #: Real control flow must keep propagating; every other BaseException-shaped
-#: leftover from recent()/redact() used to 500 this read-only listing.
+#: remnant from recent()/redact() can otherwise trigger HTTP 500 this
+#: read-only listing.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
 def _page_rows(limit: int) -> list:
-    """Fail-close leftover lists/mappings from the trail reader.
-
-    ``recent()`` is supposed to return a list of dicts, but this route is
-    the last encoder before Starlette: a leftover mapping (``.map``/list-comp
-    then walks keys), a hostile list subclass, or a redact() bomb on one
-    row used to 500 the whole page.  Non-mapping rows are dropped; the
-    honest siblings stay.  ``_jsonable`` after redact keeps Infinity / lone
-    surrogates off the wire even when a row skipped shaping.
-    """
+    """Fail-close malformed lists/mappings from the trail reader."""
     try:
         raw = audit.recent(limit)
     except _CONTROL_FLOW:

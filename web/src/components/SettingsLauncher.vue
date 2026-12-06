@@ -77,6 +77,7 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asRecord, finiteText } from '../lib/finite'
+import { softErrorText } from '../lib/backendText'
 import LoadFailure from './LoadFailure.vue'
 import { useRetained, useSettingsAlive } from '../composables/useRetained'
 
@@ -224,14 +225,7 @@ async function runLauncher(action) {
   }
 }
 
-function softText(j, fallbackKey = 'common.fail') {
-  if (j?.code) {
-    const key = `err.${j.code}`
-    const translated = t(key, j.params || {})
-    if (translated !== key) return translated
-  }
-  return finiteText(j?.message, '') || t(fallbackKey)
-}
+const softText = (j, fallbackKey) => softErrorText(t, j, fallbackKey)
 
 onMounted(() => {
   pageAlive = true
@@ -249,8 +243,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
-
 .launcher-card { grid-column: 1 / -1; }
 
 .launcher-card {

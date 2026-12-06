@@ -24,7 +24,6 @@ into its own password dialog.
 from __future__ import annotations
 
 import logging
-import re
 import shlex
 import subprocess
 import tempfile
@@ -32,59 +31,15 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 
 from hub.util import sh, utf8_env
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _as_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 SUDO = "/usr/bin/sudo"
@@ -145,10 +100,10 @@ def _validate(commands: Sequence[Sequence[str]]) -> str | None:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A leftover argv part whose str() raises — an *already-int* past
+        # A malformed argv part whose str() raises — an *already-int* past
         # CPython's int->str digit cap (YAML/plist hex loads uncapped through
         # ``int(x, 16)``), or a hostile __str__ — can never be a valid argv.
-        # The bare str() used to raise the digit-cap ValueError out of
+        # The bare str() can otherwise raise the digit-cap ValueError out of
         # run_admin and 500 the caller unhandled; ``invalid_command`` is the
         # coded refusal every other malformed argv already earns.
         return None
@@ -160,8 +115,9 @@ def _validate(commands: Sequence[Sequence[str]]) -> str | None:
     return "; ".join(shlex.join(command) for command in rendered)
 
 
-#: Privileged CLIs (``tmutil``, ``diskutil``, ``wg-quick``) can chatter for the
-#: full timeout.  ``capture_output=True`` used to keep that pipe in RAM.
+#: Privileged CLIs (``tmutil``, ``diskutil``, ``wg-quick``) can chatter for
+#: the full timeout. ``capture_output=True`` can otherwise keep that pipe in
+#: RAM.
 _ADMIN_CAP = 64 * 1024
 
 
@@ -234,13 +190,7 @@ def _run_with_password(shell_command: str, password: str, timeout: int) -> dict:
         return {"ok": False, "error": "failed", "message": "sudo timeout",
                 "timed_out": True}
     if rc == -1:
-        # The spawn itself failed.  ``unavailable`` (the coded 503 "macOS
-        # administrator authorization is unavailable") used to fire on the
-        # exception alone, sending the operator to reinstall an authorization
-        # path that was sitting right there.  The vanished-CLI 503 fires only
-        # after a fresh disk probe confirms sudo is gone (the vms/rsync/
-        # backups rule); with sudo still on disk the raw failure is the truth.
-        # The probe runs only on this failure path, never on a normal run.
+        # The spawn itself failed.
         if not _sudo_on_disk():
             return {"ok": False, "error": "unavailable", "message": _as_text(error)[:200]}
         return {"ok": False, "error": "failed", "message": _as_text(error)[:200]}

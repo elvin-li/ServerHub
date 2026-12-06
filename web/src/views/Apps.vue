@@ -50,10 +50,8 @@
         >{{ catLabel(recGet(c, 'id')) }}{{ countLabel(recGet(c, 'id')) }}</button>
       </div>
 
-      <!-- Above the grid: on a failed refresh the cards below are the *stale*
-           listing, and the failure banner used to render underneath them —
-           off-screen on any populated catalog, so the page looked healthy
-           while showing old data. Same placement the Managed tab uses.
+      <!-- Above the grid so stale catalog cards stay visible under the failure
+           banner on refresh errors, matching the Managed tab layout.
            role=status on the placeholders: the empty/no-match split is the
            grid's only answer to a filter change and it changed silently for
            a screen reader (the same treatment the filter count carries). -->
@@ -218,7 +216,7 @@
                 <strong>{{ finiteText(recGet(it, 'name')) }}</strong>
                 <div class="sub-line" v-if="recGet(it, 'status_text')">{{ finiteText(recGet(it, 'status_text')) }}</div>
                 <div class="show-m sub-line">{{ kindLabel(recGet(it, 'kind')) }}</div>
-                <div v-if="finiteText(recGet(it, 'ports_summary'), '') || asArray(recGet(it, 'ips')).map(n => finiteText(n, '')).filter(Boolean).join(', ')" class="show-m sub-line mono">{{ finiteText(recGet(it, 'ports_summary'), '') || asArray(recGet(it, 'ips')).map(n => finiteText(n, '')).filter(Boolean).join(', ') }}</div>
+                <div v-if="managedPortsLine(it)" class="show-m sub-line mono">{{ managedPortsLine(it) }}</div>
                 <div class="show-m sub-line mono">{{ finiteText(recGet(it, 'path'), '') || finiteText(recGet(it, 'package'), '') || finiteText(recGet(it, 'backend'), '') }}</div>
                 <div class="show-m" @click.stop>
                   <!-- Named after the app: a column of switches all announced as
@@ -243,7 +241,7 @@
                   {{ stateLabel(recGet(it, 'state')) }}
                 </span>
               </td>
-              <td class="mono ports-cell col-hide-m">{{ finiteText(recGet(it, 'ports_summary'), '') || asArray(recGet(it, 'ips')).map(n => finiteText(n, '')).filter(Boolean).join(', ') }}</td>
+              <td class="mono ports-cell col-hide-m">{{ managedPortsLine(it) }}</td>
               <td class="col-hide-m" @click.stop>
                 <MacSwitch
                   v-if="recGet(it, 'autostart') != null || recGet(it, 'kind') === 'docker' || recGet(it, 'autostart_id')"
@@ -422,7 +420,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   checkCatalogRemoteUpdates,
@@ -457,14 +455,14 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, hrefText, jsonText, recGet } from '../lib/finite'
-import { backendText } from '../lib/backendText'
+import { backendText, softErrorText } from '../lib/backendText'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
 import MacSwitch from '../components/MacSwitch.vue'
 import { remoteSummaryLine } from '../lib/catalogRemote'
 import { startVisibleInterval } from '../lib/poll'
-import { jobPollDelay, tabHidden } from '../lib/jobPoll'
+import { createJobPoller } from '../lib/jobPoll'
 
 // The detail drawer and the install and remote-catalog dialogs are not needed to
 // show the Managed/Catalog/Autostart lists, so each loads the first time it opens.
@@ -477,17 +475,17 @@ const toast = inject('toast')
 const { t } = injectI18n()
 
 const tab = ref('managed')
-const stacks = ref([])
-const jobs = ref([])
-const catalog = ref([])
-const overview = ref({})
+const stacks = shallowRef([])
+const jobs = shallowRef([])
+const catalog = shallowRef([])
+const overview = shallowRef({})
 const categories = ref([{ id: 'all', label: t('common.all') }])
 const router = useRouter()
 const managed = ref({ items: [], counts: null })
 const autostart = ref({ items: [], counts: null, groups: [] })
 const autostartLoaded = ref(false)
 const autostartError = ref('')
-const detail = ref(null)
+const detail = shallowRef(null)
 const mq = ref('')
 const mkind = ref('all')
 const loading = ref(false)
@@ -523,11 +521,11 @@ const onlyFeatured = ref(false)
 const hideInstalled = ref(false)
 // Remote template catalog source (admin: configure URL, pull updates, restore)
 const remoteModal = ref(false)
-const remoteInfo = ref(null)
+const remoteInfo = shallowRef(null)
 const remoteError = ref('')
 const remoteUrl = ref('')
 const remoteBusy = ref(false)
-const remoteResult = ref(null)
+const remoteResult = shallowRef(null)
 // Cloudflare Tunnel panel state
 const cfStatus = ref({ logged_in: false, running: false, tunnels: [] })
 const cfSelectedTunnel = ref('')
@@ -537,7 +535,7 @@ const cfDnsHost = ref('')
 const cfMsg = ref('')
 const cfBusy = ref(false)
 let timer = null
-let jobTimer = null
+let jobPoller = null
 let jobPollGeneration = 0
 const refreshTimers = new Set()
 
@@ -553,10 +551,10 @@ function later(fn, ms) {
 
 function stopJobPolling() {
   jobPollGeneration += 1
-  if (jobTimer) clearTimeout(jobTimer)
-  jobTimer = null
+  jobPoller?.stop()
+  jobPoller = null
 }
-let cfPollTimer = null
+let cfPoller = null
 let cfPollGeneration = 0
 
 const CAT_I18N = {
@@ -749,7 +747,7 @@ function catalogOpenUrl(tpl) {
       out = out.replaceAll(`{{${finiteText(name, '')}}}`, String(finiteText(def, '')))
     }
   }
-  // leftover placeholders → not a usable URL
+  // Unresolved template placeholders indicate an unusable URL.
   if (out.includes('{{')) return ''
   return out
 }
@@ -859,16 +857,7 @@ async function loadManaged(force = false) {
   }
 }
 
-function softText(j, fallbackKey = 'common.fail') {
-  const rec = asRecord(j)
-  const code = recGet(rec, 'code')
-  if (code) {
-    const key = `err.${code}`
-    const translated = t(key, asRecord(recGet(rec, 'params')))
-    if (translated !== key) return translated
-  }
-  return finiteText(msgText(rec), '') || t(fallbackKey)
-}
+const softText = (j, fallbackKey) => softErrorText(t, j, fallbackKey)
 
 // `message` in the page language when the result carries `message_key` + `params`.
 const msgText = (rec) => backendText(t)(rec, 'message')
@@ -976,9 +965,8 @@ async function toggleManagedAutostart(it, enabled) {
   const generation = appsDataGeneration
   busy.value = true
   try {
-    // Prefer dedicated autostart_id (brew:xxx) when present
-    // The drawer's switch reads `detail`, which no list reload touches; this
-    // path used to return before updating it, so the switch snapped back.
+    // Prefer dedicated autostart_id (brew:xxx) when present; keep drawer `detail`
+    // in sync because list reloads do not update it directly.
     if (it.autostart_id) {
       const ok = await setAutostartItem({ id: it.autostart_id, name: it.name }, enabled)
       if (ok && stillOnApps(generation) && detail.value?.id === it.id) {
@@ -1034,11 +1022,10 @@ async function openDetail(it) {
 }
 
 function stopCfLoginPolling() {
-  // Invalidating the generation also neutralizes a request that is already in
-  // flight: its late response cannot update a closed drawer or schedule again.
+  // Bumping the generation ignores any in-flight poll reply after the drawer closes.
   cfPollGeneration += 1
-  if (cfPollTimer) clearTimeout(cfPollTimer)
-  cfPollTimer = null
+  cfPoller?.stop()
+  cfPoller = null
 }
 
 function closeDetail() {
@@ -1080,38 +1067,21 @@ async function cfRefresh() {
 function startCfLoginPolling() {
   stopCfLoginPolling()
   const generation = cfPollGeneration
-  let failures = 0
-
-  const poll = async () => {
-    cfPollTimer = null
-    // No requests from a hidden tab; the loop stays armed so the sign-in is
-    // noticed shortly after the operator comes back.
-    if (tabHidden()) {
-      if (generation === cfPollGeneration) cfPollTimer = setTimeout(poll, 2500)
-      return
-    }
-    try {
+  cfPoller = createJobPoller({
+    intervalMs: 2500,
+    immediate: false,
+    poll: async () => {
       const pollResult = await pollCloudflareLogin()
-      if (generation !== cfPollGeneration) return
-      failures = 0
+      if (generation !== cfPollGeneration) return false
       if (pollResult.logged_in) {
         stopCfLoginPolling()
         toast('✅ ' + t('apps.cf_logged_in'))
         await cfRefresh()
-        return
+        return false
       }
-    } catch (_) {
-      /* Poll errors are intentionally nonfatal; back off while they last. */
-      if (generation === cfPollGeneration) failures++
-    }
-
-    // setTimeout after await keeps at most one request in flight.
-    if (generation === cfPollGeneration) {
-      cfPollTimer = setTimeout(poll, jobPollDelay(2500, failures))
-    }
-  }
-
-  cfPollTimer = setTimeout(poll, 2500)
+      return true
+    },
+  })
 }
 
 async function cfLogin() {
@@ -1488,13 +1458,21 @@ const filtered = computed(() => {
   return list
 })
 
+function managedPortsLine(it) {
+  return finiteText(recGet(it, 'ports_summary'), '')
+    || asArray(recGet(it, 'ips')).map(n => finiteText(n, '')).filter(Boolean).join(', ')
+}
+
+const catMap = computed(() => new Map(asArray(categories.value).map((x) => [recGet(x, 'id'), x])))
+const featuredCount = computed(() => asArray(catalog.value).filter((x) => recGet(x, 'featured')).length)
+
 function catLabel(id) {
   const key = CAT_I18N[id]
   if (key) {
     const tr = t(key)
     if (tr && tr !== key) return tr
   }
-  const c = asArray(categories.value).find(x => recGet(x, 'id') === id)
+  const c = catMap.value.get(id)
   return finiteText(c?.label, '') || finiteText(id, '') || 'other'
 }
 
@@ -1504,8 +1482,7 @@ function countLabel(id) {
     return n != null ? ` (${n})` : ''
   }
   if (id === 'featured') {
-    const n = asArray(catalog.value).filter(x => recGet(x, 'featured')).length
-    return n ? ` (${n})` : ''
+    return featuredCount.value ? ` (${featuredCount.value})` : ''
   }
   if (id === 'native') {
     const n = finiteN(recGet(overview.value, 'native_count'), null)
@@ -1662,11 +1639,8 @@ async function restoreBuiltin(item) {
   }
 }
 
-// "Open stack" sends the operator to the Compose page, which is this app's
-// dedicated stack view. It used to set tab.value = 'stacks', but the template
-// only branches on catalog / managed / autostart, so the button rendered a blank
-// page. It deliberately does not reuse goManage(): the adjacent "Manage" button
-// already does that, and the two are offered as distinct actions.
+// "Open stack" navigates directly to the Compose view; unlike goManage(), it
+// targets stack editing rather than switching to the Managed list tab.
 function openPath() {
   router.push('/compose')
 }
@@ -1759,32 +1733,25 @@ function openJob(jobId, title) {
   logOpen.value = true
   logText.value = t('common.loading')
   const generation = jobPollGeneration
-  let failures = 0
-  const poll = async () => {
-    jobTimer = null
-    if (!curJob.value) return
-    if (typeof document !== 'undefined' && document.hidden) {
-      if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
-      return
-    }
-    try {
+  jobPoller = createJobPoller({
+    intervalMs: 1500,
+    poll: async () => {
+      if (!curJob.value) return false
       const j = asRecord(await getStackJob(curJob.value))
-      if (generation !== jobPollGeneration) return
-      failures = 0
+      if (generation !== jobPollGeneration) return false
       logText.value = finiteText(recGet(j, 'log'), '') + (recGet(j, 'running') ? '\n⏳…' : '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
         refresh()
-        return
+        return false
       }
-    } catch (e) {
+      return true
+    },
+    onError: (e, failures) => {
       if (generation !== jobPollGeneration) return
-      failures++
       if (failures === 1) logText.value = asTrimmed(`${logText.value === t('common.loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
-    }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
-  }
-  void poll()
+    },
+  })
 }
 
 function closeJobLog() {
@@ -1820,10 +1787,7 @@ onUnmounted(() => {
   managedGeneration += 1
   appsDataGeneration += 1
   window.removeEventListener('ptr-refresh', onPtrRefresh)
-  // closeDetail / closeJobLog bump their own generations.  Leave used to
-  // invalidate only the list/catalog counters, so a late getManagedAppDetail
-  // / saveAppCredential / getManagedAppLogs still wrote into the unmounted
-  // drawer and log modal.
+  // closeDetail / closeJobLog invalidate detail, credential, and log state.
   closeDetail()
   closeJobLog()
   if (timer) timer()
@@ -1965,6 +1929,15 @@ provide('appsDrawer', {
 .app-card:hover {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   transform: translateY(-1px);
+}
+.app-grid > .app-card:nth-child(n+10) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 160px;
+}
+@supports not (content-visibility: auto) {
+  .app-grid > .app-card:nth-child(n+10) {
+    contain: layout style paint;
+  }
 }
 
 .app-card.featured {
@@ -2197,21 +2170,6 @@ provide('appsDrawer', {
   word-break: break-word;
 }
 
-.install-log {
-  margin-top: 12px;
-  max-height: 220px;
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--txt);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
-}
-
 /* Size and colour come from the global .meta-count. */
 
 .meta-count { white-space: nowrap; }
@@ -2253,13 +2211,6 @@ provide('appsDrawer', {
 
 .managed-table tbody tr:hover {
   background: var(--table-hover);
-}
-
-.sub-line {
-  font-size: 11px;
-  color: var(--sub);
-  margin-top: 2px;
-  line-height: 1.35;
 }
 
 .ports-cell, .path-cell {

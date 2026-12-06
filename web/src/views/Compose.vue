@@ -61,10 +61,8 @@
           {{ t('compose.yaml_editor') }}
           <span v-if="compose" class="sub" style="text-transform:none">{{ finiteText(recGet(compose, 'compose_path')) }}</span>
         </h2>
-        <!-- A failed read latches here with a retry. It used to fall through to
-             the pick-a-stack placeholder below: the operator had picked one,
-             the load failed, and after the toast faded the page claimed
-             nothing was selected. -->
+        <!-- Keep failed compose reads latched with a retry instead of falling
+             back to the pick-a-stack placeholder. -->
         <LoadFailure v-if="composeError" :detail="composeError" :retry="reloadCompose" :busy="busy" />
         <div v-if="!compose && !composeError" class="placeholder" style="padding:24px">{{ t('compose.pick_stack') }}</div>
         <template v-else-if="compose">
@@ -126,7 +124,7 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, finiteText, recGet } from '../lib/finite'
-import { jobPollDelay } from '../lib/jobPoll'
+import { createJobPoller } from '../lib/jobPoll'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -151,11 +149,9 @@ const compose = ref(null)
 // the editor tile otherwise falls back to "pick a stack", which is false.
 const composeError = ref('')
 const editor = ref('')
-// `running`: a run request and the stack job it starts. `editing`: compose
-// reads, save, validate and create in flight (a count, they can overlap when
-// the user switches stacks). Kept apart because selecting a stack or Refresh
-// used to clear a shared flag, or drop the reply via a generation bump, while
-// a job or a save was still running.
+// `running`: a run request and its stack job. `editing`: compose reads, saves,
+// validations, and creates (ref-counted for stack switches). Kept separate so
+// list reloads never clear active job or save guards.
 const running = ref(false)
 const editing = ref(0)
 const busy = computed(() => running.value || editing.value > 0)
@@ -173,7 +169,7 @@ const newContent = ref(`services:
     ports:
       - "8088:80"
 `)
-let jobTimer = null
+let jobPoller = null
 let jobPollGeneration = 0
 let pageAlive = true
 let stacksGeneration = 0
@@ -181,11 +177,8 @@ let composeGeneration = 0
 
 function stopJobPolling() {
   jobPollGeneration += 1
-  if (jobTimer) clearTimeout(jobTimer)
-  jobTimer = null
-  // run()/watchJob() now hold `busy` for the whole job, so releasing it here
-  // covers the cancel path too. watchJob calls this first and then re-sets busy,
-  // so the ordering is safe.
+  jobPoller?.stop()
+  jobPoller = null
   running.value = false
 }
 
@@ -338,38 +331,24 @@ function watchJob(id) {
   jobLog.value = '…'
   running.value = true
   const generation = jobPollGeneration
-  let failures = 0
-
-  const poll = async () => {
-    jobTimer = null
-    // Same visibility skip as Containers.vue: keep re-arming so the job is picked
-    // up again on return, without polling the host from a hidden tab.
-    if (typeof document !== 'undefined' && document.hidden) {
-      if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
-      return
-    }
-    try {
+  jobPoller = createJobPoller({
+    intervalMs: 1500,
+    poll: async () => {
       const j = asRecord(await getStackJob(id))
-      if (generation !== jobPollGeneration) return
-      failures = 0
+      if (generation !== jobPollGeneration) return false
       jobLog.value = finiteText(recGet(j, 'log'), '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
         void loadStacks()
-        return
+        return false
       }
-    } catch (e) {
+      return true
+    },
+    onError: (e, failures) => {
       if (generation !== jobPollGeneration) return
-      failures++
-      // Surface it rather than leaving jobLog frozen on '…' forever, which is
-      // what a failed first poll looked like.  Once per outage: the loop backs
-      // off instead of adding a line every tick.
       if (failures === 1) jobLog.value = asTrimmed(`${jobLog.value === '…' ? '' : finiteText(jobLog.value, '')}\n⚠ ${finiteText(e.message, '') || finiteText(e)}`)
-    }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
-  }
-
-  void poll()
+    },
+  })
 }
 
 onMounted(() => {

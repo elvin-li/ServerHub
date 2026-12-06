@@ -57,11 +57,9 @@
     </div>
 
     <SkeletonLoader v-if="!loaded" :cols="5" :rows="7" :label="t('common.scanning')" />
-    <!-- On a failed *first* load nothing was fetched, so the banner stands
-         alone: the table used to render its column headers above nothing
-         (the empty-row is loadError-suppressed), claiming a scan that never
-         arrived.  Stale rows still stay on screen under the banner when a
-         later rescan fails (the LoadFailure contract — Services pattern). -->
+    <!-- On a failed initial load with no rows yet, show the alert alone rather
+         than headers above an empty body; keep stale rows visible on rescan
+         failures (LoadFailure contract). -->
     <div v-else-if="asArray(recGet(data, 'checks')).length || !loadError" class="table-wrap">
       <table class="dense fit-m">
         <thead>

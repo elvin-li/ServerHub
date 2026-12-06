@@ -16,8 +16,8 @@
 #     KeepAlive.  `wg-quick up` exits as soon as the interface is configured, so
 #     launchd restarted it forever; /var/log/wireguard-wg0.log is a wall of
 #     "`wg0' already exists as `utun8'".
-#  4. A leftover /var/run/wireguard/wg0.name from a teardown that was killed
-#     part-way leaves the interface permanently unstartable.
+#  4. Stale /var/run/wireguard/wg0.name state after an interrupted teardown
+#     blocks subsequent interface starts until removed.
 #
 #  5. The panel's own WireGuard settings (public endpoint, LAN CIDR, egress
 #     interface) live in services.yaml and were lost when that file was reset to
@@ -54,10 +54,8 @@ done
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
-# The UDP port wg0 was configured to listen on, read from its conf (empty when
-# the file is unreadable or has no ListenPort).  The verification step used to
-# grep for a hard-coded 51821, so any other port printed an empty "listening"
-# line next to a perfectly healthy tunnel.
+# Extract wg0's configured ListenPort dynamically from its conf (empty when
+# unreadable or unset) so verification works on non-default ports too.
 conf_listen_port() {
   [ -r "$1" ] || return 0
   awk -F= '{ k = $1; gsub(/[ \t\r]/, "", k)
@@ -255,8 +253,8 @@ else
 fi
 CONF="$BREW_PREFIX/etc/wireguard/wg0.conf"
 sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" down "$CONF" 2>&1 | tail -2 || true
-# wg-quick does not clean up after a teardown that was interrupted, and the
-# leftover record makes every subsequent `up` abort with "already exists".
+# Remove any stale /var/run/wireguard/wg0.name before bringing wg0 back up so
+# interrupted teardowns do not fail with "already exists".
 sudo rm -f /var/run/wireguard/wg0.name
 sudo "$BREW_PREFIX/bin/bash" "$BREW_PREFIX/bin/wg-quick" up "$CONF" 2>&1 | tail -3
 

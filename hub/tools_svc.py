@@ -7,6 +7,7 @@ Useful Unraid Tools mapped here:
 Inspired by Cockpit (logs/services), OMV (SMART/updates), CasaOS (simple tiles).
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -41,70 +42,22 @@ from hub.docker_cli import (
 )
 from hub.paths import BASE, BREW, DOCKER, ORB
 from hub.proc_cache import ps_lines
-from hub.util import LazyPool, fan_out, read_bytes_capped, safe_json_loads, sh, strftime_now, tail_file_lines, ttl_memo
+from hub.util import LazyPool, brew_env as _brew_env_impl, fan_out, read_bytes_capped, safe_json_loads, sh, strftime_now, tail_file_lines, ttl_memo
 from hub.brew_cache import _brew_busy
 
 _pool = LazyPool(2, "hub-tools")
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/tools launchd views.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/tools launchd views.
 _PLIST_CAP = 256 * 1024
 
 
-def shutdown_executor() -> None:
-    _pool.shutdown()
+_isinst = _safe.safe_isinstance
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so an ``sh``-stub leftover whose
-    ``__class__`` is a raising property blew straight through the bare
-    bytes gate below before the scrub could run — a raw 500 on
-    POST /api/tools/net/ping and every other ``_sh`` consumer (the
-    bookmarks8/modules8 rule).
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
-
-
-def _mapping_get(mapping, key, default=None):
-    """Field read that a hostile mapping *key* cannot 500.
-
-    The ups_svc/vms_svc/health11 rule, which the updates snapshot's bare
-    ``_updates_cache["v"]`` subscript and ``hit.get("brew")`` probe never
-    got: even a plain-dict lookup still runs the *stored keys'* own
-    ``__eq__`` during the hash probe, so a leftover str-subclass key whose
-    hash shadows ``v``/``t``/``brew`` (raising ``__eq__``) used to raise
-    straight out of :func:`_updates_fresh` — a raw 500 on GET
-    /api/tools/updates, the Homebrew update card included — and out of
-    :func:`_brew_outdated`'s busy/cooldown fallback, silently dropping the
-    previous brew answer.  Only the shadowed field degrades.
-    """
-    if not _isinst(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _updates_cache_store(**fields) -> None:
-    """Write the updates-cache slots through a hostile *key* in the table.
-
-    A hash-shadowing junk key raises out of the C-level insert compare
-    (never out of a plain ``t``/``v`` overwrite), so the final
-    ``_updates_cache.update`` used to 500 GET /api/tools/updates at the very
-    end of a successful probe — after ``brew outdated`` and
-    ``softwareupdate`` had already been paid for.  ``clear()`` never
-    compares keys, so evicting the poison and rewriting always lands (the
-    health11 rule).
-    """
+    """Write the updates-cache slots through a hostile *key* in the table."""
     try:
         _updates_cache.update(**fields)
     except _CONTROL_FLOW:
@@ -120,60 +73,11 @@ def _updates_cache_store(**fields) -> None:
 
 
 def _as_text(value) -> str:
-    """``sh`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 Tools JSON."""
-    if _isinst(value, (bytes, bytearray)):
-        try:
-            # Unbound base decode: a subclass ``.decode`` bomb riding a
-            # cross-module row (a disk power_state, say) used to raise here
-            # and 500 GET /api/tools/hardware.  The try is for a *lying*
-            # ``__class__`` (claims bytes, is not): the unbound call
-            # TypeErrors and junk answers "" like any unreadable leftover.
-            base = bytes if _isinst(value, bytes) else bytearray
-            value = base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    elif value is None:
-        return ""
-    else:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        # Unbound base encode (the storage7 rule): a ``__str__`` override may
-        # *return* a str subclass whose bound ``encode`` bombs, and the old
-        # ``value.encode(...)`` dispatched into it — degrading a readable
-        # cross-module answer (a DNS ip, a ps row) to "".  ``str.encode``
-        # reads the real char storage, so the text survives the bomb.
-        return str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+    return _safe.as_text(value, use_str_direct=True)
 
 
 def _as_rc(value) -> int:
-    """Exact int exit status from a possibly-poisoned ``rc``.
-
-    The network_svc ``_as_rc`` rule: a real spawn always answers an exact
-    int, but ``sh`` is stubbed in-process and an rc *subclass* whose
-    ``__eq__`` bombs detonated the very first ``rc == 0`` /
-    ``_spawn_sentinel`` compare — a raw 500 on POST /api/tools/net/ping.
-    Junk degrades to ``-255``: nonzero (a poisoned rc is not consent to
-    claim success) and never ``-1`` (the vanished-spawn sentinel must stay
-    unforgeable).
-    """
+    """Exact int exit status from a possibly-poisoned ``rc``."""
     if type(value) is not int:
         try:
             value = int(value)
@@ -186,52 +90,18 @@ def _as_rc(value) -> int:
     try:
         str(value)
     except ValueError:
-        # Over-cap exact int (a YAML hex leftover skips CPython's digit
-        # cap): it blows any ``rc={rc}`` message render the same way.
+        # Over-cap exact int (a YAML hex malformed skips CPython's digit cap):
+        # it blows any ``rc={rc}`` message render the same way.
         return -255
     return value
 
 
-def _sh_triple(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    The network_svc ``_sh_triple`` rule: a real spawn always answers an
-    exact 3-tuple, but ``sh`` is stubbed in-process, and the bare
-    ``rc, out, err = sh(...)`` unpack dispatched into the answer's own
-    iteration — a tuple/list *subclass* whose bound ``__iter__`` bombs, or
-    a lying ``__class__`` claiming tuple/list over no real sequence
-    storage (the modules9/bookmarks9 impostor class) — a raw 500 on
-    POST /api/tools/net/ping and /net/flush-dns before the per-slot
-    laundering could run.  Unbound base reads keep an honest answer in a
-    subclass wrapper intact (the vanished-spawn sentinel included); junk
-    degrades to ``(-255, "", "")`` — nonzero, and never the ``-1``
-    sentinel, so it can neither claim success nor forge the coded 503.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isinst(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isinst(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh_triple = _safe.sh_triple
 
 
 def _sh(cmd, timeout=10, **kwargs):
-    # Tests stub ``sh`` with leftover None/bytes/int; parsers below assume text.
+    # Tests stub ``sh`` with malformed None/bytes/int; parsers below assume
+    # text.
     rc, out, err = _sh_triple(sh(cmd, timeout=timeout, **kwargs))
     return _as_rc(rc), _as_text(out), _as_text(err)
 
@@ -315,12 +185,12 @@ def top_processes(limit: int = 25) -> list:
     # the *parsed and sorted* rows, which the shared table deliberately does not.
     lines = ps_lines()
     if _isinst(lines, list):
-        # Exact-list copy through the unbound base read: a leftover
-        # list-subclass table whose bound ``__len__`` / ``__getitem__``
-        # raises passes the isinstance gate, and the bomb used to blow
-        # ``len(lines)`` / ``lines[1:]`` below and 500
-        # GET /api/system/processes.  (An ``__iter__`` bomb was already
-        # neutralized by the slice; these two were not.)
+        # Exact-list copy through the unbound base read: a malformed
+        # list-subclass table whose bound ``__len__`` / ``__getitem__`` raises
+        # passes the isinstance gate, and the bomb can otherwise blow
+        # ``len(lines)`` / ``lines[1:]`` below and 500 GET
+        # /api/system/processes. (An ``__iter__`` bomb was already neutralized
+        # by the slice; these two were not.)
         lines = list.__getitem__(lines, slice(None))
     else:
         try:
@@ -392,10 +262,10 @@ def _docker_gone(rc: int, out: str, err: str) -> bool:
     suspicious = looks_engine_down(text) or (
         looks_cli_vanished(text) and not cli_on_disk()
     )
-    # _safe_flag: the forced probe is a cross-module read, and a leftover
-    # ``__bool__`` bomb riding its answer used to raise here — a raw 500 on
-    # GET /api/docker/df and POST /api/tools/docker/prune instead of the
-    # engine-down classification.  An unanswerable probe counts as down.
+    # _safe_flag: the forced probe is a cross-module read, and a malformed
+    # ``__bool__`` bomb riding its answer can otherwise raise here — a raw 500
+    # on GET /api/docker/df and POST /api/tools/docker/prune instead of the
+    # engine-down classification. An unanswerable probe counts as down.
     return suspicious and not _safe_flag(engine_up(force=True))
 
 
@@ -448,11 +318,11 @@ def _docker_df_cached() -> dict:
     if _is_apple_engine():
         return _apple_df()
     # _safe_flag: ``engine_up()`` is a cross-module read and these three
-    # docker views trusted its bool contract wholesale — a leftover
-    # ``__bool__`` bomb answer used to raise out of the bare ``if not`` and
-    # 500 GET /api/docker/df, GET /api/docker/sizes and
-    # POST /api/tools/docker/prune (diagnostics' probe_docker was already
-    # guarded).  An unanswerable flag degrades to engine-down.
+    # docker views trusted its bool contract wholesale — a malformed
+    # ``__bool__`` bomb answer can otherwise raise out of the bare ``if not``
+    # and 500 GET /api/docker/df, GET /api/docker/sizes and POST
+    # /api/tools/docker/prune (diagnostics' probe_docker was already guarded).
+    # An unanswerable flag degrades to engine-down.
     if not _safe_flag(engine_up()):
         return {"engine_up": False, "raw": "", "lines": []}
     rc, out, err = _docker("system", "df", timeout=30)
@@ -512,18 +382,7 @@ def _df_payload(value) -> dict | None:
 
 
 def docker_disk_usage() -> dict:
-    """``docker system df`` totals with a leftover in the memo store defused.
-
-    ``ttl_memo``'s cache dict is a module-lifetime store that outlives every
-    request (the docker11 ``_engine_cache`` class), and GET /api/docker/df
-    returned its hit raw: a junk stamp detonated the freshness probe, a
-    non-tuple hit detonated the wrapper's own subscript, and a junk value —
-    a ``__class__``-property bomb, a bare scalar — rode straight into
-    Starlette's encoder (or out to the client as the wrong shape entirely).
-    Junk is evicted (``invalidate`` never compares keys, the health11 rule)
-    and the probe re-runs once; junk that survives eviction reads as
-    engine-down — the same coded shape as a stopped engine, never a raw 500.
-    """
+    """``docker system df`` totals with a malformed value in the memo store defused."""
     for attempt in (0, 1):
         try:
             raw = _docker_df_cached()
@@ -673,11 +532,11 @@ def docker_prune(what: str = "dangling", confirm: bool = False) -> dict:
     docker_disk_usage.invalidate()
     if _docker_gone(rc, out, err):
         # The engine_up() gate at entry trusts a 5s memo; an engine that died
-        # inside the TTL used to surface as an uncoded ok:false carrying the
-        # raw untranslated daemon stderr — and a CLI that vanished inside it
-        # as an uncoded ok:false carrying the raw two-word spawn sentinel.
-        # Coded soft-fail (dict contract, like tools ping/dns) with the
-        # fields Tools.vue already renders.
+        # inside the TTL can otherwise surface as an uncoded ok:false carrying
+        # the raw untranslated daemon stderr — and a CLI that vanished inside
+        # it as an uncoded ok:false carrying the raw two-word spawn sentinel.
+        # Coded soft-fail (dict contract, like tools ping/dns) with the fields
+        # Tools.vue already renders.
         fail = soft_fail("container.engine_down")
         fail["what"] = what
         fail["df"] = None
@@ -713,8 +572,9 @@ def diagnostics() -> dict:
             return None
         try:
             # ``isdigit()`` does not bound length: ``int()`` of a >4300-digit
-            # leftover is ValueError (CPython's str->int cap), which used to
-            # 500 GET /api/system/diagnostics through fan_out.
+            # malformed value is ValueError (CPython's str->int cap), which
+            # can otherwise trigger HTTP 500 GET /api/system/diagnostics
+            # through fan_out.
             return int(out)
         except (TypeError, ValueError, OverflowError):
             return None
@@ -723,8 +583,9 @@ def diagnostics() -> dict:
         rc, out, _ = _sh(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3)
         if rc != 0 or not out.isdigit():
             return None
-        # A leftover 400-digit ``hw.memsize`` OverflowError'd GET
-        # /api/diagnostics; a >4300-digit one ValueError'd ``int()`` itself.
+        # A malformed value 400-digit ``hw.memsize`` would otherwise raise
+        # OverflowError on GET /api/diagnostics; a >4300-digit one would
+        # otherwise raise ValueError on ``int()`` itself.
         try:
             gb = round(int(out) / 2**30, 1)
         except (TypeError, ValueError, OverflowError):
@@ -740,7 +601,8 @@ def diagnostics() -> dict:
                     try:
                         return int(time.time()) - int(m.group(1))
                     except (TypeError, ValueError, OverflowError):
-                        # Leftover ``time.time() = inf`` OverflowError'd GET /api/diagnostics.
+                        # Malformed ``time.time() = inf`` would otherwise
+                        # raise OverflowError on GET /api/diagnostics.
                         return None
         except _CONTROL_FLOW:
             raise
@@ -789,11 +651,11 @@ def diagnostics() -> dict:
     except OSError:
         load1 = load5 = load15 = 0.0
     load1, load5, load15 = _finite_load(load1), _finite_load(load5), _finite_load(load15)
-    # The last two used to be inlined in the return dict below, so they ran *after*
-    # this wave rather than in it -- `platform.platform()` two spawns deep and
-    # `host_ip()` another two, four spawns of pure tail on an endpoint whose whole
-    # point is to answer quickly when something is wrong.  Neither reads anything
-    # else here, and neither is read by anything here.
+    # The last two can otherwise be inlined in the return dict below, so they
+    # ran *after* this wave rather than in it -- `platform.platform()` two
+    # spawns deep and `host_ip()` another two, four spawns of pure tail on an
+    # endpoint whose whole point is to answer quickly when something is wrong.
+    # Neither reads anything else here, and neither is read by anything here.
     (
         hostname, model, ncpu, mem_gb, uptime_s, (eng, df), plat, ip,
     ) = fan_out(
@@ -821,10 +683,10 @@ def diagnostics() -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A leftover history table that refuses ``len()`` (a list-subclass
-        # ``__len__`` bomb, an unsized answer) used to raise here — the one
-        # unguarded cross-module read left in this collector — and 500
-        # GET /api/system/diagnostics after every probe had answered.
+        # A malformed history table that refuses ``len()`` (a list-subclass
+        # ``__len__`` bomb, an unsized answer) can otherwise raise here — the
+        # one unguarded cross-module read left in this collector — and 500 GET
+        # /api/system/diagnostics after every probe had answered.
         metrics_points = 0
     return {
         "hostname": _as_text(hostname),
@@ -840,15 +702,17 @@ def diagnostics() -> dict:
         "root_disk_free_gb": root_disk_free_gb,
         "orbstack": eng,
         # shutil.which resolves these at import from a surrogateescape-decoded
-        # PATH; a leftover lone surrogate served raw 500'd the UTF-8 encode of
-        # GET /api/system/diagnostics (the _host_snapshot fix, one module over).
+        # PATH; a lone surrogate served raw would otherwise trigger HTTP 500
+        # on the UTF-8 encode of GET /api/system/diagnostics (the
+        # _host_snapshot fix, one module over).
         "docker_cli": _as_text(DOCKER),
         "orb_cli": _as_text(ORB),
         "python": _as_text(platform.python_version()),
         # host_ip() sanitizes its own answer today, but this boundary echoed
-        # it raw while every sibling field goes through _as_text — a leftover
-        # lone-surrogate address 500'd the UTF-8 encode and a >4300-digit int
-        # ValueError'd Starlette's json.dumps on GET /api/system/diagnostics.
+        # it raw while every sibling field goes through _as_text — a malformed
+        # lone-surrogate address would otherwise trigger HTTP 500 on the UTF-8
+        # encode and a >4300-digit int would otherwise raise ValueError on
+        # Starlette's json.dumps on GET /api/system/diagnostics.
         "host_ip": _as_text(ip),
         "docker_df": df,
         "metrics_points": metrics_points,
@@ -1051,7 +915,8 @@ def _profiler_report(entry) -> tuple[int, str]:
     except _CONTROL_FLOW:
         raise
     except BaseException as exc:  # noqa: BLE001 - one report must not lose the rest
-        # leftover ``str(exc)`` RecursionError / ``\\ud800`` used to 500 GET /api/tools.
+        # malformed ``str(exc)`` RecursionError / ``\\ud800`` can otherwise
+        # trigger HTTP 500 GET /api/tools.
         return 1, _as_text(exc)[:4000]
     text = (out or err or "").strip()
     if len(text) > 4000:
@@ -1072,8 +937,8 @@ def _renderable_number(value):
         if type(value) is not int:
             try:
                 # Base coercion to an exact int: a subclass ``__str__`` bomb
-                # used to blow the digit-cap probe below (only ValueError was
-                # caught) and 500 GET /api/tools/hardware.
+                # can otherwise blow the digit-cap probe below (only
+                # ValueError was caught) and 500 GET /api/tools/hardware.
                 value = int.__index__(value)
             except _CONTROL_FLOW:
                 raise
@@ -1097,7 +962,7 @@ def _renderable_number(value):
 
 
 def _safe_flag(value, *, tri: bool = False):
-    """``bool(value)`` that a leftover ``__bool__`` bomb cannot raise through."""
+    """``bool(value)`` that a malformed ``__bool__`` bomb cannot raise through."""
     if tri and value is None:
         return None
     try:
@@ -1117,11 +982,6 @@ def _power_disk_row(d) -> dict | None:
     degrade to ""), ``size_gb`` through the renderable-number probe, and the
     two flags through ``bool``, so a poisoned row costs itself one field
     rather than the whole cached payload.
-
-    Reads are unbound (``dict.get``): a dict-subclass row whose bound
-    ``get()`` raises still passes the isinstance gate, and the bomb used to
-    escape into ``fan_out`` — which re-raises on iteration — and 500
-    GET /api/tools/hardware.  Same for ``__bool__`` bombs on the two flags.
     """
     if not _isinst(d, dict):
         return None
@@ -1167,12 +1027,13 @@ def _hardware_profile_uncached() -> dict:
             raise
         except BaseException:
             return []
-        # Field-by-field, not pass-through: this boundary used to copy the six
-        # fields raw, so one leftover ``\ud800`` name / inf size_gb / bytes
-        # power_state in a single row 500'd GET /api/tools/hardware at
-        # Starlette's encode — outside the try above — and the poisoned
-        # payload then sat in _hw_cache, re-serving that 500 for the full
-        # 5-minute TTL with the four profiler sections wiped alongside.
+        # Field-by-field, not pass-through: this boundary can otherwise copy
+        # the six fields raw, so one malformed ``\ud800`` name / inf size_gb /
+        # bytes power_state in a single row would otherwise trigger HTTP 500
+        # on GET /api/tools/hardware at Starlette's encode — outside the try
+        # above — and the poisoned payload then sat in _hw_cache, re-serving
+        # that 500 for the full 5-minute TTL with the four profiler sections
+        # wiped alongside.
         out = []
         for d in rows:
             try:
@@ -1211,10 +1072,11 @@ def _hardware_profile_uncached() -> dict:
 # ─── Updates ─────────────────────────────────────────────────────────────────
 
 def _updates_fresh() -> dict | None:
-    # _mapping_get, not the bare subscripts: a leftover hash-shadowing
-    # str-subclass key planted in the module cache detonated the C-level
-    # lookup itself and 500'd every GET /api/tools/updates.  An unreadable
-    # slot reads as expired and re-probes like any other cache poisoning.
+    # _mapping_get, not the bare subscripts: a malformed hash-shadowing
+    # str-subclass key planted in the module cache would fail on the C-level
+    # lookup itself and would otherwise trigger HTTP 500 on every GET
+    # /api/tools/updates. An unreadable slot reads as expired and re-probes
+    # like any other cache poisoning.
     v = _mapping_get(_updates_cache, "v")
     if v is None:
         return None
@@ -1223,11 +1085,11 @@ def _updates_fresh() -> dict | None:
         return None
     try:
         stamp = float(stamp)
-        # Finite check first: a leftover ``.inf`` stamp makes ``now - stamp``
-        # ``-inf``, which reads as *infinitely fresh* and freezes the
-        # Homebrew / macOS / GitHub cards for the life of the process.
-        # ``float()`` of an over-cap int OverflowErrors, and a non-numeric
-        # stamp TypeError'd the subtraction outright.
+        # Finite check first: a malformed ``.inf`` stamp makes ``now - stamp``
+        # ``-inf``, which reads as *infinitely fresh* and freezes the Homebrew
+        # / macOS / GitHub cards for the life of the process. ``float()`` of
+        # an over-cap int OverflowErrors, and a non-numeric stamp TypeError'd
+        # the subtraction outright.
         if (
             stamp == stamp
             and abs(stamp) != float("inf")
@@ -1325,10 +1187,7 @@ _brew_fail_streak = 0
 
 
 def _brew_env() -> dict:
-    env = dict(os.environ)
-    env.setdefault("HOMEBREW_NO_AUTO_UPDATE", "1")
-    env.setdefault("HOMEBREW_NO_ANALYTICS", "1")
-    return env
+    return _brew_env_impl(ensure_path=False)
 
 
 def _brew_outdated() -> dict:
@@ -1637,12 +1496,12 @@ def _github_get_json(path: str):
         except BaseException:
             pass
     try:
-        # parse_int_capped: a leftover >4300-digit numeric literal makes
-        # ``json.loads`` itself raise ValueError (not JSONDecodeError) at
-        # CPython's str->int digit cap, so one unrenderable number (a release
-        # ``id``, say) used to wipe the whole updates card to
+        # parse_int_capped: a malformed value >4300-digit numeric literal
+        # makes ``json.loads`` itself raise ValueError (not JSONDecodeError)
+        # at CPython's str->int digit cap, so one unrenderable number (a
+        # release ``id``, say) can otherwise wipe the whole updates card to
         # "invalid github json" — and the tags fallback with it, since both
-        # routes share this reader.  The hook loads the huge literal as None
+        # routes share this reader. The hook loads the huge literal as None
         # and the tag/notes fields the card actually renders survive.
         parsed = safe_json_loads(
             raw.decode("utf-8", "replace") or "null", parse_int=parse_int_capped,
@@ -1832,10 +1691,10 @@ def apply_brew_upgrade(*, confirm: bool = False) -> dict:
     if not confirm:
         raise api_error("tools.confirm_required")
     # Guarded: this route's only lock probe belongs to brew_cache, and an
-    # unreadable pgrep answer used to raise straight out of the handler —
-    # a raw 500 on POST /api/tools/updates/brew.  Treating it as "not busy"
-    # lets brew's own flock arbitrate, which is what the panel wants
-    # anyway; a truly held lock still surfaces as brew's own message.
+    # unreadable pgrep answer can otherwise raise straight out of the handler
+    # — a raw 500 on POST /api/tools/updates/brew. Treating it as "not busy"
+    # lets brew's own flock arbitrate, which is what the panel wants anyway; a
+    # truly held lock still surfaces as brew's own message.
     try:
         busy = _brew_busy()
     except _CONTROL_FLOW:
@@ -1947,11 +1806,11 @@ def net_ping(host: str, count: int = 3) -> dict:
     if not cli_args.is_safe_hostname(host):
         return soft_fail("tools.bad_host")
     # Unbound ``str.strip`` (the health_svc encode-bomb rule at strip rank):
-    # the route hands over a Pydantic-exact str, but a str-subclass host
-    # whose bound ``.strip`` raises passed the guard above and 500'd the
-    # in-process call where every junk host earns the coded refusal.  The
-    # unbound base method also answers an exact str, so the subclass's other
-    # overrides cannot ride into the argv below.
+    # the route hands over a Pydantic-exact str, but a str-subclass host whose
+    # bound ``.strip`` raises passed the guard above and would otherwise
+    # trigger HTTP 500 on the in-process call where every junk host earns the
+    # coded refusal. The unbound base method also answers an exact str, so the
+    # subclass's other overrides cannot ride into the argv below.
     host = str.strip(host)
     count = _clamp_int(count, 3, 1, 10)
     rc, out, err = _sh(
@@ -2000,18 +1859,18 @@ def net_dns_lookup(name: str) -> dict:
         seen = set()
         for fam, _, _, _, sockaddr in infos:
             ip = sockaddr[0]
-            # Raw membership first so an unhashable leftover stays the coded
+            # Raw membership first so an unhashable malformed stays the coded
             # failure below (TypeError lands in the except like any other
             # resolver fault) instead of being coerced into a junk answer.
             if ip in seen:
                 continue
             seen.add(ip)
             # getaddrinfo answers are str, but this boundary echoed
-            # ``sockaddr[0]`` raw: a leftover >4300-digit int (int->str digit
-            # cap ValueError), lone-surrogate str (UnicodeEncodeError) or
-            # non-finite float (allow_nan=False) used to 500 the Starlette
-            # render of POST /api/tools/net/dns.  Scrub; an unrenderable ip
-            # costs its own row, never the lookup.
+            # ``sockaddr[0]`` raw: a malformed value >4300-digit int (int->str
+            # digit cap ValueError), lone-surrogate str (UnicodeEncodeError)
+            # or non-finite float (allow_nan=False) can otherwise trigger HTTP
+            # 500 the Starlette render of POST /api/tools/net/dns. Scrub; an
+            # unrenderable ip costs its own row, never the lookup.
             ip_text = _as_text(ip)[:64]
             if not ip_text:
                 continue
@@ -2023,9 +1882,7 @@ def net_dns_lookup(name: str) -> dict:
         raise
     except BaseException as e:
         return {"ok": False, "name": name, "message": _as_text(e), "results": []}
-    # also dig if available for NS/info
-    # System dig first. which("dig") used to win, so a PATH hijack could
-    # replace the resolver this endpoint echoes back to the browser.
+    # also dig if available for NS/info System dig first.
     try:
         system_dig = Path("/usr/bin/dig").is_file()
     except OSError:
@@ -2039,7 +1896,8 @@ def net_dns_lookup(name: str) -> dict:
             dig = ""
     dig_out = ""
     try:
-        # Path("").exists() is True (cwd); an empty which() used to spawn [""].
+        # Path("").exists() is True (cwd); an empty which() can otherwise
+        # spawn [""].
         have_dig = bool(dig) and Path(dig).is_file()
     except OSError:
         have_dig = False
@@ -2166,29 +2024,18 @@ def flush_dns() -> dict:
 
 # ─── LaunchAgents (broader than timers) ──────────────────────────────────────
 
-def _truthy(value) -> bool:
-    """Guarded ``bool(...)``: a leftover ``__bool__``/``__len__`` bomb in a
-    parsed plist value must degrade to False, never raise out of the
-    launchd readers into a raw 500."""
-    if type(value) is bool:
-        return value
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _plist_map(pl) -> dict | None:
     """Plain-dict copy of a parsed plist, or None.
 
-    ``dict(subclass)`` copies through CPython's C-level storage, bypassing
-    a leftover's overridden ``.get``/``items``/``keys`` (the host6 _as_map
-    rule): a parser answer that is a dict *subclass* with a bombing bound
-    ``.get`` passed the old ``_isinst(pl, dict)`` gate and raised out of
-    the field reads — a raw 500 on GET /api/system/scheduler and
-    GET /api/tools/agents.
+    ``dict(subclass)`` copies through CPython's C-level storage, bypassing a
+    malformed value's overridden ``.get``/``items``/``keys`` (the host6
+    _as_map rule): a parser answer that is a dict *subclass* with a bombing
+    bound ``.get`` passed the old ``_isinst(pl, dict)`` gate and raised out of
+    the field reads — a raw 500 on GET /api/system/scheduler and GET
+    /api/tools/agents.
     """
     if not _isinst(pl, dict):
         return None
@@ -2203,11 +2050,11 @@ def _plist_map(pl) -> dict | None:
 def _args_text(args, cap: int) -> str:
     """ProgramArguments joined for display.  Never raises.
 
-    Exact-list copy through the unbound base read (the top_processes rule):
-    a leftover ProgramArguments that is a list *subclass* whose bound
-    ``__iter__`` bombs passed the isinstance gate and blew the join —
-    a raw 500 on both launchd views; the real elements sit readable in the
-    C-level storage and survive.
+    Exact-list copy through the unbound base read (the top_processes rule): a
+    malformed ProgramArguments that is a list *subclass* whose bound
+    ``__iter__`` bombs passed the isinstance gate and blew the join — a raw
+    500 on both launchd views; the real elements sit readable in the C-level
+    storage and survive.
     """
     if not _isinst(args, list):
         return ""
@@ -2226,7 +2073,7 @@ def _plist_int(raw):
     if _isinst(raw, int):
         try:
             # Base coercion to an exact int first: an int *subclass* whose
-            # ``__int__``/``__index__`` bombs used to raise past the
+            # ``__int__``/``__index__`` bombs can otherwise raise past the
             # enumerated catch below and 500 the launchd views.
             value = int.__index__(raw)
         except _CONTROL_FLOW:
@@ -2257,13 +2104,13 @@ def _plist_int(raw):
 def _plist_jsonable(value, depth: int = 0):
     """Drop inf/nan/``\\ud800`` so Starlette's allow_nan=False encoder cannot 500.
 
-    Coercions run on the *base* types (the storage7 unbound rule): every
-    bound dispatch here — ``value.items()``, iteration, ``value.decode``,
-    the bare ``str()`` digit-cap probe — reflected into a leftover
-    subclass's own override, and a calendar carrying an items()-bomb dict,
-    an ``__iter__``-bomb list, a decode()-bomb bytes or an
-    ``__index__``/``__str__``-bomb int answered a raw 500 on
-    GET /api/system/scheduler where its plain-typed siblings rendered fine.
+    Coercions run on the *base* types (the storage7 unbound rule): every bound
+    dispatch here — ``value.items()``, iteration, ``value.decode``, the bare
+    ``str()`` digit-cap probe — reflected into a malformed subclass's own
+    override, and a calendar carrying an items()-bomb dict, an
+    ``__iter__``-bomb list, a decode()-bomb bytes or an
+    ``__index__``/``__str__``-bomb int answered a raw 500 on GET
+    /api/system/scheduler where its plain-typed siblings rendered fine.
     """
     if depth > 8:
         return None
@@ -2273,7 +2120,8 @@ def _plist_jsonable(value, depth: int = 0):
         if type(value) is not int:
             try:
                 # Base coercion to an exact int: a subclass ``__str__`` bomb
-                # used to raise a non-ValueError past the digit-cap probe.
+                # can otherwise raise a non-ValueError past the digit-cap
+                # probe.
                 value = int.__index__(value)
             except _CONTROL_FLOW:
                 raise
@@ -2283,9 +2131,10 @@ def _plist_jsonable(value, depth: int = 0):
             str(value)
         except ValueError:
             # Past CPython's int->str digit cap the encoder cannot render the
-            # number at all — a hex-plist calendar minute dodges the parse-time
-            # cap (``int(raw, 16)``) and used to ValueError Starlette's own
-            # json.dumps.  Same drop as its inf float sibling below.
+            # number at all — a hex-plist calendar minute dodges the
+            # parse-time cap (``int(raw, 16)``) and can otherwise ValueError
+            # Starlette's own json.dumps. Same drop as its inf float sibling
+            # below.
             return None
         return value
     if _isinst(value, float):
@@ -2342,12 +2191,14 @@ def _plist_jsonable(value, depth: int = 0):
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A raising ``isoformat`` property used to blow the probe itself.
+        # A raising ``isoformat`` property can otherwise blow the probe
+        # itself.
         iso = None
     if callable(iso):
         try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/tools launchd.
+            # isoformat() is usually a str; a malformed value that returns inf
+            # can otherwise skip the float sanitizer and 500 GET /api/tools
+            # launchd.
             return _plist_jsonable(iso(), depth + 1)
         except _CONTROL_FLOW:
             raise
@@ -2363,8 +2214,8 @@ def launchd_timers() -> list:
     try:
         agents = os.path.expanduser("~/Library/LaunchAgents")
     except (OSError, RuntimeError, ValueError, TypeError):
-        # RuntimeError: leftover HOME unset; ValueError: leftover NUL in HOME.
-        # GET /api/tools launchd timers used to 500.
+        # RuntimeError: malformed HOME unset; ValueError: malformed NUL in
+        # HOME. GET /api/tools launchd timers can otherwise trigger HTTP 500.
         return []
     try:
         paths = sorted(glob.glob(f"{agents}/*.plist"))
@@ -2379,14 +2230,15 @@ def launchd_timers() -> list:
         except BaseException:
             continue
         # Laundered plain-dict copy, then plain reads: a dict-*subclass*
-        # parser answer with a bombing bound ``.get`` used to raise out of
-        # the field reads below and 500 GET /api/system/scheduler.
+        # parser answer with a bombing bound ``.get`` can otherwise raise out
+        # of the field reads below and 500 GET /api/system/scheduler.
         pl = _plist_map(pl)
         if pl is None:
             continue
         label = pl.get("Label")
-        # No bare ``or`` fallback: it dispatched into a leftover Label's own
-        # ``__bool__``, and the bomb 500'd both launchd views.
+        # No bare ``or`` fallback: it dispatched into a malformed Label's own
+        # ``__bool__``, and the bomb would otherwise trigger HTTP 500 on both
+        # launchd views.
         if not _isinst(label, str) or not label:
             label = Path(path).stem
         label = _as_text(label)
@@ -2410,7 +2262,7 @@ def launchd_agents_summary() -> dict:
     try:
         agents_dir = Path(os.path.expanduser("~/Library/LaunchAgents"))
     except (OSError, RuntimeError, ValueError, TypeError):
-        # RuntimeError: leftover HOME unset on GET /api/tools launchd agents.
+        # RuntimeError: malformed HOME unset on GET /api/tools launchd agents.
         return {
             "count": 0,
             "agents": [],
@@ -2434,8 +2286,8 @@ def launchd_agents_summary() -> dict:
             continue
         # Laundered plain-dict copy + guarded bools: a dict-subclass parser
         # answer with a bombing ``.get``, or a ``__bool__``-bomb
-        # RunAtLoad/KeepAlive/Disabled/calendar value, used to raise out of
-        # these reads and 500 GET /api/tools/agents.
+        # RunAtLoad/KeepAlive/Disabled/calendar value, can otherwise raise out
+        # of these reads and 500 GET /api/tools/agents.
         pl = _plist_map(pl)
         if pl is None:
             items.append({
@@ -2496,13 +2348,15 @@ def about_info() -> dict:
         "name": "ServerHub",
         "version": __version__,
         "tagline_key": "tools.about_tagline",
-        # Scrubbed for the same reason as diagnostics(): the raw echo used
-        # to 500 GET /api/tools/about on a leftover surrogate / over-cap int.
+        # Scrubbed for the same reason as diagnostics(): the raw echo can
+        # otherwise trigger HTTP 500 GET /api/tools/about on a surrogate /
+        # over-cap int.
         "host_ip": _as_text(ip),
         "platform": _as_text(plat),
         "python": _as_text(platform.python_version()),
-        # BASE derives from __file__; a checkout path with a leftover non-UTF-8
-        # byte surfaces as a lone surrogate and 500'd GET /api/tools/about.
+        # BASE derives from __file__; a checkout path with a stale non-UTF-8
+        # byte surfaces as a lone surrogate and would otherwise trigger HTTP
+        # 500 on GET /api/tools/about.
         "base": _as_text(BASE),
         "credit_keys": [
             "tools.credit_stack",

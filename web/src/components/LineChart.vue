@@ -364,8 +364,7 @@ const xTicks = computed(() => {
   const span = ext.hi - ext.lo
   if (!(span > 0)) return []
   let n = xTickCount(span)
-  // A leftover non-finite rect would make the tick count NaN, and the loop
-  // below would then emit no labels at all rather than too many.
+  // Guard against non-finite container widths that produce NaN tick counts.
   const width = axisWidth.value
   if (Number.isFinite(width) && width > 0) {
     n = Math.max(2, Math.min(n, Math.floor(width / X_LABEL_MIN_PX)))
@@ -645,10 +644,7 @@ function formatLegend(v) {
 .lc.quiet .plot-body { border-left: none; }
 
 /* Y labels in real HTML — fixed aspect, no SVG stretch.
-   Axis labels take --sub at full strength: they are 10px, and the extra
-   opacity: .8 they used to carry pushed the effective colour to #8b8b8f on
-   white, i.e. 3.4:1, under the AA floor for text that small. --sub is already
-   the muted tone each theme picked, so dimming it twice was the bug. */
+   Use --sub directly at full opacity so 10px labels keep theme AA contrast. */
 .y-axis {
   position: relative;
   width: 34px;
@@ -724,6 +720,7 @@ function formatLegend(v) {
   width: 100%;
   height: 100%;
   display: block;
+  contain: layout style;
   color: var(--sub);
   overflow: visible;
 }

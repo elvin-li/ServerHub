@@ -13,75 +13,21 @@ from pathlib import Path
 from hub import gpu_native, proc_names
 from hub.proc_cache import ps_lines
 from hub.util import LazyPool, sh, strftime_now
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    planted in the sensors / top caches detonated ``_jsonable``'s rank
-    gates one step ahead of every scrub and 500'd GET /api/system/sensors
-    (the docker_cli / nas8 rule).  A real subclass still matches through
-    the C-level type check; only a value that cannot answer what it is
-    takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a hostile mapping *key* cannot 500.
-
-    The health11 rule on the sensors surface: even a plain-dict lookup runs
-    the *stored keys'* own ``__eq__`` during the hash probe, so a leftover
-    str-subclass key whose hash shadows ``v`` / ``t`` planted in the module
-    caches used to detonate the bare ``_cache["v"]`` / ``_cache["t"]``
-    subscripts in ``peek_sensors`` / ``collect_sensors`` — a raw 500 on
-    GET /api/system/sensors before any scrub ran.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _cache_age(now, stamp) -> float:
-    """Age of a cache stamp; an unreadable leftover stamp reads as expired.
-
-    The host_address._cached_detection rule: a clock bomb planted in a
-    ``t`` slot (``__float__`` / ``__rsub__`` / comparison raising) used to
-    detonate the bare ``time.time() - _cache["t"]`` arithmetic and 500
-    GET /api/system/sensors.  Junk reads as infinitely old and re-collects.
-    """
+    """Age of a cache stamp; an unreadable malformed stamp reads as expired."""
     try:
         return now - float(stamp)
     except _CONTROL_FLOW:
@@ -90,38 +36,11 @@ def _cache_age(now, stamp) -> float:
         return float("inf")
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; a bomb reads as failure.
-
-    The health9 rule: this module does not own ``sh`` (tests and tooling
-    patch it), and an rc-subclass whose ``__eq__`` / ``__ne__`` raises used
-    to detonate the bare probes in the collector legs.  ``-255`` is no
-    honest exit status, so a bomb keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def _sh_run(cmd, timeout) -> tuple:
-    """Spawn with the unpack inside the guard (the nginx `_sh_triple` rule).
-
-    A real ``sh`` never raises and always answers ``(rc, out, err)``, but a
-    patched or odd one — raising outright, or answering a 2-tuple, a
-    scalar, a tuple subclass whose ``__iter__`` raises, or a
-    lying-``__class__`` tuple impostor — used to detonate the bare
-    ``rc, out, _ = sh(…)`` unpacks: through ``_memory_base`` it was a raw
-    500 on the light GET /api/system/sensors tick, and through the pooled
-    legs a silent leg wipe.  Junk degrades to ``(-255, "", "")`` — nonzero,
-    never a success rc.
-    """
+    """Spawn with the unpack inside the guard (the nginx `_sh_triple` rule)."""
     try:
         value = sh(cmd, timeout=timeout)
     except _CONTROL_FLOW:
@@ -151,210 +70,15 @@ def _sh_run(cmd, timeout) -> tuple:
     return items
 
 
-def _as_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    return _as_text(value)
+_utf8_text = _safe.as_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Inf CPU / huge RSS were already dropped at parse; leftover ``\\ud800``
-    in a process name, leftover bytes, or a leftover inf planted in the
-    peek cache still 500'd GET /api/system/sensors?light=1.
-
-    A >4300-digit int (planted in the peek cache, or the sum of per-iface
-    byte counters that each parse under the cap) still passed through
-    untouched: CPython's int->str digit limit then ValueError'd
-    ``json.dumps`` itself.
-
-    A leftover dict-*subclass* planted in the peek cache whose ``.items()``
-    raised (usage5's row-bomb class, one level below the shape bombs) used
-    to raise straight out of this sanitizer and 500 GET /api/system/sensors;
-    same for a list subclass whose ``__iter__`` raised, and for an object
-    whose ``isoformat`` attribute *access* raised (property bomb /
-    ``__getattr__`` raising non-AttributeError past getattr's default).
-
-    The remaining bound probes still blew on the modules5 subclass-bomb
-    classes: an int subclass whose ``__str__`` raises (only ValueError was
-    caught around the digit-cap probe), a float subclass whose
-    ``__eq__``/``__ne__`` raises (the NaN probe and the inf tuple-membership
-    probe both call it), and a bytes/bytearray subclass whose ``decode``
-    raises — as a value and as a mapping key — each 500'd
-    GET /api/system/sensors on the cache-hit path and the light peek.
-    Hence the unbound base-type calls below, the modules5 convention.
-    """
-    if depth > 32:
-        return None
-    # _isa on every rank gate: a leftover whose ``__class__`` is a raising
-    # property used to detonate the *first* isinstance below — as a value,
-    # a mapping key or the whole planted cache — and 500
-    # GET /api/system/sensors on the cache hit, the light peek and the
-    # cold collect's final sweep.
-    if value is None:
-        return value
-    if _isa(value, bool):
-        # ``bool`` cannot be subclassed, so anything passing this gate that
-        # is not the exact type is a *lying* ``__class__`` impostor.  It
-        # used to be returned verbatim — every other liar drops at its
-        # unbound base call, but the bool gate had nothing to call — and
-        # the C-level JSON encoder then refused it: a raw 500 on cache-hit
-        # GET /api/system/sensors and the light peek.
-        return value if type(value) is bool else None
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # The try is for a lying ``__class__`` (claims bytes, is not):
-            # the unbound decode TypeErrors and the impostor drops.
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, dict):
-        out = {}
-        # Unbound base view: a dict subclass whose ``items()`` raises or
-        # yields non-pairs cannot 500 and the real entries still survive.
-        # The try is for a lying-``__class__`` dict impostor, which
-        # TypeErrors the unbound view itself.
-        try:
-            entries = dict.items(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-        for k, v in entries:
-            if _isa(k, (bytes, bytearray)):
-                try:
-                    k = _decode_bytes(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            elif not _isa(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if _isa(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot drop the real elements.  The try is for a
-                # lying-``__class__`` impostor, which TypeErrors here.
-                try:
-                    items = base.__iter__(value)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    return None
-                return [_jsonable(v, depth + 1) for v in items]
-        return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / __getattr__ raising something that is not
-        # AttributeError escapes getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/system/sensors.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, allow_default_repr_keys=True)
 
 
 def _sysctl_int(value) -> int | None:
@@ -363,9 +87,9 @@ def _sysctl_int(value) -> int | None:
         return None
     if _isa(value, int):
         if type(value) is not int:
-            # Base coercion before the ``>= 0`` probe: a leftover int
+            # Base coercion before the ``>= 0`` probe: a malformed int
             # subclass whose comparison methods raise (the modules5 bomb
-            # class) used to escape this helper's callers.
+            # class) can otherwise escape this helper's callers.
             try:
                 value = int.__index__(value)
             except _CONTROL_FLOW:
@@ -380,18 +104,13 @@ def _sysctl_int(value) -> int | None:
         return int(text)
     except ValueError:
         # ``isdigit()`` does not bound length: a >4300-digit thermal level is
-        # ValueError (CPython's str->int cap) and used to drop the whole
+        # ValueError (CPython's str->int cap) and can otherwise drop the whole
         # thermal leg from GET /api/system/sensors through _thermal's pool.
         return None
 
 
 def _finite_float(value) -> float | None:
-    """float from a sensor token, or None for inf/NaN/overflow.
-
-    Exception, not the three usual conversion errors: ``float()`` of a
-    leftover float-subclass dispatches into its own ``__float__``, whose
-    modules5 bomb used to raise out of every parser leg that funnels here.
-    """
+    """float from a sensor token, or None for inf/NaN/overflow."""
     try:
         n = float(value)
     except _CONTROL_FLOW:
@@ -404,7 +123,9 @@ def _finite_float(value) -> float | None:
 
 
 def _safe_div(num, den) -> float | None:
-    """num/den as a finite float. Huge ints used to OverflowError the dashboard."""
+    """num/den as a finite float. Huge ints can otherwise OverflowError the
+    dashboard.
+    """
     try:
         return _finite_float(num / den)
     except (TypeError, ZeroDivisionError, OverflowError):
@@ -539,10 +260,21 @@ def shutdown_executor() -> None:
     _pool.shutdown()
 
 
+_SIZE_TOKEN_RE = re.compile(r"^([\d.]+)\s*([KMGTP]?)B?$", re.I)
+_USED_MEM_RE = re.compile(r"([\d.]+[KMGTP]?)\s+used", re.I)
+_UNUSED_MEM_RE = re.compile(r"([\d.]+[KMGTP]?)\s+unused", re.I)
+_WIRED_MEM_RE = re.compile(r"([\d.]+[KMGTP]?)\s+wired", re.I)
+_COMP_MEM_RE = re.compile(r"([\d.]+[KMGTP]?)\s+compressor", re.I)
+_PROC_TOTAL_RE = re.compile(r"(\d+)\s+total")
+_PROC_RUN_RE = re.compile(r"(\d+)\s+running")
+_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_INT_TOKEN_RE = re.compile(r"\d+")
+
+
 def _parse_size_to_gb(token: str) -> float | None:
     """Parse 30G / 2548M / 975M / 1.2T into GB."""
     token = _as_text(token).strip().replace(",", "")
-    m = re.match(r"^([\d.]+)\s*([KMGTP]?)B?$", token, re.I)
+    m = _SIZE_TOKEN_RE.match(token)
     if not m:
         return None
     n = _finite_float(m.group(1))
@@ -558,19 +290,19 @@ def _parse_size_to_gb(token: str) -> float | None:
 
 def _cpu_and_mem_from_top_cached() -> dict:
     now = time.time()
-    # _mapping_get / _cache_age: a hash-shadowing ``v``/``t`` key or a
-    # clock bomb planted in the top cache used to detonate these bare
-    # reads and silently wipe the top leg (PhysMem, load, process counts).
+    # _mapping_get / _cache_age: a hash-shadowing ``v``/``t`` key or a clock
+    # bomb planted in the top cache can otherwise detonate these bare reads
+    # and silently wipe the top leg (PhysMem, load, process counts).
     hit = _mapping_get(_top_cache, "v")
     if hit is not None and _cache_age(now, _mapping_get(_top_cache, "t")) < _top_ttl():
-        # Plain-dict the hit: a leftover dict-subclass planted in the top
-        # cache used to pass ``or {}`` truthiness / ``.get()`` bombs straight
-        # into _collect_sensors_uncached and 500 GET /api/system/sensors;
-        # a leftover non-dict fell through to AttributeError the same way.
-        # A poisoned hit re-collects instead.  _isa, not bare isinstance: a
-        # ``__class__``-property bomb planted as the whole hit used to
-        # detonate the gate itself and silently wipe the top leg (PhysMem,
-        # load, process counts) for a full TTL.
+        # Plain-dict the hit: a malformed dict-subclass planted in the top
+        # cache can otherwise pass ``or {}`` truthiness / ``.get()`` bombs
+        # straight into _collect_sensors_uncached and 500 GET
+        # /api/system/sensors; a malformed non-dict fell through to
+        # AttributeError the same way. A poisoned hit re-collects instead.
+        # _isa, not bare isinstance: a ``__class__``-property bomb planted as
+        # the whole hit can otherwise detonate the gate itself and silently
+        # wipe the top leg (PhysMem, load, process counts) for a full TTL.
         if type(hit) is dict:
             return hit
         if _isa(hit, dict):
@@ -642,10 +374,10 @@ def _cpu_and_mem_from_top() -> dict:
             raw = line.split(":", 1)[1].strip()
             data["physmem_raw"] = raw
             # 30G used (2548M wired, 1309M compressor), 975M unused.
-            m_used = re.search(r"([\d.]+[KMGTP]?)\s+used", raw, re.I)
-            m_unused = re.search(r"([\d.]+[KMGTP]?)\s+unused", raw, re.I)
-            m_wired = re.search(r"([\d.]+[KMGTP]?)\s+wired", raw, re.I)
-            m_comp = re.search(r"([\d.]+[KMGTP]?)\s+compressor", raw, re.I)
+            m_used = _USED_MEM_RE.search(raw)
+            m_unused = _UNUSED_MEM_RE.search(raw)
+            m_wired = _WIRED_MEM_RE.search(raw)
+            m_comp = _COMP_MEM_RE.search(raw)
             if m_used:
                 data["mem_used_gb"] = _parse_size_to_gb(m_used.group(1))
             if m_unused:
@@ -663,15 +395,15 @@ def _cpu_and_mem_from_top() -> dict:
             # Processes: 512 total, 8 running, 504 sleeping...
             data["processes_raw"] = line.strip()
             # _sysctl_int, not bare int(): a >4300-digit top process count is
-            # ValueError (CPython's str->int cap) and used to drop the whole
-            # top leg — PhysMem, load, CPU fallback — from GET
+            # ValueError (CPython's str->int cap) and can otherwise drop the
+            # whole top leg — PhysMem, load, CPU fallback — from GET
             # /api/system/sensors through _collect_sensors_uncached's pool,
             # the same way the guarded pmset thermal level below once did.
-            m = re.search(r"(\d+)\s+total", line)
+            m = _PROC_TOTAL_RE.search(line)
             n = _sysctl_int(m.group(1)) if m else None
             if n is not None:
                 data["proc_total"] = n
-            m = re.search(r"(\d+)\s+running", line)
+            m = _PROC_RUN_RE.search(line)
             n = _sysctl_int(m.group(1)) if m else None
             if n is not None:
                 data["proc_running"] = n
@@ -681,9 +413,9 @@ def _cpu_and_mem_from_top() -> dict:
 def _static_hw() -> dict:
     """ncpu / total RAM / page size — stable, cached 5 min."""
     now = time.time()
-    # _mapping_get / _cache_age: _memory_base runs on the request thread
-    # for the light tick, so a shadow key or clock bomb planted here used
-    # to 500 GET /api/system/sensors?light rather than wipe one leg.
+    # _mapping_get / _cache_age: _memory_base runs on the request thread for
+    # the light tick, so a shadow key or clock bomb planted here can otherwise
+    # trigger HTTP 500 GET /api/system/sensors?light rather than wipe one leg.
     ncpu_hit = _mapping_get(_static, "ncpu")
     if ncpu_hit is not None and _cache_age(now, _mapping_get(_static, "t")) < _STATIC_TTL:
         return {
@@ -1069,8 +801,8 @@ def _memory_base(*, include_model: bool = True) -> dict:
         load1 = _finite_float(raw_load[0])
         load5 = _finite_float(raw_load[1])
         load15 = _finite_float(raw_load[2])
-    # _sh_run, not a bare unpack: an sh answer-shape bomb here used to be a
-    # raw 500 on the light GET /api/system/sensors tick — _memory_base is
+    # _sh_run, not a bare unpack: an sh answer-shape bomb here can otherwise
+    # be a raw 500 on the light GET /api/system/sensors tick — _memory_base is
     # the one collector leg collect_light calls on the request thread.
     from hub.macos_sysctl import memory_free_pct
 
@@ -1085,9 +817,10 @@ def _memory_base(*, include_model: bool = True) -> dict:
     for line in _as_text(out).splitlines():
         low = line.lower()
         if "free percentage" in low:
-            # ``int(float('inf'))`` OverflowError'd collect_light / the
-            # dashboard light poll; skip a matching line that is not finite.
-            m = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
+            # ``int(float('inf'))`` would otherwise raise OverflowError on
+            # collect_light / the dashboard light poll; skip a matching line
+            # that is not finite.
+            m = _PCT_RE.search(line)
             raw = m.group(1) if m else line.split(":")[-1].strip().rstrip("%")
             n = _finite_float(raw)
             if n is not None:
@@ -1097,22 +830,22 @@ def _memory_base(*, include_model: bool = True) -> dict:
                     pass
         elif "pages free" in low:
             try:
-                pages_free = int(re.findall(r"\d+", line)[-1])
+                pages_free = int(_INT_TOKEN_RE.findall(line)[-1])
             except (IndexError, TypeError, ValueError):
                 pass
         elif "pages speculative" in low:
             try:
-                pages_spec = int(re.findall(r"\d+", line)[-1])
+                pages_spec = int(_INT_TOKEN_RE.findall(line)[-1])
             except (IndexError, TypeError, ValueError):
                 pass
         elif "pages inactive" in low:
             try:
-                pages_inactive = int(re.findall(r"\d+", line)[-1])
+                pages_inactive = int(_INT_TOKEN_RE.findall(line)[-1])
             except (IndexError, TypeError, ValueError):
                 pass
         elif "pages wired down" in low:
             try:
-                pages_wired = int(re.findall(r"\d+", line)[-1])
+                pages_wired = int(_INT_TOKEN_RE.findall(line)[-1])
             except (IndexError, TypeError, ValueError):
                 pass
     hw = _static_hw()
@@ -1139,9 +872,8 @@ def _disk() -> dict:
     try:
         du = shutil.disk_usage("/")
     except OSError:
-        # A dying root mount used to OSError collect_light / the dashboard.
-        # None, not 0: the dashboard falls back to /api/status's disk_pct
-        # only on a missing value (``??``), so a 0 here painted "0 % used".
+        # A dying root mount can otherwise OSError collect_light / the
+        # dashboard.
         return {
             "root_pct": None,
             "root_used_gb": None,
@@ -1165,12 +897,7 @@ def _disk() -> dict:
 
 
 def _top_processes(limit: int = 8) -> list:
-    """Top CPU rows from the shared ``ps aux`` table.
-
-    A dedicated ``ps -A -o … -r`` used to run on every full sensors sample
-    and timed out on this host while ``proc_cache`` already held the same
-    table for the request.  ``aux`` is not CPU-sorted, so we sort here.
-    """
+    """Top CPU rows from the shared ``ps aux`` table."""
     lines = ps_lines()
     if len(lines) < 2:
         return []
@@ -1183,8 +910,9 @@ def _top_processes(limit: int = 8) -> list:
             pid = int(parts[1])
         except (TypeError, ValueError, OverflowError):
             continue
-        # inf/nan %CPU in `ps aux` used to leak into GET /api/system/sensors
-        # (Starlette allow_nan=False). A 400-digit RSS OverflowError'd / 1024.
+        # inf/nan %CPU in `ps aux` can otherwise leak into GET
+        # /api/system/sensors (Starlette allow_nan=False). A 400-digit RSS
+        # would otherwise raise OverflowError on / 1024.
         cpu = _finite_float(parts[2])
         mem = _finite_float(parts[3])
         if cpu is None or mem is None:
@@ -1228,7 +956,7 @@ def _network_rates() -> dict:
             continue
         name = parts[0].rstrip("*")
         # only physical / useful interfaces
-        if not (name.startswith("en") or name.startswith("bridge") or name.startswith("ap")):
+        if not (name.startswith(("en", "bridge", "ap"))):
             continue
         if "Link#" not in line and not any(c.isdigit() and "." in p for p in parts[2:4] for c in "1"):
             # still accept; prefer highest byte counts below
@@ -1248,8 +976,8 @@ def _network_rates() -> dict:
     total_tx = sum(i["tx_bytes"] for i in ifaces)
     now = time.time()
     rx_bps = tx_bps = None
-    # Guarded stamp read: a shadow key or clock bomb planted in _net_prev
-    # used to detonate the bare truthiness / compare and wipe the net leg.
+    # Guarded stamp read: a shadow key or clock bomb planted in _net_prev can
+    # otherwise detonate the bare truthiness / compare and wipe the net leg.
     try:
         prev_t = float(_mapping_get(_net_prev, "t", 0.0))
     except _CONTROL_FLOW:
@@ -1259,10 +987,8 @@ def _network_rates() -> dict:
     if prev_t and now > prev_t:
         dt = now - prev_t
         if dt > 0.5:
-            # A leftover 400-digit Ibytes counter used to OverflowError
-            # `int((total - prev) / dt)` on the second sample.  Blanket
-            # except: a planted counter whose ``__rsub__`` raises anything
-            # is junk the same way.
+            # A malformed value 400-digit Ibytes counter can otherwise
+            # OverflowError `int((total - prev) / dt)` on the second sample.
             try:
                 rx_bps = max(0, int((total_rx - _mapping_get(_net_prev, "rx", 0)) / dt))
                 tx_bps = max(0, int((total_tx - _mapping_get(_net_prev, "tx", 0)) / dt))
@@ -1342,8 +1068,9 @@ def _thermal() -> dict | None:
         pressure = "normal"
     else:
         m = re.search(r"thermal warning level\D+(\d+)", text)
-        # _sysctl_int, not bare int(): a >4300-digit pmset level ValueError'd
-        # here and nulled the whole thermal leg of GET /api/system/sensors.
+        # _sysctl_int, not bare int(): a >4300-digit pmset level would
+        # otherwise raise ValueError on here and nulled the whole thermal leg
+        # of GET /api/system/sensors.
         level_n = _sysctl_int(m.group(1)) if m else None
         pressure = "warning" if level_n is not None and level_n > 0 else "normal"
     return {
@@ -1361,9 +1088,9 @@ def _nonneg_bytes(value) -> int | None:
         return None
     if _isa(value, int):
         if type(value) is not int:
-            # Base coercion before the range probe: a leftover int subclass
-            # whose comparison methods raise (the modules5 bomb class) used
-            # to blow ``0 <= value`` and escape the GPU leg's guards.
+            # Base coercion before the range probe: a malformed int subclass
+            # whose comparison methods raise (the modules5 bomb class) can
+            # otherwise blow ``0 <= value`` and escape the GPU leg's guards.
             try:
                 value = int.__index__(value)
             except _CONTROL_FLOW:
@@ -1386,8 +1113,8 @@ def _gpu_model(entry: dict) -> str | None:
         raw = entry.get(key)
         if raw is None:
             continue
-        # An Intel Mac's ``model`` is CFData holding a C string: the bytes
-        # end in NUL, which used to ride into the JSON as ``\u0000``.
+        # An Intel Mac's ``model`` is CFData holding a C string: the bytes end
+        # in NUL, which can otherwise ride into the JSON as ``\u0000``.
         text = _utf8_text(raw).split("\x00", 1)[0].strip()
         if text and text != "IOAccelerator":
             return text[:80]
@@ -1438,7 +1165,7 @@ def _gpu() -> dict | None:
 
     Read through :func:`_gpu_entries` (IOKit, or the ``ioreg -a`` XML plist).
     Failures return None so GET /api/system/sensors never 500s when the
-    accelerator is missing or the plist is leftover junk.
+    accelerator is missing or the plist is stale junk.
     """
     try:
         parsed = _gpu_entries()
@@ -1509,8 +1236,8 @@ def _uptime() -> dict:
         hours = 0.0
     if not known:
         # Empty, not "0m": the dashboard falls back to /api/status's uptime
-        # only on an empty text, so an unreadable kern.boottime used to show
-        # a host that had just booted.  ``uptime_hours`` keeps its 0.0.
+        # only on an empty text, so an unreadable kern.boottime can otherwise
+        # show a host that had just booted. ``uptime_hours`` keeps its 0.0.
         text = ""
     elif days:
         text = f"{days}d {h}h"
@@ -1522,21 +1249,15 @@ def _uptime() -> dict:
 
 
 def peek_sensors() -> dict | None:
-    """Return the last full sample if it is still within the TTL, else None.
-
-    The metrics sampler uses this so a 5-minute idle tick does not spawn
-    ``top`` (1.6s on this host) just to write one jsonl point.
-    Re-sanitizes: leftover inf / bytes / ``\\ud800`` in the peek cache
-    used to 500 GET /api/system/sensors?light=1 at encode time.
-    """
-    # _mapping_get / _cache_age: a hash-shadowing ``v``/``t`` key or a
-    # clock bomb planted in the module cache used to detonate these bare
-    # reads and 500 the light GET /api/system/sensors tick.
+    """Return the last full sample if it is still within the TTL, else None."""
+    # _mapping_get / _cache_age: a hash-shadowing ``v``/``t`` key or a clock
+    # bomb planted in the module cache can otherwise detonate these bare reads
+    # and 500 the light GET /api/system/sensors tick.
     v = _mapping_get(_cache, "v")
     if v is not None and _cache_age(time.time(), _mapping_get(_cache, "t")) < _sensors_ttl():
         cleaned = _jsonable(v)
-        # Same isinstance guard as collect_sensors' cache hit: a leftover
-        # non-dict planted in the cache used to escape here verbatim —
+        # Same isinstance guard as collect_sensors' cache hit: a malformed
+        # non-dict planted in the cache can otherwise escape here verbatim —
         # GET /api/system/sensors?light=1 answered a JSON array, and the
         # metrics sampler then AttributeError'd on snapshot.get().
         return cleaned if _isa(cleaned, dict) else None
@@ -1622,19 +1343,20 @@ def collect_light(*, include_model: bool = True) -> dict:
 
 
 def collect_sensors(force: bool = False) -> dict:
-    # ``is not None``, not truthiness: a leftover dict-subclass planted in
-    # the cache whose ``__bool__`` raised used to 500 GET /api/system/sensors
-    # before _jsonable ever saw it (peek_sensors was already immune because
-    # it tests ``is not None``).
-    # _mapping_get / _cache_age on every cache touch: a hash-shadowing
-    # ``v``/``t`` key or a clock bomb planted in the module cache used to
-    # detonate the bare subscripts / age arithmetic here — a raw 500 on
-    # GET /api/system/sensors before any scrub ran.  An unreadable cache
-    # reads as a miss and re-collects.
+    # ``is not None``, not truthiness: a malformed dict-subclass planted in
+    # the cache whose ``__bool__`` raised can otherwise trigger HTTP 500 GET
+    # /api/system/sensors before _jsonable ever saw it (peek_sensors was
+    # already immune because it tests ``is not None``). _mapping_get /
+    # _cache_age on every cache touch: a hash-shadowing ``v``/``t`` key or a
+    # clock bomb planted in the module cache can otherwise detonate the bare
+    # subscripts / age arithmetic here — a raw 500 on GET /api/system/sensors
+    # before any scrub ran. An unreadable cache reads as a miss and
+    # re-collects.
     hit = _mapping_get(_cache, "v")
     if not force and hit is not None and _cache_age(time.time(), _mapping_get(_cache, "t")) < _sensors_ttl():
-        # Re-sanitize: leftover inf / ``\ud800`` planted in the cache used
-        # to 500 GET /api/system/sensors (the light peek already re-sanitized).
+        # Re-sanitize: malformed inf / ``\ud800`` planted in the cache can
+        # otherwise trigger HTTP 500 GET /api/system/sensors (the light peek
+        # already re-sanitized).
         cleaned = _jsonable(hit)
         return cleaned if _isa(cleaned, dict) else {}
 
@@ -1815,10 +1537,10 @@ def _collect_sensors_uncached() -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A hash-shadowing key planted in the module cache raises out of
-        # the C-level insert compare at the very end of a successful
-        # collection — pre-fix a raw 500 on GET /api/system/sensors.
-        # clear() never compares keys, so evict the poison and rewrite.
+        # A hash-shadowing key planted in the module cache raises out of the
+        # C-level insert compare at the very end of a successful collection —
+        # unguarded a raw 500 on GET /api/system/sensors. clear() never
+        # compares keys, so evict the poison and rewrite.
         try:
             with _cache_lock:
                 _cache.clear()

@@ -43,9 +43,9 @@ def _call(fn, **kwargs):
         return fn(**kwargs)
     except wireguard_svc.WireGuardError as exc:
         # api_error_from, not bare ``api_error(exc.code, **exc.params)``: a
-        # leftover subclass whose ``code``/``params`` is a raising property —
-        # or whose params slot is a non-mapping / carries a non-str key —
-        # used to detonate this except clause itself (the attribute read or
+        # malformed subclass whose ``code``/``params`` is a raising property —
+        # or whose params slot is a non-mapping / carries a non-str key — can
+        # otherwise detonate this except clause itself (the attribute read or
         # CPython's ``**`` keyword rebuild), a raw HTTP 500 in place of the
         # coded refusal on every route funnelled through here.
         raise api_error_from(exc)
@@ -457,11 +457,11 @@ def api_wireguard_remediate(body: WgRemediateBody, request: Request):
         "bad_wstunnel_url": "wg.bad_wstunnel_url",
         "bad_wstunnel_target": "wg.bad_wstunnel_target",
         "wstunnel_install_unverified": "wg.wstunnel_install_unverified",
-        # A leftover node occupying a staging file under data/ is a coded
-        # 503 naming the path, not a raw IsADirectoryError 500.
+        # A stale node occupying a staging file under data/ is a coded 503
+        # naming the path, not a raw IsADirectoryError 500.
         "stage_write_failed": "wg.write_failed",
         # Refusals from install_nat/remove_nat before any privileged step ran;
-        # they used to fall through to admin.failed (500).
+        # they can otherwise fall through to admin.failed (500).
         "no_egress": "wg.no_egress",
         "pf_conf_unreadable": "wg.pf_conf_unreadable",
         "pf_conf_invalid": "wg.pf_conf_invalid",

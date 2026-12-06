@@ -5,6 +5,7 @@ Uses a dedicated LaunchAgent (local.cloudflared-tunnel) with token file so the
 broken bare `brew services cloudflared` (no args / no config) is avoided.
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -32,7 +33,9 @@ from hub.util import (
 )
 
 def _probe_cf_bin() -> str:
-    """First cloudflared path that is readable.  ``is_file`` EIO used to 500 import."""
+    """First cloudflared path that is readable. ``is_file`` EIO can otherwise trigger
+    HTTP 500 import.
+    """
     preferred = "/opt/homebrew/bin/cloudflared"
     try:
         if Path(preferred).is_file():
@@ -43,7 +46,7 @@ def _probe_cf_bin() -> str:
 
 
 def _home_dir() -> Path:
-    """Best-effort HOME.  ``Path.home()`` leftover used to 500 import."""
+    """Best-effort HOME. ``Path.home()`` stale can otherwise trigger HTTP 500 import."""
     return user_home() or Path("/var/empty/serverhub-cloudflared")
 
 
@@ -53,9 +56,10 @@ CF_HOME = _HOME / ".cloudflared"
 CERT = CF_HOME / "cert.pem"
 STATE_DIR = _HOME / "Services" / "cloudflared"
 STATE_FILE = STATE_DIR / "serverhub-state.json"
-#: Leftover multi-MB serverhub-state.json used to OOM GET /api/cloudflared/status.
+#: Multi-MB serverhub-state.json can otherwise OOM GET
+#: /api/cloudflared/status.
 _STATE_CAP = 256 * 1024
-#: Leftover huge ``tunnel login`` stdout line used to RSS-bomb POST /login.
+#: Huge ``tunnel login`` stdout line can otherwise RSS-bomb POST /login.
 _LOGIN_LINE_CAP = 4096
 TOKEN_FILE = STATE_DIR / "tunnel.token"
 LOG_FILE = STATE_DIR / "tunnel.log"
@@ -72,14 +76,7 @@ _login_proc: subprocess.Popen | None = None
 
 
 def _safe_isinstance(value, classinfo) -> bool:
-    """``isinstance`` that survives a raising ``__class__`` property.
-
-    When the real type check misses, ``isinstance`` consults
-    ``value.__class__`` — and a property (or ``__getattr__``) that raises
-    propagates out of the probe itself, so a leftover wearing one used to
-    500 every scrub that typed it.  Only the AttributeError CPython already
-    swallows is free; everything else lands here.
-    """
+    """``isinstance`` that survives a raising ``__class__`` property."""
     try:
         return isinstance(value, classinfo)
     except _CONTROL_FLOW:
@@ -88,50 +85,9 @@ def _safe_isinstance(value, classinfo) -> bool:
         return False
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    base = bytes if _safe_isinstance(value, bytes) else bytearray
-    try:
-        return base.decode(value, "utf-8", "replace")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A lying ``__class__`` property that merely *claims* bytes reaches
-        # here as a non-bytes object, so the unbound descriptor TypeErrors.
-        # bytes(value) gives its ``__bytes__`` one guarded chance (a bomb
-        # there is caught too) before the field drops to empty.
-        try:
-            return bytes(value).decode("utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` so cloudflared JSON cannot UTF-8 500."""
-    if _safe_isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if value is None:
-        return ""
-    try:
-        value = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    # Unbound base encode: ``str()`` of a subclass whose ``__str__`` answers
-    # *self* skips CPython's exact-str copy, so a leftover bound ``encode``
-    # bomb rode this line into a 500 (the tunnels_error arm of GET /status
-    # and login_start's failure message were the live carriers).
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text
 
 
 #: Cloudflare connector tokens always start with ``eyJ`` (base64 of ``{"``).
@@ -191,7 +147,9 @@ def _read_saved_token() -> str:
 
 
 def _path_is_file(path: Path) -> bool:
-    """``Path.is_file()`` raises on EACCES/EIO; a dying mount used to 500 status/logs."""
+    """``Path.is_file()`` raises on EACCES/EIO; a dying mount can otherwise trigger
+    HTTP 500 status/logs.
+    """
     try:
         return path.is_file()
     except (OSError, ValueError, TypeError):
@@ -326,8 +284,8 @@ def _ensure_dirs() -> None:
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError:
-            # A file occupying ~/.cloudflared used to FileExistsError and
-            # 500 GET /api/cloudflared/status on every poll.
+            # A file occupying ~/.cloudflared can otherwise FileExistsError
+            # and 500 GET /api/cloudflared/status on every poll.
             continue
         try:
             path.chmod(0o700)
@@ -344,209 +302,19 @@ def _bin() -> str:
     raise api_error("cloudflared.not_installed")
 
 
-def _rc_int(rc) -> int:
-    """Exact-int exit status for the ``sh()`` seam.
-
-    Every rc consumer here compares (``rc != -1``, ``rc == 0``); an
-    int-subclass whose ``__eq__``/``__ne__`` raises — handed over by a
-    poisoned in-process sh seam — used to blow the comparison itself and
-    500 GET /status (via ``_launchd_job_info``), POST /create,
-    POST /route-dns and POST /start (via ``fetch_token``).
-    ``int.__index__`` is the base coercion, so the subclass dunders never
-    run; junk that cannot coerce becomes -255, which is nonzero (a
-    failure) and never -1 (never misread as a vanished CLI).
-    """
-    if type(rc) is int:
-        return rc
-    try:
-        return int.__index__(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def _cli_vanished(rc, err, binary) -> bool:
-    """Whether an ``sh()`` result means cloudflared itself vanished mid-request.
-
-    ``sh`` reports a FileNotFoundError spawn as ``(-1, "", "not found")`` — a
-    sentinel, never a real cloudflared exit.  ``_bin()`` probes before the
-    spawn, so an uninstall in between used to answer POST /token as a 400
-    blaming the pasted token and POST /create / /route-dns as an uncoded
-    ``{ok: false, message: "not found"}`` the SPA cannot map, instead of the
-    same coded 503 the up-front probe raises.  A timeout keeps its own
-    sentinel and is deliberately not classified: a slow CLI is not a missing
-    one.  rc -1 is also what a signal-killed run reports, so the disk
-    re-check confirms the binary is actually gone before classifying — a
-    *still-present* cloudflared that printed exactly ``not found`` and died
-    keeps its raw result.  The re-check runs only on this failure path.
-    """
+    """Whether an ``sh()`` result means cloudflared itself vanished mid-request."""
     if _rc_int(rc) != -1 or _as_text(err).strip() != "not found":
         return False
     return not _path_is_file(Path(_as_text(binary)))
 
 
 def _jsonable_state(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Infinity in serverhub-state.json was already dropped; leftover
-    ``name: 2026-08-19`` / ``!!binary`` / ``!!set`` still leaked
-    ``datetime.date`` / bytes / set into GET /api/cloudflared/status
-    (``active_tunnel`` / ``mode``) because this walker returned them as-is.
-    A *subclass* leftover from an in-process caller still ran its own
-    dunders through these probes (the modules5 unbound-base rule this
-    walker never got): a dict ``items()`` bomb or a triples ``items()``,
-    an int ``__str__`` bomb, a float ``__eq__`` bomb, a bytes ``decode``
-    bomb, a str ``encode`` bomb (value or key), a sequence ``__iter__``
-    bomb, and an ``isoformat`` property / ``__getattr__`` bomb each used
-    to raise out of the scrub and 500 GET /api/cloudflared/status,
-    POST /restart and POST /uninstall-service.
-    """
-    if depth > 16:
-        return None
-    if value is None:
-        return None
-    # _safe_isinstance throughout: a leftover whose ``__class__`` is a
-    # raising property blew the *first* isinstance probe below and 500'd
-    # GET /api/cloudflared/status (and every scrubbed mutation) before any
-    # branch ran.  With the guard it types as nothing and salvages as text.
-    if _safe_isinstance(value, bool):
-        if type(value) is bool:
-            return value
-        # Only a lying ``__class__`` property lands here (bool is final).
-        # It used to ride through as-is and 500 the encoder.
-        try:
-            return bool(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _safe_isinstance(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Over the int→str digit cap (sys.get_int_max_str_digits):
-            # json.dumps of such a leftover ValueError'd, which silently
-            # dropped the whole _save_state write and would 500 any
-            # encoder the value reached.  Drop it like non-finite floats.
-            return None
-        return value
-    if _safe_isinstance(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _safe_isinstance(value, str):
-        # str() then unbound base encode: a str-subclass ``encode`` bomb
-        # used to raise out of the surrogate laundering itself.
-        try:
-            value = str(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-        return str.encode(value, "utf-8", "replace").decode("utf-8")
-    if _safe_isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if _safe_isinstance(value, dict):
-        # Unbound base view: a dict subclass whose ``items()`` raises or
-        # yields non-pairs cannot 500, and the real entries still survive.
-        # The view call itself is guarded: a lying ``__class__`` property
-        # claiming dict is not one, so the unbound descriptor TypeError'd
-        # out of the old bare call — such a leftover falls through to the
-        # text salvage instead.
-        try:
-            rows = dict.items(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            rows = None
-        if rows is not None:
-            out = {}
-            for k, v in rows:
-                if _safe_isinstance(k, (bytes, bytearray)):
-                    k = _decode_bytes(k)
-                elif not _safe_isinstance(k, str):
-                    try:
-                        k = str(k)
-                    except _CONTROL_FLOW:
-                        raise
-                    except BaseException:
-                        continue
-                # Leftover ``\\ud800`` keys used to 500 GET /api/cloudflared/status
-                # — and a str-subclass key whose ``encode`` raises blew the
-                # laundering itself, so both go through str() + the unbound
-                # base encode.
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-                k = str.encode(k, "utf-8", "replace").decode("utf-8")
-                out[k] = _jsonable_state(v, depth + 1)
-            return out
-    if _safe_isinstance(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if not _safe_isinstance(value, base):
-                continue
-            # Unbound base iteration: a subclass ``__iter__`` bomb
-            # cannot 500 and the real elements still survive.  Guarded
-            # like the dict view: a lying ``__class__`` claiming the base
-            # TypeErrors the unbound call and salvages as text instead.
-            try:
-                elems = list(base.__iter__(value))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                break
-            return [_jsonable_state(v, depth + 1) for v in elems]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/cloudflared/status.
-            return _jsonable_state(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce state values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, max_depth=16, bool_coerce=True)
 
 
 def _json_int(digits: str) -> int | None:
@@ -577,7 +345,7 @@ def _load_state() -> dict:
                 parse_int=_json_int,
             )
         except (OSError, ValueError, RecursionError):
-            # RecursionError: leftover deeply-nested tunnel state is not ValueError.
+            # RecursionError: deeply-nested tunnel state is not ValueError.
             return {}
         data = _jsonable_state(data)
         return data if _safe_isinstance(data, dict) else {}
@@ -596,17 +364,18 @@ def _save_state(data: dict) -> None:
             ),
         )
     except (OSError, ValueError, TypeError, RecursionError):
-        # A file occupying STATE_DIR or a directory occupying STATE_FILE
-        # used to 500 POST /start after the tunnel itself was already up.
-        # RecursionError: leftover nested tunnel state after _jsonable_state
-        # is not ValueError.
+        # A file occupying STATE_DIR or a directory occupying STATE_FILE can
+        # otherwise trigger HTTP 500 POST /start after the tunnel itself was
+        # already up. RecursionError: stale nested tunnel state after
+        # _jsonable_state is not ValueError.
         pass
 
 
 def _logged_in() -> bool:
     try:
         # is_file then stat raced: a vanished cert raised FileNotFoundError
-        # and 500'd every cloudflared status/action that gates on login.
+        # and would otherwise trigger HTTP 500 on every cloudflared
+        # status/action that gates on login.
         return _path_is_file(CERT) and CERT.stat().st_size > 20
     except (OSError, ValueError):
         return False
@@ -627,8 +396,8 @@ def _read_login_pid() -> int | None:
         with open(LOGIN_PID, encoding="utf-8", errors="replace") as fh:
             raw = fh.read(32)
         pid = int(raw.strip())
-        # pid_t is signed 32-bit; os.kill/waitpid OverflowError above that
-        # and 500'd every cloudflared status poll.
+        # pid_t is signed 32-bit; os.kill/waitpid OverflowError above that and
+        # would otherwise trigger HTTP 500 on every cloudflared status poll.
         if pid <= 1 or pid > 2**31 - 1:
             raise ValueError("unsafe pid")
         return pid
@@ -708,10 +477,10 @@ def _close_login_proc() -> None:
 def _signal_login(pid: int, sig: int) -> None:
     """Signal the login waiter, and its group only when we own the group.
 
-    ``login_start`` uses ``start_new_session``, so the child is a group
-    leader (pgid == pid) and ``killpg`` takes browser helpers with it.
-    A leftover PID from an older panel (or a test child) often shares
-    *this* process group; ``killpg`` there would take the panel down.
+    ``login_start`` uses ``start_new_session``, so the child is a group leader
+    (pgid == pid) and ``killpg`` takes browser helpers with it. A malformed
+    PID from an older panel (or a test child) often shares *this* process
+    group; ``killpg`` there would take the panel down.
     """
     try:
         pgid = os.getpgid(pid)
@@ -828,7 +597,7 @@ def _launchd_job_info(label: str = LABEL) -> dict:
     except BaseException:
         return empty
     # _rc_int: this compare sits *outside* the try, so an rc-subclass
-    # ``__ne__`` bomb from a poisoned sh seam used to ride _is_running
+    # ``__ne__`` bomb from a poisoned sh seam can otherwise ride _is_running
     # into a 500 on GET /api/cloudflared/status.
     rc_n = _rc_int(rc)
     if rc_n == -1:
@@ -843,10 +612,7 @@ def _launchd_job_info(label: str = LABEL) -> dict:
 
 
 def _launchd_running() -> bool:
-    # Only the token LaunchAgent.  Bare `brew services cloudflared` has no
-    # config, crash-loops on exit 1, and used to count as "the tunnel is up"
-    # for one poll — which is the recover/crash flap on the Apps Cloudflared
-    # row.
+    # Only the token LaunchAgent.
     info = _launchd_job_info()
     if info.get("running"):
         return True
@@ -937,7 +703,7 @@ def _list_tunnels_uncached() -> list[dict] | None:
     # ID NAME CREATED CONNECTIONS
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("You can") or line.startswith("ID "):
+        if not line or line.startswith(("You can", "ID ")):
             continue
         # uuid name date... connections
         m = re.match(
@@ -960,14 +726,13 @@ def _list_tunnels_uncached() -> list[dict] | None:
 
 def _tunnel_argv(value: str, *, empty_code: str = "cloudflared.tunnel_required") -> str:
     """Tunnel name/UUID that cannot be read as a cloudflared option."""
-    # Nested non-strings in serverhub-state.json used to raise ``.strip``.
-    # _safe_isinstance: a leftover whose ``__class__`` is a raising property
-    # blew this typing probe itself instead of the coded 400.
+    # Nested non-strings in serverhub-state.json can otherwise raise
+    # ``.strip``.
     if _safe_isinstance(value, int) and not _safe_isinstance(value, bool):
         if type(value) is not int:
             try:
                 # Base coercion to an exact int: an int-subclass ``__str__``
-                # bomb from an in-process caller used to raise a
+                # bomb from an in-process caller can otherwise raise a
                 # non-ValueError past the digit-cap net below and 500.
                 value = int.__index__(value)
             except _CONTROL_FLOW:
@@ -976,7 +741,7 @@ def _tunnel_argv(value: str, *, empty_code: str = "cloudflared.tunnel_required")
                 raise api_error("cloudflared.invalid_name")
         # ``tunnel_name: 123`` written unquoted by an operator script parses
         # as an int; the plain isinstance gate below silently refused to
-        # restart tunnel "123".  str() probe, so an over-cap leftover stays a
+        # restart tunnel "123". str() probe, so an over-cap malformed stays a
         # coded 400 (ValueError under the digit cap) instead of a 500.
         try:
             value = str(value)
@@ -988,8 +753,8 @@ def _tunnel_argv(value: str, *, empty_code: str = "cloudflared.tunnel_required")
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A leftover ``__eq__`` bomb on a non-string used to raise out
-            # of this emptiness probe itself instead of the coded 400.
+            # A malformed ``__eq__`` bomb on a non-string can otherwise raise
+            # out of this emptiness probe itself instead of the coded 400.
             empty = False
         if empty:
             raise api_error(empty_code)
@@ -1035,22 +800,15 @@ def _write_token(token: str) -> Path:
         secure_io.replace_secret_text(TOKEN_FILE, token + "\n")
     except OSError:
         # A directory occupying tunnel.token, or a file occupying STATE_DIR,
-        # used to 500 POST /start-token; then it answered the 400 "no token
-        # saved yet", which blamed the operator for a disk problem.
+        # can otherwise trigger HTTP 500 POST /start-token; then it answered
+        # the 400 "no token saved yet", which blamed the operator for a disk
+        # problem.
         raise api_error("cloudflared.token_write_failed", path=str(TOKEN_FILE))
     return TOKEN_FILE
 
 
 def _start_new_token(token: str) -> dict:
-    """Write *token*, load the agent, and put the previous token back on failure.
-
-    The token file used to be overwritten before the bootstrap, so a new
-    connector token that then died (revoked, other account) booted the job
-    out *and* destroyed the only copy of the token that worked: Restart had
-    nothing to bring back.  On a confirmed failed start the previous token is
-    restored (the job stays unloaded, as before); an unconfirmed start leaves
-    the new job loaded and keeps its token.
-    """
+    """Write *token*, load the agent, and put the previous token back on failure."""
     previous = _read_saved_token()
     _write_token(token)
     _write_launchagent_token()
@@ -1070,7 +828,9 @@ def _start_new_token(token: str) -> dict:
 
 
 def _launch_env() -> dict[str, str]:
-    """Launchd/login env.  ``Path.home()`` RuntimeError used to 500 POST /start."""
+    """Launchd/login env. ``Path.home()`` RuntimeError can otherwise trigger HTTP 500
+    POST /start.
+    """
     env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}
     home = user_home()
     if home is not None:
@@ -1127,24 +887,24 @@ def _write_launchagent_token() -> Path:
         "WorkingDirectory": str(STATE_DIR),
         "EnvironmentVariables": _launch_env(),
     }
-    # A leftover directory occupying the plist path made os.replace raise
-    # IsADirectoryError out of replace_bytes and 500 POST /start,
-    # /start-token and /restart (and the Apps autostart toggle).  Drop an
-    # empty leftover so the start self-heals; anything the drop cannot
-    # remove (a non-empty directory) stays a coded 503.
+    # A stale directory occupying the plist path made os.replace raise
+    # IsADirectoryError out of replace_bytes and 500 POST /start, /start-token
+    # and /restart (and the Apps autostart toggle). Drop an empty malformed so
+    # the start self-heals; anything the drop cannot remove (a non-empty
+    # directory) stays a coded 503.
     secure_io.drop_leftover_nonfile(PLIST)
     try:
         secure_io.replace_bytes(
             PLIST, plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
         )
     except (OSError, ValueError) as e:
-        # ValueError: a leftover surrogateescape HOME (a non-UTF-8 home
-        # directory decoded by os.environ) reaches this payload through
-        # _launch_env / the HOME-derived paths, and plistlib.dumps raises
-        # UnicodeEncodeError — not OSError — which used to 500 POST /start,
-        # /start-token, /restart and the Apps autostart toggle.  launchd
-        # could never load such a plist anyway, so it is the same coded 503
-        # as any other unwritable-plist state.
+        # ValueError: a surrogateescape HOME (a non-UTF-8 home directory
+        # decoded by os.environ) reaches this payload through _launch_env /
+        # the HOME-derived paths, and plistlib.dumps raises UnicodeEncodeError
+        # — not OSError — which can otherwise trigger HTTP 500 POST /start,
+        # /start-token, /restart and the Apps autostart toggle. launchd could
+        # never load such a plist anyway, so it is the same coded 503 as any
+        # other unwritable-plist state.
         raise api_error(
             "cloudflared.plist_write_failed", error=_as_text(e) or "error"
         )
@@ -1309,21 +1069,20 @@ def status() -> dict:
             return [], _as_text(e)
 
     # The liveness check is local and the tunnel list is a round-trip to
-    # Cloudflare; neither reads the other's answer, and this endpoint is polled, so
-    # the page used to wait for a remote API call before it could say whether the
-    # daemon is even up. `_logged_in` is a file check, so gating the fetch costs
-    # nothing inside the worker.
-    #
-    # `_is_running` is left as it is: it short-circuits on `ps` before touching
-    # launchctl, and `_launchd_running` tries its second label only when the first
-    # misses. Fanning those out would add a spawn to the healthy path to save one on
+    # Cloudflare; neither reads the other's answer, and this endpoint is
+    # polled, so the page can otherwise wait for a remote API call before it
+    # could say whether the daemon is even up. `_logged_in` is a file check,
+    # so gating the fetch costs nothing inside the worker. `_is_running` is
+    # left as it is: it short-circuits on `ps` before touching launchctl, and
+    # `_launchd_running` tries its second label only when the first misses.
+    # Fanning those out would add a spawn to the healthy path to save one on
     # the broken path.
     running, (tunnels, tunnels_err) = fan_out(
         lambda probe: probe(), [_is_running, _tunnels], max_workers=2
     )
 
-    # Never a plain open()+read(): a FIFO planted at login.url used to park
-    # this poll endpoint forever (see _read_login_url).
+    # Never a plain open()+read(): a FIFO planted at login.url can otherwise
+    # park this poll endpoint forever (see _read_login_url).
     login_url = _read_login_url()
     # Reap a login child that exited between polls instead of retaining a zombie.
     login_pending = _login_process_pending()
@@ -1403,7 +1162,8 @@ def login_start() -> dict:
     try:
         LOGIN_URL_FILE.unlink(missing_ok=True)
     except OSError:
-        # A directory occupying login.url used to 500 POST /login.
+        # A directory occupying login.url can otherwise trigger HTTP 500 POST
+        # /login.
         pass
     try:
         # write_text follows a planted symlink and O_TRUNCs the target.
@@ -1412,8 +1172,6 @@ def login_start() -> dict:
     except OSError:
         pass
     # Run login; cloudflared prints a URL then waits for callback.
-    # cwd must be a directory: a file occupying ~/.cloudflared used to
-    # NotADirectoryError after _ensure_dirs started swallowing that collision.
     cwd = str(CF_HOME) if _path_is_dir(CF_HOME) else None
     global _login_proc
     _close_login_proc()
@@ -1546,8 +1304,8 @@ def login_poll() -> dict:
             "message": "Login successful" if stopped else "Login successful, but cleaning up the login process failed; try again later",
             **text_keys("cf_login_ok" if stopped else "cf_login_ok_cleanup_failed"),
         }
-    # Never a plain open()+read(): a FIFO planted at login.url used to park
-    # this poll endpoint forever (see _read_login_url).
+    # Never a plain open()+read(): a FIFO planted at login.url can otherwise
+    # park this poll endpoint forever (see _read_login_url).
     url = _read_login_url()
     return {
         "ok": True,
@@ -1589,9 +1347,9 @@ def start_with_tunnel(tunnel: str) -> dict:
     token = fetch_token(tunnel)
     r = _start_new_token(token)
     _raise_if_start_failed(r)
-    # Scrub before the read-modify-write: a dict-subclass ``update`` bomb
-    # from the _load_state seam used to 500 POST /start after the tunnel
-    # itself was already up.  The scrub answers an exact dict.
+    # Scrub before the read-modify-write: a dict-subclass ``update`` bomb from
+    # the _load_state seam can otherwise trigger HTTP 500 POST /start after
+    # the tunnel itself was already up. The scrub answers an exact dict.
     st = _jsonable_state(_load_state())
     if not _safe_isinstance(st, dict):
         st = {}
@@ -1612,13 +1370,14 @@ def start_with_token(token: str, label: str | None = None) -> dict:
         raise api_error("cloudflared.invalid_token")
     # _as_text + unbound strip: ``(label or "").strip()`` ran a str-subclass
     # ``__bool__`` / ``strip`` bomb from an in-process caller (the HTTP route
-    # is pydantic-typed) and 500'd after the tunnel was already up.
+    # is pydantic-typed) and would otherwise trigger HTTP 500 on after the
+    # tunnel was already up.
     label_text = str.strip(_as_text(label))
     r = _start_new_token(token)
     _raise_if_start_failed(r)
-    # Scrub before the read-modify-write: a dict-subclass ``update`` bomb
-    # from the _load_state seam used to 500 POST /start-token after the
-    # tunnel itself was already up.  The scrub answers an exact dict.
+    # Scrub before the read-modify-write: a dict-subclass ``update`` bomb from
+    # the _load_state seam can otherwise trigger HTTP 500 POST /start-token
+    # after the tunnel itself was already up. The scrub answers an exact dict.
     st = _jsonable_state(_load_state())
     if not _safe_isinstance(st, dict):
         st = {}
@@ -1637,7 +1396,7 @@ def start_with_token(token: str, label: str | None = None) -> dict:
 
 def stop() -> dict:
     _launchctl_bootout()
-    # kill leftover tunnel processes (not ddns scripts)
+    # kill malformed tunnel processes (not ddns scripts)
     for pid, cmd in ps_pid_commands(force=True):
         low = cmd.lower()
         if "cloudflared" in low and ("tunnel" in low or "token" in low):
@@ -1710,9 +1469,9 @@ def route_dns(tunnel: str, hostname: str) -> dict:
 def logs(lines: int = 120) -> dict:
     # Base coercions ahead of the probes: an int-subclass ``__bool__`` bomb
     # (the ``or`` below) or a float-subclass ``__eq__`` bomb (the NaN/inf
-    # probe) passed by an in-process caller used to raise past the numeric
-    # except net and 500.  The HTTP route is pydantic-typed, so this only
-    # guards direct calls.
+    # probe) passed by an in-process caller can otherwise raise past the
+    # numeric except net and 500. The HTTP route is pydantic-typed, so this
+    # only guards direct calls.
     if _safe_isinstance(lines, int) and not _safe_isinstance(lines, bool) and type(lines) is not int:
         try:
             lines = int.__index__(lines)
@@ -1734,8 +1493,8 @@ def logs(lines: int = 120) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A junk ``__bool__``/``__int__`` bomb on a non-numeric leftover is
-        # not one of the numeric conversion errors.
+        # A junk ``__bool__``/``__int__`` bomb on a non-numeric malformed
+        # value is not one of the numeric conversion errors.
         n = 120
     if _safe_isinstance(lines, float) and (
         lines != lines or lines in (float("inf"), float("-inf"))
@@ -1744,7 +1503,7 @@ def logs(lines: int = 120) -> dict:
     lines = max(20, min(n, 500))
     chunks: list[str] = []
     for p in (LOG_FILE, Path("/opt/homebrew/var/log/cloudflared.log"), LOGIN_LOG):
-        # is_file() on the brew log path used to PermissionError and 500
+        # is_file() on the brew log path can otherwise PermissionError and 500
         # GET /api/cloudflared/logs even when our own tunnel.log was fine.
         try:
             present = p.is_file()
@@ -1770,10 +1529,7 @@ def uninstall_service() -> dict:
     """Stop agent and remove ServerHub-managed plist/token (keep cert & brew)."""
     stopped = stop()
     if not (_safe_isinstance(stopped, dict) and dict.get(stopped, "ok") is True):
-        # The tunnel is still up.  Removing its plist and token now used to
-        # answer ok "Stopped and removed" while the tunnel kept serving, with
-        # no plist left for the panel to stop or restart it through.  Nothing
-        # is removed; the caller can retry once the process has exited.
+        # The tunnel is still up.
         return {
             "ok": False,
             "message": "The tunnel is still running; nothing was removed. Stop it and retry.",
@@ -1792,10 +1548,10 @@ def uninstall_service() -> dict:
         except BaseException:
             pass
     # Scrub before the read-modify-write: a dict-subclass ``pop`` bomb from
-    # the _load_state seam used to 500 POST /uninstall-service after the
-    # agent was already stopped and the plist/token already removed.  The
-    # scrub answers an exact dict, so the pops and the persisted journal
-    # keep every sane sibling.
+    # the _load_state seam can otherwise trigger HTTP 500 POST
+    # /uninstall-service after the agent was already stopped and the
+    # plist/token already removed. The scrub answers an exact dict, so the
+    # pops and the persisted journal keep every sane sibling.
     st = _jsonable_state(_load_state())
     if not _safe_isinstance(st, dict):
         st = {}

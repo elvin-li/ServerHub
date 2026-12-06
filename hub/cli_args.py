@@ -28,24 +28,12 @@ import os
 import re
 
 from hub.errors import api_error
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded argv gates — a spawn 500'd instead of
-    refusing the junk cell.  Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 # A positional must start with an alphanumeric.  That single anchor is what
@@ -59,12 +47,13 @@ MAX_HOSTNAME_LEN = 253
 
 
 def as_argv(cmd: object) -> list[str] | None:
-    """Return a str argv, or None when a leftover non-str would reach exec.
+    """Return a str argv, or None when a malformed non-str would reach exec.
 
-    YAML ``!!binary`` is a SafeLoader leftover that is ``bytes``.  ``subprocess``
-    accepts bytes in argv, so a leftover ``b'--all'`` is still option injection
-    after every str validator has refused it.  Nested lists, ints, and bools are
-    the same class: they must not be stringified into a positional.
+    YAML ``!!binary`` is a SafeLoader malformed value that is ``bytes``.
+    ``subprocess`` accepts bytes in argv, so a malformed ``b'--all'`` is still
+    option injection after every str validator has refused it. Nested lists,
+    ints, and bools are the same class: they must not be stringified into a
+    positional.
     """
     try:
         is_seq = _isinst(cmd, (list, tuple))
@@ -112,7 +101,8 @@ def as_argv(cmd: object) -> list[str] | None:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # Leftover ``\ud800`` used to UnicodeEncodeError ``subprocess.run``.
+            # Malformed ``\ud800`` can otherwise UnicodeEncodeError
+            # ``subprocess.run``.
             return None
         out.append(text)
     return out

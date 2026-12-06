@@ -50,25 +50,19 @@ def _str_keyed(plain: dict) -> dict:
 
 
 def _service_result(result) -> dict:
-    """Coerce a leftover non-dict service result into the coded failure.
+    """Coerce a malformed non-dict service result into the coded failure.
 
     Every route below reads ``result.get("ok")`` and hands the payload to
-    Starlette verbatim, so a leftover ``None`` from a privileged helper
+    Starlette verbatim, so a malformed ``None`` from a privileged helper
     AttributeError'd the route as a raw 500 — the exact class
     ``nas_common.raise_for_admin_result`` already guards for the newer NAS
-    routers.  The coded ``shares.operation_failed`` is the honest answer.
-
-    ``_plain_result`` + ``_truthy``, not the bare isinstance the first fix
-    used: a leftover dict-*subclass* result whose ``.get`` raised passed the
-    gate and 500'd the very next line, and a ``__bool__``-bomb ``ok`` value
-    blew the routes' own ``if not result.get("ok")`` reads.  The laundered
-    copy carries a real bool ``ok`` so every downstream read is safe.
+    routers. The coded ``shares.operation_failed`` is the honest answer.
     """
     plain = _plain_result(result)
     if plain is None:
         return {"ok": False, "error": "failed"}
     # _str_keyed before any probe: a hash-shadowing ``ok`` / ``error`` key
-    # survived ``_plain_result``'s type laundering and detonated the
+    # survived ``_plain_result``'s type laundering and would fail on the
     # ``plain.get("ok")`` read below (and ``_raise_service_error``'s
     # ``result.get("error")`` after it) — raw 500s on every share mutation.
     plain = _str_keyed(plain)
@@ -77,16 +71,7 @@ def _service_result(result) -> dict:
 
 
 def _ok_payload(result: dict) -> dict:
-    """A successful result through the shared sanitizer before Starlette.
-
-    The share routes pasted the service result into the response body
-    verbatim, so a leftover the encoder cannot take — a lone ``\\ud800`` in a
-    key or value, an over-cap already-int (YAML/plist hex loads uncapped
-    through ``int(x, 16)``), or a collection that passes ``isinstance`` but
-    refuses iteration — 500'd the whole route where every NAS sibling answers
-    with the field dropped or the text scrubbed (the ``nas_common._jsonable``
-    rule this router missed).
-    """
+    """A successful result through the shared sanitizer before Starlette."""
     cleaned = _jsonable(result)
     return cleaned if _isa(cleaned, dict) else {"ok": True}
 
@@ -137,13 +122,13 @@ def _client(request: Request) -> str:
 
 
 def _raise_service_error(result: dict, *, service: str = "") -> None:
-    # _utf8_text, not str(): a leftover *already-int* error field past
+    # _utf8_text, not str(): a malformed *already-int* error field past
     # CPython's int->str digit cap (YAML/plist hex loads uncapped through
     # ``int(x, 16)``) made the bare str() raise the digit-cap ValueError out
     # of the route — an unhandled 500 in place of the coded refusal (the
-    # nas_common.raise_for_admin_result rule this copy predates).  _truthy
-    # before the ``or``: a ``__bool__``-bomb error value used to raise out
-    # of the fallback chain itself.
+    # nas_common.raise_for_admin_result rule this copy predates). _truthy
+    # before the ``or``: a ``__bool__``-bomb error value can otherwise raise
+    # out of the fallback chain itself.
     raw_error = result.get("error")
     error = (_utf8_text(raw_error) if _truthy(raw_error) else "") or "failed"
     code = {
@@ -203,13 +188,7 @@ def _audit_change(
 @router.get("/api/shares")
 def shares():
     # The mutations below all clean their body through ``_ok_payload``; this
-    # read pasted the whole page payload in verbatim.  A leftover the encoder
-    # cannot take — a lone ``\ud800`` in a share or service name, an over-cap
-    # already-int quota (plist hex loads uncapped through ``int(x, 16)``), an
-    # ``inf`` ``size_mb`` from a garbled ``du``, or a listing that passes
-    # ``isinstance`` but refuses iteration — 500'd the entire shares page
-    # where every sibling answers with the field dropped or the text
-    # scrubbed (the nas_storage / storage ``_rendered`` rule).
+    # read pasted the whole page payload in verbatim.
     cleaned = _jsonable(shares_svc.shares_overview())
     return cleaned if _isa(cleaned, dict) else {}
 
@@ -220,10 +199,10 @@ def create_share(body: SMBCreate, request: Request):
     try:
         result = _service_result(shares_svc.create_smb_share(**body.model_dump()))
     except shares_svc.ShareValidationError as error:
-        # api_error_from, not bare ``api_error(error.code)``: a leftover
-        # subclass whose ``code`` is a *raising property* used to detonate
-        # the attribute read inside this except clause — a raw HTTP 500 in
-        # place of the coded validation refusal (same guarded unwrap on
+        # api_error_from, not bare ``api_error(error.code)``: a malformed
+        # subclass whose ``code`` is a *raising property* can otherwise
+        # detonate the attribute read inside this except clause — a raw HTTP
+        # 500 in place of the coded validation refusal (same guarded unwrap on
         # every ShareValidationError / ShareAclError site in this router).
         raise api_error_from(error)
     outcome = "success" if result.get("ok") else "failure"
@@ -318,9 +297,7 @@ def open_system_settings(request: Request):
     result = _service_result(shares_svc.open_system_settings())
     if not result.get("ok"):
         # A confirmed-vanished ``open`` is the coded 503, not the 500 that
-        # blames System Settings itself.  _utf8_text before the ``==``: a
-        # leftover subclass error value whose ``__eq__`` raises used to
-        # detonate this very probe into a raw 500.
+        # blames System Settings itself.
         if _utf8_text(result.get("error")) == "system_tool_missing":
             raise api_error("shares.system_tool_missing")
         raise api_error("shares.settings_open_failed")
@@ -360,9 +337,9 @@ def _share_directory(path: str) -> str:
     except BaseException:
         listing = []
     try:
-        # Guarded iter() (the users_svc rule): a leftover list-subclass
-        # listing whose ``__iter__`` bomb fired *at* the walk used to raise
-        # out of the gate itself and 500 GET and PUT /api/shares/acl.
+        # Guarded iter() (the users_svc rule): a malformed list-subclass
+        # listing whose ``__iter__`` bomb fired *at* the walk can otherwise
+        # raise out of the gate itself and 500 GET and PUT /api/shares/acl.
         rows = iter(listing)
     except _CONTROL_FLOW:
         raise
@@ -370,15 +347,16 @@ def _share_directory(path: str) -> str:
         rows = iter(())
     try:
         for share in rows:
-            # dict.get, not share.get: a leftover dict-subclass row whose bound
-            # ``.get`` raised used to 500 GET and PUT /api/shares/acl out of the
-            # gate itself (the jobs/metrics row-bomb class).  _isa, not a bare
-            # isinstance: a row whose ``__class__`` is a raising property blew
-            # the gate into the walk-level catch, so every share point after
-            # the hostile row was lost and a legitimately shared directory
-            # answered the acl_not_share lie.  Try-wrapped unbound get: a
-            # *lying* ``__class__`` impostor passes the dict gate but is no
-            # dict underneath, and the unbound TypeError rode the same path.
+            # dict.get, not share.get: a malformed dict-subclass row whose
+            # bound ``.get`` raised can otherwise trigger HTTP 500 GET and PUT
+            # /api/shares/acl out of the gate itself (the jobs/metrics
+            # row-bomb class). _isa, not a bare isinstance: a row whose
+            # ``__class__`` is a raising property blew the gate into the
+            # walk-level catch, so every share point after the hostile row was
+            # lost and a legitimately shared directory answered the
+            # acl_not_share lie. Try-wrapped unbound get: a *lying*
+            # ``__class__`` impostor passes the dict gate but is no dict
+            # underneath, and the unbound TypeError rode the same path.
             try:
                 raw = dict.get(share, "path") if _isa(share, dict) else None
             except _CONTROL_FLOW:
@@ -392,11 +370,11 @@ def _share_directory(path: str) -> str:
             except _CONTROL_FLOW:
                 raise
             except BaseException:
-                # Any exception, not just the four Path shapes: a leftover
-                # ``__str__`` bomb raising something else used to escape into
-                # the outer catch and abort the walk, so every share point
-                # *after* the hostile row was lost and a legitimate directory
-                # answered the acl_not_share / sharing_missing lie.
+                # Any exception, not just the four Path shapes: a stale
+                # ``__str__`` bomb raising something else can otherwise escape
+                # into the outer catch and abort the walk, so every share
+                # point *after* the hostile row was lost and a legitimate
+                # directory answered the acl_not_share / sharing_missing lie.
                 continue
     except _CONTROL_FLOW:
         raise
@@ -427,21 +405,21 @@ def share_acl(path: str, request: Request):
         state = share_acl_svc.read_acl(resolved)
     except share_acl_svc.ShareAclError as error:
         raise api_error_from(error)
-    # _plain_result before the ``{**state}`` merge: a leftover dict-subclass
+    # _plain_result before the ``{**state}`` merge: a stale dict-subclass
     # state whose ``keys()``/``__iter__`` raises takes dict-unpacking's slow
-    # path and used to 500 the route out of the merge itself; junk shapes
-    # earn the coded read failure.  _jsonable before Starlette: a lone
-    # ``\\ud800`` or over-cap already-int leftover in the state or the user
-    # rows used to 500 the encoder where every sibling route answers with
-    # the field dropped or the text scrubbed (the _ok_payload rule this GET
-    # missed).
+    # path and can otherwise trigger HTTP 500 the route out of the merge
+    # itself; junk shapes earn the coded read failure. _jsonable before
+    # Starlette: a lone ``\\ud800`` or over-cap already-int stale entry in the
+    # state or the user rows can otherwise trigger HTTP 500 the encoder where
+    # every sibling route answers with the field dropped or the text scrubbed
+    # (the _ok_payload rule this GET missed).
     plain = _plain_result(state)
     if plain is None:
         raise api_error("shares.acl_read_failed")
-    # _str_keyed before the merge: inserting ``users`` is a hash-table
-    # probe, so a hash-shadowing ``users`` key in a leftover state raised
-    # its ``__eq__`` bomb out of the merge itself — a raw 500 on
-    # GET /api/shares/acl one line past the type laundering.
+    # _str_keyed before the merge: inserting ``users`` is a hash-table probe,
+    # so a hash-shadowing ``users`` key in a stale state raised its ``__eq__``
+    # bomb out of the merge itself — a raw 500 on GET /api/shares/acl one line
+    # past the type laundering.
     return _jsonable({**_str_keyed(plain), "users": share_acl_svc.local_users()})
 
 

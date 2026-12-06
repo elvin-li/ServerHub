@@ -47,7 +47,6 @@ import fcntl
 import json
 import logging
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
@@ -55,14 +54,14 @@ from contextlib import contextmanager
 from hub.paths import DATA_DIR
 from hub.secure_io import replace_bytes
 from hub.util import read_text_capped, safe_json_loads
+from hub import _safe
 
 log = logging.getLogger("serverhub.ups_policy")
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 STATE_FILE = DATA_DIR / "ups-policy-state.json"
-#: Leftover multi-MB state used to OOM GET /api/ups.
+#: Multi-MB state can otherwise OOM GET /api/ups.
 _STATE_CAP = 256 * 1024
 _LOCK_PATH = STATE_FILE.with_name(STATE_FILE.name + ".lock")
 
@@ -133,82 +132,12 @@ def _ups_status() -> dict:
     return ups_svc.ups_status()
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a seam value whose ``__class__`` is a *raising property*
-    detonated the sanitizer gates themselves — ``_row_get``'s dict gate,
-    ``drill()``'s status gate, ``_jsonable``'s rank heads — one step ahead
-    of every scrub in this module (the host9 identity_svc rule).  A real
-    subclass still matches through the C-level type check; only a value
-    that cannot answer what it is takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return ""
 
 
-def _as_text(value) -> str:
-    """Exception/subprocess text that cannot RecursionError leftover ``str(e)``."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _run_argv(argv: list[str], *, timeout: int) -> tuple[int, str, str]:
@@ -229,7 +158,9 @@ def _engine_up() -> bool:
 
 
 def _now() -> int:
-    """Finite unix timestamp. Leftover ``time.time() = inf`` OverflowError'd UPS restore."""
+    """Finite unix timestamp. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on UPS restore.
+    """
     try:
         return int(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -243,183 +174,12 @@ def _list_stacks() -> list[dict]:
 
 
 def _jsonable(value, depth: int = 0):
-    """Drop leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    A leftover ``engaged_at: 1e400`` in the state file used to 500 GET /api/ups.
-    ``json.dumps`` without ``allow_nan=False`` used to rewrite Infinity back
-    onto disk from ``_save_state``.
-    A >4300-digit leftover int still passed through untouched: CPython's
-    int->str digit limit then ValueError'd ``json.dumps`` itself.
-    A *subclass* scalar still ran its own dunders through the probes: an int
-    ``__str__`` bomb, a float ``__eq__`` bomb, a bytes ``decode`` bomb and a
-    str ``encode`` bomb (value or key) each used to raise out of this scrub
-    (the hub.modules unbound-base rule).
-    A seam value whose ``__class__`` is a *raising property* detonated the
-    bare isinstance rank gates themselves, and a *lying* ``__class__``
-    (claims bytes, is not) TypeError'd the unguarded unbound decode — each
-    still 500'd the plan/drill routes after all of the above (the host9
-    _json_tree rule), hence ``_isa`` on every gate and the guarded decode.
-    """
-    if depth > 32:
-        return None
-    # Identity, not ``_isa(value, bool)``: bool cannot be subclassed, so a
-    # real flag is one of the two singletons — but a *bool-liar* (a
-    # ``__class__`` property that *returns* bool on a plain object) passed
-    # the old gate and rode out of this scrub as itself, straight into the
-    # encoder for a 500 on the plan/drill routes.  The liar now falls to
-    # the int rank below, where the unbound base coercion refuses it.
-    if value is None or type(value) is bool:
-        return value
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        # str() then unbound base encode: a str-subclass ``encode`` bomb
-        # used to raise out of the surrogate laundering itself.
-        try:
-            value = str(value)
-            return str.encode(value, "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, (bytes, bytearray)):
-        try:
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A lying ``__class__`` (claims bytes, is not) TypeErrors the
-            # unbound decode: junk drops like any other unrenderable.
-            return None
-    if _isa(value, dict):
-        try:
-            items = list(value.items())
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A mapping that refuses iteration (odd dict subclass): there is
-            # nothing to salvage from it, but its *siblings* must survive —
-            # the raise used to ride out of drill()'s scrub and 500 the
-            # route (the nginx_svc._jsonable rule).
-            return None
-        out = {}
-        for pair in items:
-            # Per-pair unpack guard: a torn non-pair row from a subclass
-            # ``items()`` used to ValueError out of the loop head and take
-            # every sane sibling pair down with it.
-            try:
-                k, v = pair
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            if _isa(k, (bytes, bytearray)):
-                try:
-                    k = _decode_bytes(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    # A lying ``__class__`` key TypeErrors the unbound
-                    # decode; it renders through str() below instead.
-                    pass
-            elif not _isa(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            # A str *key* skipped the string sanitizer below: a leftover JSON
-            # ``"\ud800…"`` key in the state file's steps/last used to 500
-            # Starlette's UTF-8 encode of GET /api/ups — and _save_state's own
-            # encode failed the same way, so every _mutate silently stopped
-            # persisting while the poisoned key sat there.  str() + unbound
-            # base encode also keeps a str-subclass ``encode`` bomb key from
-            # raising out of the laundering itself.
-            try:
-                k = str(k)
-                k = str.encode(k, "utf-8", "replace").decode("utf-8")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            out[k] = _jsonable(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        try:
-            return [_jsonable(v, depth + 1) for v in value]
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Same class as the mapping above, at sequence rank: only this
-            # field drops, never the row or the route.
-            return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/ups.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, dict_mode="bound", base_iter=False)
 
 
 def _row_get(row, key):
-    """Seam-row field read that a dict-subclass ``.get`` bomb cannot 500.
-
-    ``_isa(s, dict)`` passes an odd subclass whose ``get`` raises (the
-    disk_power_svc pool5 class); one such row from the stack/script/status
-    seams used to raise out of build_plan()/_catalog() and 500
-    GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill with every
-    sane sibling row.  ``dict.get`` reads the real storage underneath the
-    override, so a subclass that only poisoned its method keeps its data.
-    _isa, not bare isinstance: a seam value whose ``__class__`` is a raising
-    property used to detonate this gate itself — one dunder ahead of the
-    ``.get`` bomb it guards against — and 500 the same routes.
-    """
+    """Seam-row field read that a dict-subclass ``.get`` bomb cannot 500."""
     if not _isa(row, dict):
         return None
     try:
@@ -436,16 +196,7 @@ def _row_get(row, key):
 
 
 def _seam_eq(value, expected) -> bool:
-    """Guarded ``==`` against a raw seam value.
-
-    ``value == "ok"`` dispatches to the value's own ``__eq__`` first, so one
-    subclass eq-bomb ``status`` in a stack row from the ``_list_stacks`` seam
-    used to raise out of ``build_plan``/``_catalog``'s ``running`` probe and
-    500 GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill with
-    every sane sibling row — and the same raise escaped ``_engage``'s plan
-    build during a real outage.  An unreadable status reads as not-running,
-    the conservative direction (never stop, never restore-start it).
-    """
+    """Guarded ``==`` against a raw seam value."""
     try:
         return bool(value == expected)
     except _CONTROL_FLOW:
@@ -454,31 +205,11 @@ def _seam_eq(value, expected) -> bool:
         return False
 
 
-def _truthy(value) -> bool:
-    """``bool()`` that a raw seam value's ``__bool__`` bomb cannot raise out of."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _below_floor(value, floor) -> bool:
-    """``float(value) <= float(floor)`` that a seam ``__float__`` bomb cannot 500.
-
-    ``float(value)`` dispatches to the value's own ``__float__``, so a
-    ``battery_percent`` / ``time_remaining_min`` subclass from the
-    ``_ups_status`` seam whose ``__float__`` raises outside the
-    ``(TypeError, ValueError, OverflowError)`` trio the old ``except`` caught
-    used to escape ``_condition``'s trigger compare and 500
-    GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill — and raise
-    out of ``sweep()`` into check_once's containment, silently killing every
-    UPS policy tick.  An unreadable value fails its condition, the module's
-    documented "never fires on the unknown" (a hand-edited ``trigger_pct:
-    "25%"`` string floor and a >4300-digit / inf floor already leaned on the
-    same fall-through).
-    """
+    """``float(value) <= float(floor)`` that a seam ``__float__`` bomb cannot 500."""
     if value is None:
         return False
     try:
@@ -490,15 +221,7 @@ def _below_floor(value, floor) -> bool:
 
 
 def _reason(template: str, *parts) -> str:
-    """Fired-condition label, built without running a raw seam value's dunders.
-
-    The reason interpolates the raw ``battery_percent`` / ``time_remaining_min``
-    the seam handed back (so a sane ``18`` still reads "battery 18% ≤ 25%"); a
-    subclass value whose ``__format__``/``__str__`` raises used to blow the
-    f-string *after* the condition had already fired and 500 the plan/drill
-    routes — and raise out of ``sweep()``.  A label that will not render
-    degrades to empty; the trigger it describes still fires.
-    """
+    """Fired-condition label, built without running a raw seam value's dunders."""
     try:
         return template.format(*parts)
     except _CONTROL_FLOW:
@@ -513,23 +236,21 @@ def _service_states() -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         groups = full_status(force=False).get("groups") or []
-        # Materialize under the guard: a list *subclass* passes the
-        # isinstance gate but one whose ``__iter__`` raises used to abort
-        # this reader mid-scan and wipe every sibling's state with it.
+        # Materialize under the guard: a list *subclass* passes the isinstance
+        # gate but one whose ``__iter__`` raises can otherwise abort this
+        # reader mid-scan and wipe every sibling's state with it.
         groups = list(groups) if _isa(groups, list) else []
     except _CONTROL_FLOW:
         raise
     except BaseException:
         groups = []
     for g in groups:
-        # _isa: a ``__class__``-property bomb group used to raise out of
+        # _isa: a ``__class__``-property bomb group can otherwise raise out of
         # this bare isinstance and wipe every sibling group's states.
         if not _isa(g, dict):
             continue
-        # _row_get: a group whose ``get`` raises used to abort the whole
+        # _row_get: a group whose ``get`` raises can otherwise abort the whole
         # scan and wipe every sibling group's states along with its own.
-        # isinstance, not ``or []``: truth-testing a __bool__ bomb value
-        # would raise the same way.
         services = _row_get(g, "services")
         if not _isa(services, list):
             continue
@@ -545,7 +266,7 @@ def _service_states() -> dict[str, str]:
             if not _isa(s, dict):
                 continue
             # str() probe, not a bare render: an already-int over-cap id or
-            # state (YAML hex) used to ValueError here and drop every
+            # state (YAML hex) can otherwise ValueError here and drop every
             # sibling service's state along with its own.
             sid = _cfg_text(_row_get(s, "id"))
             if not sid:
@@ -601,22 +322,7 @@ def _spawn(target) -> bool:
 
 # ── persisted state ───────────────────────────────────────────────────────────
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is the digit-cap *ValueError* (not
-    JSONDecodeError) for the whole document: one leftover huge number in the
-    state file (a hand-edited ``engaged_at``, a stray counter) used to make
-    :func:`_load_state` read the entire policy state as ``{}`` — mid-outage
-    the latched ``engaged`` phase and every recorded stop marker silently
-    read as idle, so the restore pass never ran, and the next ``_mutate``
-    persisted that wipe for real.  The one unrenderable number drops alone
-    (``_jsonable`` could never render it anyway) and the siblings survive.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 def _load_state() -> dict:
@@ -647,7 +353,8 @@ def _save_state(st: dict) -> None:
         # symlink and then os.replace'd that link onto the live state file.
         replace_bytes(STATE_FILE, payload.encode("utf-8"))
     except (OSError, ValueError, TypeError, OverflowError, UnicodeError, RecursionError):
-        # RecursionError: leftover nested UPS state after _jsonable is not ValueError.
+        # RecursionError: stale nested UPS state after _jsonable is not
+        # ValueError.
         pass
 
 
@@ -697,15 +404,6 @@ def _condition(status: dict, policy: dict) -> tuple[bool, str]:
     fails its condition — the policy never fires on the unknown.  With
     ``require_both`` an unreadable estimate therefore *blocks* the trigger
     until pmset produces one; that is the conservative reading of "both".
-
-    Status reads go through ``_row_get`` + ``_truthy``: a dict-subclass
-    ``.get``/``__bool__`` bomb from the ``_ups_status`` seam used to 500
-    the plan/drill routes out of this evaluation — and to raise out of
-    ``sweep()`` into check_once's containment, silently killing the tick.
-    The numeric floor compares go through ``_below_floor`` and their labels
-    through ``_reason`` for the same reason, one dunder deeper: a
-    ``battery_percent`` subclass whose ``__float__`` or ``__format__`` raises
-    used to escape this evaluation the same way.
     """
     if not _truthy(_row_get(status, "on_battery")):
         return False, ""
@@ -727,8 +425,8 @@ def _condition(status: dict, policy: dict) -> tuple[bool, str]:
         return False, ""
     hits = [reason for ok, reason in checks if ok]
     # _truthy on require_both: ups_svc._jsonable launders the policy, but a
-    # bool-liar flag carrying a ``__bool__`` bomb used to ride through its
-    # old bool gate and detonate this bare truth-test — a 500 on the
+    # bool-liar flag carrying a ``__bool__`` bomb can otherwise ride through
+    # its old bool gate and detonate this bare truth-test — a 500 on the
     # plan/drill routes and a raise out of sweep().
     triggered = len(hits) == len(checks) if _truthy(policy.get("require_both")) and len(checks) > 1 else bool(hits)
     return triggered, " and ".join(hits) if triggered else ""
@@ -747,10 +445,10 @@ def build_plan(policy: dict | None = None) -> list[dict]:
     policy = policy if policy is not None else shutdown_settings()
     steps: list[dict] = []
     # Materialize inside the guard: a list *subclass* passes isinstance but
-    # one whose ``__iter__`` raises used to blow up the scrub comprehension
-    # *outside* this try and 500 GET /api/ups/shutdown/plan and
-    # POST /api/ups/shutdown/drill (the nginx overview() rule).  _isa per
-    # row: a ``__class__``-property bomb row used to trip this try and wipe
+    # one whose ``__iter__`` raises can otherwise blow up the scrub
+    # comprehension *outside* this try and 500 GET /api/ups/shutdown/plan and
+    # POST /api/ups/shutdown/drill (the nginx overview() rule). _isa per row:
+    # a ``__class__``-property bomb row can otherwise trip this try and wipe
     # every sane sibling stack out of the plan with it.
     try:
         stacks = [s for s in _list_stacks() if _isa(s, dict)]
@@ -758,11 +456,11 @@ def build_plan(policy: dict | None = None) -> list[dict]:
         raise
     except BaseException:
         stacks = []
-    # _cfg_text probe, not a bare str(): an already-int over-cap id (YAML
-    # hex, exempt from the digit cap) in one row used to ValueError here and
-    # wipe every sane sibling out of the plan with the 500.  _row_get, not a
-    # bare ``.get``: a dict-subclass row whose ``get`` raises used to 500 the
-    # plan/drill routes the same way.
+    # _cfg_text probe, not a bare str(): an already-int over-cap id (YAML hex,
+    # exempt from the digit cap) in one row can otherwise ValueError here and
+    # wipe every sane sibling out of the plan with the 500. _row_get, not a
+    # bare ``.get``: a dict-subclass row whose ``get`` raises can otherwise
+    # trigger HTTP 500 the plan/drill routes the same way.
     by_id: dict[str, dict] = {}
     for s in stacks:
         sid = _cfg_text(_row_get(s, "id"))
@@ -780,17 +478,17 @@ def build_plan(policy: dict | None = None) -> list[dict]:
     ordered = [sid for sid in ordered if sid and not (sid in seen or seen.add(sid))]
     for sid in ordered:
         stack = by_id.get(sid)
-        # ``stack is not None`` rather than truth-testing: a dict-subclass
-        # row whose ``__bool__`` raises used to 500 the plan out of the old
-        # ``bool(stack and …)`` expression.
+        # ``stack is not None`` rather than truth-testing: a dict-subclass row
+        # whose ``__bool__`` raises can otherwise trigger HTTP 500 the plan
+        # out of the old ``bool(stack and …)`` expression.
         steps.append({
             "kind": "stack",
             "id": sid,
             # Same probe for the label: an over-cap int name falls back to
             # the id instead of 500ing the whole plan.
             "name": _cfg_text(_row_get(stack, "name")) or sid,
-            # _seam_eq: a subclass eq-bomb status used to 500 the plan out
-            # of this bare ``== "ok"`` compare.
+            # _seam_eq: a subclass eq-bomb status can otherwise trigger HTTP
+            # 500 the plan out of this bare ``== "ok"`` compare.
             "running": stack is not None
             and _seam_eq(_row_get(stack, "status"), "ok"),
             "known": stack is not None,
@@ -824,32 +522,7 @@ def build_plan(policy: dict | None = None) -> list[dict]:
 
 
 def _cfg_text(value) -> str:
-    """Renderable text for a raw services.yaml scalar, or "" when it has none.
-
-    ``yaml.safe_load`` parses ``id: 0xFFF…`` through ``int(raw, 16)``, which is
-    exempt from CPython's 4300-digit str->int cap, so a hand-edited leftover
-    arrived *already-int* and the bare ``str()`` in ``_catalog`` raised the
-    int->str digit-cap ValueError — 500ing GET /api/ups/shutdown/plan and
-    POST /api/ups/shutdown/drill, i.e. the whole UPS settings form.  An
-    unrenderable scalar reads as "no value" (the backups pg_targets rule);
-    a sane numeric id keeps its old ``str()`` coercion.  An int-*subclass*
-    ``__str__`` bomb escaped the digit-cap ``except ValueError`` and 500'd
-    GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill out of the
-    script/stack pickers; the unbound base coercion renders its real value.
-
-    The result is always an *exact* ``str``: ``str(x)`` returns whatever a
-    subclass ``__str__`` hands back, so a str subclass whose ``__str__``
-    returns *itself* rode out of the old base copy still carrying its dunder
-    bombs — its ``__hash__``/``__eq__`` then blew up ``build_plan``'s dedupe
-    set, its by-id index and the service-state compare, 500ing the plan and
-    drill routes with every sane sibling row.  The unbound ``str.__str__``
-    base copy strips the     subclass while keeping its rendered text.
-
-    _isa on the rank gates: an id/name whose ``__class__`` is a raising
-    property used to detonate the first bare isinstance here — after every
-    guard above — and 500 GET /api/ups/shutdown/plan and
-    POST /api/ups/shutdown/drill out of build_plan's bare ``_cfg_text`` call.
-    """
+    """Renderable text for a raw services.yaml scalar, or "" when it has none."""
     if type(value) is bool or value is None:
         return ""
     if _isa(value, int):
@@ -886,9 +559,10 @@ def _catalog() -> dict:
     the form needs the full menu — every compose stack (configured or
     auto-scanned) and every script entry from services.yaml.
     """
-    # Same materialize-under-guard as build_plan: an iteration-refusing
-    # list subclass from the seam used to 500 the plan/drill routes, and a
-    # ``__class__``-property bomb row used to wipe its sane siblings.
+    # Same materialize-under-guard as build_plan: an iteration-refusing list
+    # subclass from the seam can otherwise trigger HTTP 500 the plan/drill
+    # routes, and a ``__class__``-property bomb row can otherwise wipe its
+    # sane siblings.
     try:
         stacks = [s for s in _list_stacks() if _isa(s, dict)]
     except _CONTROL_FLOW:
@@ -899,32 +573,31 @@ def _catalog() -> dict:
     scripts = []
     try:
         raw_scripts = cfg().get("scripts")
-        # A scripts list whose iteration raises passed the isinstance gate
-        # and 500'd the catalog the same way; an unreadable list means an
-        # empty picker, never a dead settings form.
+        # A scripts list whose iteration raises passed the isinstance gate and
+        # would otherwise trigger HTTP 500 on the catalog the same way; an
+        # unreadable list means an empty picker, never a dead settings form.
         raw_scripts = list(raw_scripts) if _isa(raw_scripts, list) else []
     except _CONTROL_FLOW:
         raise
     except BaseException:
         raw_scripts = []
     for s in raw_scripts:
-        # _isa: a ``__class__``-property bomb script row used to detonate
-        # this bare isinstance outside any try and 500 the plan/drill
+        # _isa: a ``__class__``-property bomb script row can otherwise
+        # detonate this bare isinstance outside any try and 500 the plan/drill
         # routes with every sane sibling entry.
         if not _isa(s, dict):
             continue
-        # _row_get: a dict-subclass row whose ``get`` raises used to 500 the
-        # plan/drill routes out of this loop with every sane sibling.
+        # _row_get: a dict-subclass row whose ``get`` raises can otherwise
+        # trigger HTTP 500 the plan/drill routes out of this loop with every
+        # sane sibling.
         sid = _cfg_text(_row_get(s, "id"))
         if not sid:
             # No renderable id: the entry cannot be selected or acted on, so
             # it drops alone rather than 500ing the whole picker catalog.
             continue
         try:
-            # Without a stop command run_action degrades to a no-op stop,
-            # so the form marks these rather than hiding them.  Guarded: a
-            # __bool__ bomb stop value used to 500 the whole catalog where
-            # "no usable stop" is the honest reading.
+            # Without a stop command run_action degrades to a no-op stop, so
+            # the form marks these rather than hiding them.
             has_stop = bool(_row_get(s, "stop"))
         except _CONTROL_FLOW:
             raise
@@ -947,8 +620,9 @@ def _catalog() -> dict:
         stack_rows.append({
             "id": sid,
             "name": _cfg_text(_row_get(s, "name")) or sid,
-            # _seam_eq: a subclass eq-bomb status used to 500 the whole
-            # picker catalog out of this bare ``== "ok"`` compare.
+            # _seam_eq: a subclass eq-bomb status can otherwise trigger HTTP
+            # 500 the whole picker catalog out of this bare ``== "ok"``
+            # compare.
             "running": _seam_eq(_row_get(s, "status"), "ok"),
         })
     return {
@@ -972,13 +646,14 @@ def drill() -> dict:
     except BaseException:
         status = {"present": False}
     # _row_get + _truthy on every status read: a dict-subclass ``.get`` or
-    # ``__bool__`` bomb from the _ups_status seam used to 500 both
-    # GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill — and a
-    # ``__class__``-property bomb status detonated this very isinstance.
+    # ``__bool__`` bomb from the _ups_status seam can otherwise trigger HTTP
+    # 500 both GET /api/ups/shutdown/plan and POST /api/ups/shutdown/drill —
+    # and a ``__class__``-property bomb status would fail on this very
+    # isinstance.
     present = _isa(status, dict) and _truthy(_row_get(status, "present"))
     would, reason = (_condition(status, policy) if present else (False, ""))
-    # _truthy on enabled, matching _condition's require_both: a bool-liar
-    # flag with a ``__bool__`` bomb used to detonate the bare bool() here
+    # _truthy on enabled, matching _condition's require_both: a bool-liar flag
+    # with a ``__bool__`` bomb can otherwise detonate the bare bool() here
     # after passing ups_svc._jsonable's old bool gate.
     enabled = _truthy(policy.get("enabled"))
     return _jsonable({
@@ -1029,9 +704,9 @@ def _sweep_locked(now: int) -> list[dict]:
     # trigger on the unknown, and never *reset* on it either — leaving an
     # outage latched until AC power is positively seen is the safe direction.
     # _row_get + _truthy: a dict-subclass ``.get``/``__bool__`` bomb from the
-    # seam used to raise out of sweep() into check_once's containment and
-    # silently kill every UPS tick — and a ``__class__``-property bomb
-    # status detonated this very isinstance the same way.
+    # seam can otherwise raise out of sweep() into check_once's containment
+    # and silently kill every UPS tick — and a ``__class__``-property bomb
+    # status would fail on this very isinstance the same way.
     if not _isa(status, dict) or not _truthy(_row_get(status, "present")):
         return []
 
@@ -1074,9 +749,8 @@ def _worker_busy(st: dict) -> bool:
     if not _isa(owner, dict):
         return False
     pid = owner.get("pid")
-    # bool passes _isa(int); a leftover ``pid: true`` used to probe
-    # pid 1 (always alive) and read as busy for up to a day.  Zero/negative
-    # pids probe this process / a whole process group, never a real owner.
+    # bool passes _isa(int); a malformed ``pid: true`` can otherwise probe pid
+    # 1 (always alive) and read as busy for up to a day.
     if type(pid) is bool or not _isa(pid, int) or pid <= 0:
         return False
     # A claim older than a day is treated as stale even if the pid now happens
@@ -1091,11 +765,7 @@ def _worker_busy(st: dict) -> bool:
         os.kill(pid, 0)
         return True
     except OverflowError:
-        # A leftover pid past the C long range is no real process.  os.kill
-        # raises OverflowError, not OSError, and it used to escape sweep():
-        # check_once's containment ate it, so the whole UPS policy tick
-        # silently aborted every sweep — never engaging, never restoring —
-        # for as long as the leftover sat in the state file.
+        # A malformed pid past the C long range is no real process.
         return False
     except OSError:
         return False

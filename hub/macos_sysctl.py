@@ -10,11 +10,9 @@ from __future__ import annotations
 
 import ctypes
 import os
-import re
 import struct
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 INTEGER_KEYS = frozenset({"hw.ncpu", "hw.memsize", "hw.pagesize"})
 _SYSCTL = "/usr/sbin/sysctl"
@@ -76,9 +74,7 @@ def parse_int(value) -> int | None:
         return int(text)
     except ValueError:
         # ``isdigit()`` does not bound length: ``int()`` of a >4300-digit
-        # leftover is ValueError (CPython's str->int cap).  It used to raise
-        # through sysctl_int into sensors_svc._static_hw and 500
-        # GET /api/system/sensors?light=1, and kill metrics sampler ticks.
+        # malformed value is ValueError (CPython's str->int cap).
         return None
 
 
@@ -153,12 +149,12 @@ def sysctl_int(name: str, *, timeout: int = 2, sh=None) -> int | None:
         from hub.util import sh as run
     try:
         rc, out, _ = run([_SYSCTL, "-n", name], timeout=timeout)
-        # Inside the guard, not one line past it: this helper does not own
-        # the runner, and an rc-subclass ``__ne__`` bomb from a patched/odd
-        # ``sh`` used to detonate this bare probe — through sensors_svc's
-        # ``_static_hw`` that ran on the request thread of the light
-        # GET /api/system/sensors tick.  An unreadable status reads as
-        # failure, same as a raising spawn.
+        # Inside the guard, not one line past it: this helper does not own the
+        # runner, and an rc-subclass ``__ne__`` bomb from a patched/odd ``sh``
+        # can otherwise detonate this bare probe — through sensors_svc's
+        # ``_static_hw`` that ran on the request thread of the light GET
+        # /api/system/sensors tick. An unreadable status reads as failure,
+        # same as a raising spawn.
         if rc != 0:
             return None
     except _CONTROL_FLOW:

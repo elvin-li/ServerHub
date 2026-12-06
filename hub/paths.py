@@ -9,11 +9,7 @@ from hub import secure_io
 
 
 def _expand_root(raw) -> Path:
-    """Best-effort ``Path.expanduser().resolve()``.
-
-    ``SERVERHUB_RUNTIME_DIR=~/…`` leftover used to RuntimeError import of
-    every route when HOME was unset; leftover NUL is ValueError.
-    """
+    """Best-effort ``Path.expanduser().resolve()``."""
     try:
         return Path(raw).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
@@ -59,12 +55,7 @@ def ensure_state_dirs() -> None:
 
 
 def user_home() -> Path | None:
-    """Best-effort ``Path.home()``.
-
-    RuntimeError when HOME cannot be resolved, ValueError on a leftover NUL
-    in HOME: either used to 500 GET /api/logs, GET /api/stacks, GET /api/catalog,
-    GET /api/apps, compose create/validate, and launcher login.
-    """
+    """Best-effort ``Path.home()``."""
     try:
         return Path.home()
     except (OSError, RuntimeError, ValueError):
@@ -72,7 +63,9 @@ def user_home() -> Path | None:
 
 
 def _bin_exists(path: str, *, as_file: bool = False) -> bool:
-    """``Path.exists`` / ``is_file`` leftover EIO used to 500 import of hub.paths."""
+    """``Path.exists`` / ``is_file`` stale EIO can otherwise trigger HTTP 500 import
+    of hub.paths.
+    """
     if not path:
         return False
     try:
@@ -141,7 +134,7 @@ ORBCTL = shutil.which("orbctl") or ORB
 
 
 def _utmctl_candidates() -> list[str]:
-    """User Applications fallback.  ``Path.home()`` leftover must not 500 import."""
+    """User Applications fallback. ``Path.home()`` stale must not 500 import."""
     home = user_home()
     extra = (
         [] if home is None else [str(home / "Applications/UTM.app/Contents/MacOS/utmctl")]
@@ -183,7 +176,7 @@ UID = os.getuid()
 
 
 def _default_agents_dir() -> Path:
-    """User LaunchAgents. ``expanduser`` leftover must not 500 import."""
+    """User LaunchAgents. ``expanduser`` malformed must not 500 import."""
     home = user_home()
     return (
         home / "Library" / "LaunchAgents"

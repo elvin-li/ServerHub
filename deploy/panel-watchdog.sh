@@ -63,21 +63,12 @@ FAIL_THRESHOLD="${SERVERHUB_WATCHDOG_THRESHOLD:-3}"
 # either error (status 2, so the `&& exit 0` is skipped) or never true —
 # kickstart on the first miss.  Fall back to the same default as an unset var.
 case "$FAIL_THRESHOLD" in ''|*[!0-9]*|0) FAIL_THRESHOLD=3 ;; esac
-# The failure counter is scoped to the probed port.  It used to be one shared
-# file, and on 2026-08-13 03:49 a manual test run with SERVERHUB_PORT=59999
-# fed its misses into the same counter the production 8086 probe reads: the
-# production 8086 tick jumped straight to 3/3 on counts it never took and
-# kickstarted a healthy panel.  Per-port state keeps a test's arithmetic out
-# of production's.
+# Scope the failure counter to the probed port so manual test runs on other
+# ports never interfere with the production :8086 probe state.
 #
-# launchd always sets TMPDIR to the per-user 0700 directory.  Without it (a
-# hand run from a bare environment) the old code fell back to a predictable name
-# directly under the world-writable /tmp: another local account could pre-create
-# the lock directory (silencing the watchdog) or plant a symlink at the state
-# path (the counter is written with `printf >`).  Fall back to a directory that
-# is private to this uid, and refuse when it is not ours.
-# (SERVERHUB_WATCHDOG_FALLBACK_DIR only exists so the behaviour suite can point
-# the fallback away from the real /tmp.)
+# When launchd omits TMPDIR, fall back to a uid-private directory (never
+# shared /tmp) so other local accounts cannot pre-create lock dirs or symlinks.
+# SERVERHUB_WATCHDOG_FALLBACK_DIR lets tests override the fallback path.
 STATE_DIR="${TMPDIR:-}"
 if [ -z "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ]; then
   STATE_DIR="${SERVERHUB_WATCHDOG_FALLBACK_DIR:-/tmp}/serverhub-watchdog-$(id -u)"
@@ -103,7 +94,7 @@ DOMAIN="gui/$(id -u)"
 # atomic on APFS and is held for the life of this process via EXIT trap.
 LOCK_DIR="${STATE_FILE}.lck"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  # Stale leftover from a SIGKILL'd tick (trap never ran).
+  # Reclaim stale lock directory left after an unclean exit (e.g. SIGKILL).
   age=$(( $(date +%s) - $(_stat_int %m %Y "$LOCK_DIR") ))
   if [ "$age" -le 180 ]; then
     exit 0

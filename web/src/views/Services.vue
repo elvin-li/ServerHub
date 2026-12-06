@@ -91,12 +91,9 @@
     <LoadFailure v-if="loadError" :detail="loadError" :retry="() => refresh(true)" :busy="loading" />
     <SkeletonLoader v-if="!loaded" :variant="dense ? 'table' : 'cards'" :cols="8" :rows="8" />
 
-    <!-- Dense table.  On a failed *first* load nothing was fetched, so the
-         banner stands alone: the table used to render its column headers
-         above nothing (the empty-row is loadError-suppressed), claiming a
-         listing that never arrived.  When a 15s re-poll fails the stale rows
-         stay on screen under the banner instead (the LoadFailure contract —
-         same as Containers and the Users accounts table). -->
+    <!-- Dense table.  On a failed initial load with no rows yet, show the banner
+         alone rather than headers above nothing. On 15s re-poll failures, keep
+         stale rows visible under the banner (LoadFailure contract). -->
     <template v-else-if="dense">
       <div v-if="asArray(flat).length || !loadError" class="table-wrap">
         <table class="dense svc-table fit-m">
@@ -262,7 +259,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { startVisibleInterval } from '../lib/poll'
 import {
   adoptService,
@@ -318,7 +315,7 @@ function ledText(state) {
 // override editing) are admin-only and the backend refuses them anyway.
 const canManage = computed(() => authState.canManage)
 
-const status = ref(null)
+const status = shallowRef(null)
 const busy = ref(false)
 const loading = ref(false)
 // Latched at the end of the first refresh, success or failure, so the skeleton
@@ -338,8 +335,8 @@ const groupF = ref('')
 const stateF = ref('')
 const sortBy = ref('group')
 const selected = ref(new Set())
-const detail = ref(null)
-const detailLog = ref(null)
+const detail = shallowRef(null)
+const detailLog = shallowRef(null)
 const detailLogSource = ref('')
 const logModal = ref(null)
 const uninstallModal = ref(null)
@@ -852,15 +849,20 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 
 .svc-grid { margin-bottom: 16px; }
 .svc-card { cursor: pointer; transition: border-color .15s, transform .1s; }
+.svc-grid > .svc-card:nth-child(n+10) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 140px;
+}
+@supports not (content-visibility: auto) {
+  .svc-grid > .svc-card:nth-child(n+10) {
+    contain: layout style paint;
+  }
+}
 .svc-card:hover { transform: translateY(-1px); }
 .svc-card .row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .svc-card .name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc-card .detail { font-size: 12px; color: var(--sub); margin-bottom: 8px; min-height: 1.4em; }
 
-/* Uninstall confirmation (the drawer and logs modal carry their own copies). */
-.drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
-.drawer-title { margin: 0; font-size: 18px; font-weight: 700; }
-.drawer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .plain-list { margin: 0; padding-left: 18px; font-size: 11px; }
 
 @media (max-width: 640px) {

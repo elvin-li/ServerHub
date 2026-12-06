@@ -182,10 +182,8 @@ const copiedRecovery = ref(false)
 const twofaError = ref('')
 let copyTimer = 0
 let pageAlive = true
-// Sequences loadTwofa() reads only. The writes below used to compare it too,
-// so a Retry click during a password change or 2FA write dropped that reply
-// (no toast, fields left filled, one-time recovery codes never shown); a
-// write's reply is only stale once the page unmounts.
+// Sequences loadTwofa() reads only; mutations check pageAlive directly since
+// concurrent 2FA or password writes remain valid as long as the page is mounted.
 let loadGeneration = 0
 
 async function loadTwofa() {
@@ -331,13 +329,7 @@ onUnmounted(() => {
 .password-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .twofa-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.twofa-qr {
-  width: 190px; max-width: 100%; aspect-ratio: 1; margin: 10px 0;
-  padding: 8px; background: #fff; border-radius: 8px; border: 1px solid var(--line);
-}
-.twofa-qr :deep(svg) { display: block; width: 100%; height: 100%; }
 .twofa-recovery { margin-top: 12px; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; }
-.twofa-recovery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 8px; }
 .twofa-recovery-grid code { padding: 4px 6px; background: var(--bg); border-radius: 5px; font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .form-grid { grid-template-columns: 1fr; }

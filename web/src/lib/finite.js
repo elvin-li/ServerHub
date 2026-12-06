@@ -1,32 +1,28 @@
 /**
- * Reject leftover Infinity/NaN so templates cannot print those words.
- *
- * JSON leftover numbers survive as JS Infinity/NaN; interpolating them
- * verbatim is how the session toolbar, log sizes and bookmark latency
- * used to render "Infinity".
+ * Reject non-finite values (Infinity/NaN) and coerce malformed payloads safely.
  */
 
-/** Hostile leftover JSON bodies used to be primitives; field reads then threw. */
+/** Coerce a response payload to an array or plain record. */
 export function asJsonBody(value) {
   return Array.isArray(value) ? value : asRecord(value)
 }
 
-/** Hostile leftover lists used to be mappings; `.filter`/`.map` then threw. */
+/** Return *value* when it is an array, otherwise []. */
 export function asArray(value) {
   return Array.isArray(value) ? value : []
 }
 
-/** Hostile leftover mappings used to be lists; Object.values/v-for then threw. */
+/** Return *value* when it is a plain non-array object, otherwise {}. */
 export function asRecord(value) {
   return value != null && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
-/** Hostile leftover needles used to throw on `.trim()`. */
+/** Return trimmed *value* when it is a string, otherwise ''. */
 export function asTrimmed(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** Hostile leftover ids used to throw in encodeURIComponent. */
+/** Encode *value* for URI segments when it is a string or finite number. */
 export function asUri(value) {
   try {
     if (typeof value === 'number' && Number.isFinite(value)) return encodeURIComponent(String(value))
@@ -37,7 +33,7 @@ export function asUri(value) {
   }
 }
 
-/** Hostile leftover field reads used to throw on getter bombs. */
+/** Safely read *key* from a record, guarding throwing getters and proxies. */
 export function recGet(value, key, fallback = undefined) {
   try {
     const rec = asRecord(value)
@@ -96,7 +92,7 @@ export function barPct(value) {
   return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0
 }
 
-/** Leftover circular/bigint mappings used to throw out of JSON.stringify. */
+/** Serialize *value* with JSON.stringify, returning '' on circular or bigint errors. */
 export function jsonDump(value, space) {
   try {
     const text = JSON.stringify(value, null, space)
@@ -111,7 +107,7 @@ export function jsonText(value, fallback = '—', space) {
   return text === '' ? fallback : text
 }
 
-/** Leftover invalid JSON used to throw out of JSON.parse. */
+/** Parse JSON *text*, returning *fallback* on invalid input. */
 export function jsonLoad(text, fallback = null) {
   try {
     return JSON.parse(text)

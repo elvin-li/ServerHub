@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -8,9 +7,9 @@ from pydantic import BaseModel, Field
 
 from hub import audit, auth, disk_manage_svc, disk_power_svc, storage_pool_svc, storage_svc
 from hub.util import LazyPool
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _audit_disk_change(event: str, request: Request | None, **fields) -> None:
@@ -26,84 +25,17 @@ def _audit_disk_change(event: str, request: Request | None, **fields) -> None:
     )
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so an overview *return* wearing a raising property detonated
-    the route's own non-dict gate — a raw 500 on GET /api/storage one line
-    past the catch built to degrade exactly this (the storage_svc._isa
-    rule).  A real subclass still matches through the C-level type check.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` in ``str(e)`` so GET /api/storage cannot UTF-8 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 router = APIRouter(tags=["storage"])
 
 
 def _rendered(payload):
-    """Response payload through the shared sanitizer before Starlette renders it.
-
-    The overview cleans itself, but the power / manage sections and the
-    mutation results were pasted into the body verbatim.  A leftover the
-    encoder cannot take — an over-cap already-int (YAML/plist hex loads
-    uncapped through ``int(x, 16)``), a lone ``\\ud800``, or a collection
-    that passes ``isinstance`` but refuses iteration — 500'd the whole
-    route where every NAS sibling answers with the field dropped or the
-    text scrubbed (the ``nas_common._jsonable`` rule this router missed).
-    """
+    """Response payload through the shared sanitizer before Starlette renders it."""
     return storage_svc._jsonable(payload)
 
 #: Page composer only.  Overview fans out SMART on the shared probe pool.
@@ -133,8 +65,8 @@ def storage(light: bool = False):
     except BaseException as e:
         data = {"volumes": [], "disks": [], "error": _as_text(e)}
     # _isa, not bare isinstance: an overview return whose ``__class__`` is a
-    # raising property used to detonate this gate itself — a raw 500 where
-    # the degraded body is the contract.
+    # raising property can otherwise detonate this gate itself — a raw 500
+    # where the degraded body is the contract.
     if not _isa(data, dict):
         data = {"volumes": [], "disks": [], "error": _as_text(data)}
     try:
@@ -165,9 +97,9 @@ def storage(light: bool = False):
 @router.get("/api/storage/disks")
 def storage_disks():
     # Same degrade the full page gives this section: a listing that raises
-    # outright (a dying disk under the shared reads, a leftover that slips
-    # the service's own guards) used to answer a bare 500 here while
-    # GET /api/storage already reported it as ``power_error``.
+    # outright (a dying disk under the shared reads, a malformed value that
+    # slips the service's own guards) can otherwise answer a bare 500 here
+    # while GET /api/storage already reported it as ``power_error``.
     try:
         disks = _rendered(disk_power_svc.list_power_disks())
     except HTTPException:

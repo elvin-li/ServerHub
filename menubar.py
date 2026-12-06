@@ -4,7 +4,6 @@ import json
 import gc
 import os
 import subprocess
-import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -24,10 +23,10 @@ _PANEL_LABELS = (
     "com.elvin.serverhub",
 )
 LOCAL_TOKEN_FILE = Path(__file__).resolve().parent / "data" / ".local-client-token"
-#: Leftover multi-MB junk in the token file used to OOM every 30s poll.
+#: Multi-MB junk in the token file can otherwise OOM every 30s poll.
 _TOKEN_CAP = 4096
-#: ``json.load(urlopen(...))`` of leftover multi-MB /api/status used to OOM
-#: the same rumps timer.  A full status peek is tens of KB.
+#: ``json.load(urlopen(...))`` of multi-MB /api/status can otherwise OOM the
+#: same rumps timer. A full status peek is tens of KB.
 _BODY_CAP = 256 * 1024
 REFRESH_SECONDS = 30
 #: While the panel is unreachable the timer keeps firing every REFRESH_SECONDS
@@ -171,9 +170,8 @@ def _t(locale, key, **params):
     try:
         out = template.format(**safe)
     except (KeyError, IndexError, ValueError, TypeError, RecursionError, OverflowError):
-        # RecursionError: leftover recursive ``__format__``/``__str__`` is not
-        # ValueError; OverflowError: leftover inf width/precision. Either used
-        # to take the 30s rumps timer down after api_status already succeeded.
+        # RecursionError: malformed recursive ``__format__``/``__str__`` is
+        # not ValueError; OverflowError: malformed inf width/precision.
         out = template
     try:
         return _utf8_text(out)
@@ -210,19 +208,14 @@ def _port_of(url):
 
 
 def _utf8_text(value):
-    """Drop leftover lone surrogates so dumps(ensure_ascii=False) can encode."""
+    """Drop lone surrogates so dumps(ensure_ascii=False) can encode."""
     if isinstance(value, (bytes, bytearray)):
         return value.decode("utf-8", "replace")
     return str(value).encode("utf-8", "replace").decode("utf-8")
 
 
 def _jsonable(value, depth=0):
-    """Coerce leftovers so json.dumps(..., allow_nan=False) cannot crash.
-
-    Leftover ``inf`` / ``bytes`` / ``\\ud800`` in a status peek, sensors
-    light row, or action body used to TypeError / ValueError the menu
-    signature and POST body dumps.
-    """
+    """Coerce leftovers so json.dumps(..., allow_nan=False) cannot crash."""
     if depth > 32:
         return None
     if value is None or isinstance(value, bool):
@@ -264,7 +257,7 @@ def _as_list(value):
 
 
 def _local_token() -> str:
-    """Loopback token. Leftover multi-MB junk used to OOM every poll."""
+    """Loopback token. multi-MB junk can otherwise OOM every poll."""
     try:
         with open(LOCAL_TOKEN_FILE, "rb") as fh:
             raw = fh.read(_TOKEN_CAP + 1)
@@ -334,13 +327,7 @@ def _kickstart_panel():
 
 
 def _menu_signature(status, tasks):
-    """Return only the state that changes menu structure or callbacks.
-
-    Volatile metrics such as load average are deliberately excluded so a
-    normal polling tick does not rebuild the native NSMenu object graph.
-    Leftover inf / bytes / ``\\ud800`` used to crash ``json.dumps`` here
-    (no ``allow_nan=False``) and take the rumps timer down with it.
-    """
+    """Return only the state that changes menu structure or callbacks."""
     status = _as_dict(status)
     groups = []
     for group in _as_list(status.get("groups")):
@@ -526,12 +513,12 @@ class ServerHubBar(rumps.App):
                 _t(self._locale, "open_url", url=s["url"]),
                 callback=lambda _, u=s["url"]: webbrowser.open(u),
             ))
-        for l in _as_list(s.get("links")):
-            if not isinstance(l, dict) or not l.get("url"):
+        for link in _as_list(s.get("links")):
+            if not isinstance(link, dict) or not link.get("url"):
                 continue
             item.add(rumps.MenuItem(
-                f"🌐 {_utf8_text(l.get('name') or l.get('url'))}",
-                callback=lambda _, u=l["url"]: webbrowser.open(u),
+                f"🌐 {_utf8_text(link.get('name') or link.get('url'))}",
+                callback=lambda _, u=link["url"]: webbrowser.open(u),
             ))
         for a in _as_list(s.get("actions")):
             if a not in act:
@@ -575,9 +562,7 @@ class ServerHubBar(rumps.App):
         try:
             self._rebuild_menu(d, manual)
         except Exception:
-            # Status already arrived. Leftover group/action values used to
-            # RecursionError ``_t`` / rebuild and kill the 30s timer; keep the
-            # last menu instead of flipping offline.
+            # Status already arrived.
             return
 
     def _maintenance_tasks(self, refresh):
@@ -684,12 +669,12 @@ class ServerHubBar(rumps.App):
                 mi.add(rumps.MenuItem(lbl, callback=self.make_maint(t)))
             menu.append(mi)
 
-        for l in _as_list(_as_dict(d).get("links"))[:6]:
-            if not isinstance(l, dict) or not l.get("url"):
+        for link in _as_list(_as_dict(d).get("links"))[:6]:
+            if not isinstance(link, dict) or not link.get("url"):
                 continue
             menu.append(rumps.MenuItem(
-                f"🔗 {l.get('name') or l.get('url')}",
-                callback=lambda _, u=l["url"]: webbrowser.open(u),
+                f"🔗 {link.get('name') or link.get('url')}",
+                callback=lambda _, u=link["url"]: webbrowser.open(u),
             ))
         menu += [
             None,

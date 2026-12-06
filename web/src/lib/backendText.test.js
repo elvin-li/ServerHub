@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backendText, healthRowText } from './backendText'
+import { backendText, healthRowText, softErrorText } from './backendText'
 
 const DICT = {
   'healthchk.disk_root_used': 'used {pct}% ({used}/{total} GB)',
@@ -118,6 +118,26 @@ describe('healthRowText detail_items', () => {
   it('leaves a row with its own detail_key alone', () => {
     const keyed = { ...ROW, detail_key: 'healthchk.workers_died', params: { name: 'a' } }
     expect(text(keyed, 'detail')).toBe('a: thread died')
+  })
+})
+
+describe('softErrorText', () => {
+  const dict = {
+    'err.auth.bad': 'Bad auth: {n}',
+    'bemsg.ping_fail': 'Ping failed ({host})',
+    'common.fail': 'Failed',
+  }
+  const tt = (key, params) => {
+    const raw = dict[key]
+    if (raw == null) return key
+    return raw.replace(/\{(\w+)\}/g, (_, k) => (params?.[k] == null ? `{${k}}` : String(params[k])))
+  }
+
+  it('prefers translated error code, then message_key, then message, then fallbackKey', () => {
+    expect(softErrorText(tt, { code: 'auth.bad', params: { n: 2 }, message: 'raw' })).toBe('Bad auth: 2')
+    expect(softErrorText(tt, { message_key: 'bemsg.ping_fail', params: { host: '1.1.1.1' }, message: 'raw' })).toBe('Ping failed (1.1.1.1)')
+    expect(softErrorText(tt, { message: 'raw err' })).toBe('raw err')
+    expect(softErrorText(tt, {})).toBe('Failed')
   })
 })
 

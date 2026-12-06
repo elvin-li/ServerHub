@@ -5,6 +5,7 @@ Photos library package. Mutations invoke existing photoctl/scripts, or
 patch operator-facing fields in config.json (names, album titles, URLs).
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -35,14 +36,16 @@ from hub.util import read_text_capped, safe_json_loads, tail_file_lines
 
 
 def _default_hub() -> Path:
-    """PhotosHub tree under ``~/PhotosHub``.  ``Path.home()`` leftover must not 500 import."""
+    """PhotosHub tree under ``~/PhotosHub``. ``Path.home()`` stale must not 500
+    import.
+    """
     home = user_home()
     return (home / "PhotosHub") if home is not None else Path("/var/empty/serverhub-photoshub")
 
 
 HUB = _default_hub()
 CFG_PATH = HUB / "config" / "config.json"
-#: Leftover multi-MB config.json used to OOM GET /api/photoshub.
+#: Multi-MB config.json can otherwise OOM GET /api/photoshub.
 _JSON_CAP = 256 * 1024
 STATE = HUB / "state"
 BIN_PHOTOCTL = HUB / "bin" / "photoctl"
@@ -86,8 +89,8 @@ _API_MAX = 4 * 1024 * 1024
 _THUMB_TYPES = frozenset({"image/jpeg", "image/webp", "image/png", "image/avif"})
 _IMMICH_OPENER = no_redirect_opener()
 _CFG_LOCK = threading.Lock()
-#: Actions running right now.  A second copy of the same photoctl action
-#: (two tabs, a double click) used to run beside the first over one tree.
+#: Actions running right now. A second copy of the same photoctl action (two
+#: tabs, a double click) can otherwise run beside the first over one tree.
 _RUNNING: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
 
@@ -100,162 +103,19 @@ def installed() -> bool:
         return False
 
 
-def _decode_bytes(value: Any) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    base = bytes if isinstance(value, bytes) else bytearray
-    return base.decode(value, "utf-8", "replace")
 
 
-def _utf8_text(value: Any) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500.
-
-    Unbound ``str.encode`` (the ``_decode_bytes`` convention): a str-subclass
-    ``encode`` bomb — including a subclass whose ``__str__`` returns itself,
-    and a non-str value whose ``__str__`` returns one — used to raise through
-    the *bound* encode here, out of ``_jsonable``, and 500 the route.  A str
-    instance also skips ``str()`` entirely, so a subclass ``__str__`` bomb
-    keeps its real text instead of degrading to "".
-    """
-    if isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if not isinstance(value, str):
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_utf8_text = _safe.as_text
 
 
-def _as_text(value: Any) -> str:
-    if isinstance(value, (bytes, bytearray)):
-        value = _decode_bytes(value)
-    elif not isinstance(value, str):
-        return ""
-    # Unbound base encode: a str-subclass ``encode`` bomb cannot 500.
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text_strict
 
 
-def _jsonable(value: Any, depth: int = 0) -> Any:
-    """Coerce leftovers so Starlette's ``allow_nan=False`` encoder cannot 500.
-
-    Inf in status JSON was already dropped; leftover inf *keys* in config.json,
-    YAML timestamps, ``!!binary`` bytes, and tuple-inf still leaked into
-    GET /api/photoshub and PATCH /api/photoshub/config. A leftover ``\\ud800``
-    in a person name still 500'd the same encoder.
-
-    Probes are unbound base-type calls (``int.__index__``, ``float.__float__``,
-    ``bytes``/``bytearray.decode``, ``dict.items``, ``base.__iter__``, guarded
-    getattr — the modules5 convention): the *bound* probes this carried before
-    blew on the subclass-bomb classes, so an int-subclass ``__str__`` bomb rc
-    from the run_watchdog seam raised out of here and turned POST
-    /api/photoshub/action into the catch-all coded 500 ``action_failed`` —
-    the sanitizer built to prevent the 500 was what caused it.
-    """
-    if depth > 32:
-        return None
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render the
-            # number at all — ``json.dumps`` raises the same ValueError this
-            # guard eats.  The JSON stores are parse-capped (a >4300-digit
-            # literal already fails ``json.loads``), but hex/octal text loads
-            # uncapped (``int(x, 16)`` is a power-of-two base), so a YAML-fed
-            # or in-memory leftover still reached Starlette untouched — the
-            # same drop backups/jobs ``_jsonable`` already carry.
-            return None
-        return value
-    if isinstance(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if isinstance(value, str):
-        return _utf8_text(value)
-    if isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if isinstance(value, dict):
-        out = {}
-        # Unbound base view: a dict subclass whose ``items()`` raises or
-        # yields non-pairs cannot 500 and the real entries still survive.
-        for k, v in dict.items(value):
-            if isinstance(k, (bytes, bytearray)):
-                k = _decode_bytes(k)
-            elif not isinstance(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if isinstance(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if isinstance(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot drop the real elements.
-                return [_jsonable(v, depth + 1) for v in base.__iter__(value)]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / ``__getattr__`` raising non-AttributeError past
-        # getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable = _safe.jsonable
 
 
 def _iso_now() -> Any:
-    """ISO wall-clock stamp, or None when leftover inf clock would 500 JSON.
-
-    ``datetime.now().astimezone().isoformat()`` OverflowError'd GET
-    /api/photoshub and POST /api/photoshub/action on leftover inf. A leftover
-    ``isoformat()`` that returns inf skipped the float sanitizer unless we
-    walk it through ``_jsonable``.
-    """
+    """ISO wall-clock stamp, or None when malformed inf clock would 500 JSON."""
     try:
         n = float(time.time())
         if n != n or n in (float("inf"), float("-inf")) or abs(n) > 1e18:
@@ -269,17 +129,7 @@ def _iso_now() -> Any:
 
 
 def _json_int(digits: str) -> int | None:
-    """``json.loads`` int hook: null the one number the encoder cannot hold.
-
-    Past CPython's ~4300-digit int<->str cap the decoder's own ``int()``
-    conversion raises *bare ValueError* — not JSONDecodeError — and the
-    except-ValueError fallbacks below read that as a corrupt document.  One
-    over-cap counter written by an operator script used to wipe a whole
-    state journal to ``{}`` (``gate_ready: true`` silently read back as
-    False), block every config save with ``photoshub.bad_config``, and 502
-    the pending-delete listing.  A ``str()``-probe-style guard, not an
-    isinstance gate: every renderable numeric id still parses as an int.
-    """
+    """``json.loads`` int hook: null the one number the encoder cannot hold."""
     try:
         return int(digits)
     except ValueError:
@@ -295,7 +145,7 @@ def _load_json(path: Path, default: Any = None) -> Any:
             parse_int=_json_int,
         ))
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested status JSON is not ValueError.
+        # RecursionError: deeply-nested status JSON is not ValueError.
         return default
 
 
@@ -320,7 +170,7 @@ def _cfg_strict() -> dict:
             parse_int=_json_int,
         ))
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested config.json is not ValueError.
+        # RecursionError: deeply-nested config.json is not ValueError.
         raise api_error("photoshub.bad_config")
     if not isinstance(data, dict):
         raise api_error("photoshub.bad_config")
@@ -338,8 +188,9 @@ def _write_cfg(cfg: dict) -> None:
             json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         )
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
-        # Leftover directory occupying config.json must not 500 PhotosHub saves.
-        # RecursionError: leftover nested config after _jsonable is not OSError.
+        # Stale directory occupying config.json must not 500 PhotosHub saves.
+        # RecursionError: malformed nested config after _jsonable is not
+        # OSError.
         pass
 
 
@@ -466,24 +317,25 @@ def _log_relpath(path: Path) -> str:
         rel = path.name
     # An on-disk log whose name holds undecodable bytes reaches here as lone
     # surrogates (os surrogateescape); ``recent_logs`` returns this field raw
-    # — no ``_jsonable`` pass — so GET /api/photoshub/logs/{name} used to
-    # 500 at Starlette's UTF-8 encode while the lines themselves were clean.
+    # — no ``_jsonable`` pass — so GET /api/photoshub/logs/{name} can
+    # otherwise trigger HTTP 500 at Starlette's UTF-8 encode while the lines
+    # themselves were clean.
     return _utf8_text(rel)
 
 
 def _immich_key() -> str:
     p = HUB / "config" / "immich_api_key"
     try:
-        # read_text_capped, not a bare ``p.open()``: a leftover FIFO occupying
-        # the key file used to park ``open()`` until a writer appeared —
+        # read_text_capped, not a bare ``p.open()``: a stale FIFO occupying
+        # the key file can otherwise park ``open()`` until a writer appeared —
         # hanging GET /api/photoshub/config (and every Immich call) forever
-        # instead of raising the OSError this handler already eats.  The cap
-        # also refuses leftover multi-MB junk that used to OOM GET
-        # /api/photoshub — and refuses it as *missing* (EFBIG) rather than
-        # truncating it into a truthy 4096-char junk key that made
-        # ``has_api_key`` claim Immich was configured.
-        # strict: ``errors=replace`` turned a torn key into a truthy string;
-        # UnicodeDecodeError is already the missing-key path below.
+        # instead of raising the OSError this handler already eats. The cap
+        # also refuses multi-MB junk that can otherwise OOM GET /api/photoshub
+        # — and refuses it as *missing* (EFBIG) rather than truncating it into
+        # a truthy 4096-char junk key that made ``has_api_key`` claim Immich
+        # was configured. strict: ``errors=replace`` turned a torn key into a
+        # truthy string; UnicodeDecodeError is already the missing-key path
+        # below.
         return read_text_capped(p, 4096, encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return ""
@@ -497,11 +349,8 @@ def _public_href(raw: Any) -> str:
         if parts.scheme in ("http", "https") and parts.hostname:
             return text
     except ValueError:
-        # ``urlsplit("http://[torn")`` raises "Invalid IPv6 URL" on 3.12
-        # (the http_guard ``_url_parts`` precedent).  A torn paste in a
-        # PATCH body used to 500 the save past the coded bad_link_url
-        # check, and the same leftover in config.json 500'd every GET
-        # /api/photoshub/status and /config until hand-edited out.
+        # ``urlsplit("http://[torn")`` raises "Invalid IPv6 URL" on 3.12 (the
+        # http_guard ``_url_parts`` precedent).
         pass
     return ""
 
@@ -547,9 +396,8 @@ def _immich_api(method: str, path: str, body: Any = None) -> Any:
     key = _immich_key()
     if not key:
         raise api_error("photoshub.key_missing")
-    # Leftover inf in an Immich body used to send Infinity and 500 under
-    # ``allow_nan=False``. RecursionError after ``_jsonable`` is not ValueError;
-    # leftover nested Immich writes used to 500 PATCH/DELETE.
+    # Malformed inf in an Immich body can otherwise send Infinity and 500
+    # under ``allow_nan=False``.
     data = None
     if body is not None:
         try:
@@ -578,8 +426,8 @@ def _immich_api(method: str, path: str, body: Any = None) -> Any:
     try:
         parsed = safe_json_loads(raw, loads=json.loads, parse_int=_json_int)
     except (ValueError, RecursionError):
-        # RecursionError is leftover deeply-nested Immich JSON — not ValueError
-        # (JSONDecodeError).  `_jsonable` depth-caps *after* the parse.
+        # RecursionError is deeply-nested Immich JSON — not ValueError
+        # (JSONDecodeError). `_jsonable` depth-caps *after* the parse.
         raise api_error("photoshub.immich_response", detail="not JSON")
     return _jsonable(parsed)
 
@@ -777,8 +625,8 @@ def update_config(patch: dict) -> dict:
     if not isinstance(patch, dict):
         raise api_error("photoshub.bad_config")
     # file_lock as well as _CFG_LOCK: two panel processes sharing the tree
-    # both merge into config.json, and a write from a stale snapshot used to
-    # erase the field the other process had just saved.
+    # both merge into config.json, and a write from a stale snapshot can
+    # otherwise erase the field the other process had just saved.
     with _CFG_LOCK, secure_io.file_lock(CFG_PATH):
         cfg = _cfg_strict()
         _apply_config_patch(cfg, patch)
@@ -870,8 +718,8 @@ def remove_from_pending(ids: list[str]) -> dict:
         raise api_error("photoshub.album_missing")
     answer = _immich_api("DELETE", f"/api/albums/{album_id}/assets", {"ids": clean})
     # Immich answers one ``{id, success, error}`` row per asset; a refused id
-    # (not_found, no_permission) used to be counted — and audited — as
-    # removed.  No list (an older Immich's empty 2xx) trusts the status.
+    # (not_found, no_permission) can otherwise be counted — and audited — as
+    # removed. No list (an older Immich's empty 2xx) trusts the status.
     failed = []
     if isinstance(answer, list):
         wanted = set(clean)
@@ -976,16 +824,16 @@ def _run_action(action: str, timeout: int) -> dict:
 
     started = _iso_now()
     log: list[str] = []
-    # Launder the rc to a plain int: run_action compares it (rc == -1 / rc == 0)
-    # before _jsonable ever sees it, so a leftover subclass whose __eq__ bombs
-    # would raise straight out of the route.
+    # Launder the rc to a plain int: run_action compares it (rc == -1 / rc ==
+    # 0) before _jsonable ever sees it, so a malformed subclass whose __eq__
+    # bombs would raise straight out of the route.
     rc = _rc_int(run_watchdog(cmd, timeout=timeout, log=log, env=env, cwd=str(HUB)))
     if rc == -1 and not _ctl_on_disk(cmd[0]):
         # The installed()/script gate blessed this binary moments ago;
-        # vanished between the check and the spawn, the answer used to be
-        # HTTP 200 ``{ok: false, exit_code: -1}`` whose stderr leaked the
-        # spawn errno (home path included) — a shape the SPA cannot
-        # translate — instead of a coded 503.
+        # vanished between the check and the spawn, the answer can otherwise
+        # be HTTP 200 ``{ok: false, exit_code: -1}`` whose stderr leaked the
+        # spawn errno (home path included) — a shape the SPA cannot translate
+        # — instead of a coded 503.
         raise api_error("photoshub.ctl_missing", tool=Path(cmd[0]).name)
     output = "\n".join(log)
     return _jsonable({

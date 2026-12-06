@@ -11,22 +11,13 @@ from pydantic import BaseModel
 from hub import __version__, actions, audit, auth, jobs
 from hub.errors import api_error
 from hub.status import cached_status, filter_status_for_resources, full_status, invalidate_status
+from hub import _safe
 
 router = APIRouter()
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
@@ -37,12 +28,7 @@ class Action(BaseModel):
 
 
 def _message_text(value) -> str:
-    """One renderable message part from a run_action result.
-
-    Leftover bytes / non-finite floats / ``\\ud800`` were already absorbed;
-    a ``str()`` RecursionError still re-raised out of the shaping and 500'd
-    POST /api/action — the bulk route's ``_as_text`` contract.
-    """
+    """One renderable message part from a run_action result."""
     if value is None:
         return ""
     for base in (bytes, bytearray):
@@ -122,7 +108,8 @@ def api_health(request: Request):
     try:
         ts = int(time.time())
     except (TypeError, ValueError, OverflowError):
-        # Leftover ``time.time() = inf`` OverflowError'd GET /api/health.
+        # Malformed ``time.time() = inf`` would otherwise raise OverflowError
+        # on GET /api/health.
         ts = 0
     body = {
         "ok": True,
@@ -208,12 +195,13 @@ def api_action(a: Action, request: Request):
         action=a.action,
         ok=bool(ok),
     )
-    # Leftover ``\\ud800`` / bytes / inf from a VM/action helper used to
-    # 500 the menubar's POST /api/action under Starlette's UTF-8 encoder.
-    # Shaped through _message_text rather than raw truth tests: a
-    # ``__bool__`` bomb in ``err or out`` and the ``f"exit {rc}"`` int->str
-    # digit-cap ValueError on an over-cap rc both 500'd this echo while the
-    # bulk route rode the very same shapes as per-id failures.
+    # Malformed ``\\ud800`` / bytes / inf from a VM/action helper can
+    # otherwise trigger HTTP 500 the menubar's POST /api/action under
+    # Starlette's UTF-8 encoder. Shaped through _message_text rather than raw
+    # truth tests: a ``__bool__`` bomb in ``err or out`` and the ``f"exit
+    # {rc}"`` int->str digit-cap ValueError on an over-cap rc both would
+    # otherwise trigger HTTP 500 on this echo while the bulk route rode the
+    # very same shapes as per-id failures.
     if ok:
         message = _message_text(out)
     else:
@@ -235,10 +223,11 @@ def api_action(a: Action, request: Request):
 def api_maintenance():
     # The row the SPA reads is shaped in hub.jobs under the module's union
     # guards (``_mapping_get`` / ``_truthy`` / ``_jsonable``): the old inline
-    # ``t["id"]`` / ``bool(t.get("confirm"))`` / ``**job_state(...)`` build ran
-    # one step outside every sanitizer, so a ``__bool__``-bomb ``confirm`` or a
-    # hash-shadowing bomb key on ``id`` / ``name`` / ``confirm`` 500'd this
-    # route from the surface itself.  ``maintenance_view`` never raises.
+    # ``t["id"]`` / ``bool(t.get("confirm"))`` / ``**job_state(...)`` build
+    # ran one step outside every sanitizer, so a ``__bool__``-bomb ``confirm``
+    # or a hash-shadowing bomb key on ``id`` / ``name`` / ``confirm`` would
+    # otherwise trigger HTTP 500 on this route from the surface itself.
+    # ``maintenance_view`` never raises.
     return jobs.maintenance_view()
 
 
@@ -253,9 +242,10 @@ def api_maintenance():
 # is safe.
 @router.post("/api/maintenance/{tid:path}/run")
 def api_maintenance_run(tid: str, request: Request = None):
-    # ``lookup_maintenance_task``, not bound ``.get`` + ``if not task``:
-    # a leftover listing mapping whose ``.get`` / ``__bool__`` bombs used
-    # to 500 this route from the surface itself.  The helper never raises.
+    # ``lookup_maintenance_task``, not bound ``.get`` + ``if not task``: a
+    # malformed listing mapping whose ``.get`` / ``__bool__`` bombs can
+    # otherwise trigger HTTP 500 this route from the surface itself. The
+    # helper never raises.
     task = jobs.lookup_maintenance_task(tid)
     if task is None:
         raise api_error("maintenance.unknown_task")

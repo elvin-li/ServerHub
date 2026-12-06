@@ -323,7 +323,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   Archive, Bluetooth, ExternalLink, Folder, FolderOpen, Globe2, HardDriveDownload,
   History, Laptop, LoaderCircle, LockKeyhole, Monitor, Music2, Pencil, Plus,
@@ -342,7 +342,7 @@ import MacSwitch from '../components/MacSwitch.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
-const data = ref(null)
+const data = shallowRef(null)
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -443,7 +443,7 @@ function openEdit(share) {
 }
 
 // ── per-user access (filesystem ACL of the shared directory) ────────────────
-const acl = ref(null)
+const acl = shallowRef(null)
 const aclLoading = ref(false)
 const aclError = ref('')
 const aclBusy = ref(false)
@@ -737,9 +737,7 @@ onUnmounted(() => {
   color: var(--on-accent);
 }
 :global([data-theme="macos"] .service-icon),
-:global([data-theme="macos"] .service-icon[class*="service-"]),
-:global([data-theme="macos-dark"] .service-icon),
-:global([data-theme="macos-dark"] .service-icon[class*="service-"]) {
+:global([data-theme="macos"] .service-icon[class*="service-"]) {
   background: #e5e5ea;
   color: #1d1d1f;
 }

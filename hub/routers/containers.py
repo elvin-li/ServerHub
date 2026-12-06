@@ -14,80 +14,15 @@ from hub import containers_svc as svc
 from hub.errors import api_error
 from hub.paths import DOCKER
 from hub.status import invalidate_status
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
-
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Drop leftover RecursionError / ``\\ud800`` so SSE log start cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    if type(value) is not bool:
-        try:
-            if _isinst(value, float):
-                finite = float.__float__(value)
-                if finite != finite or finite in (float("inf"), float("-inf")):
-                    return ""
-                return str(finite)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+
+_as_text = _safe.as_text_finite
 
 
 router = APIRouter(tags=["containers"])
@@ -496,8 +431,9 @@ async def logs_sse(name: str, tail: int = Query(200, ge=1, le=5000), follow: boo
                     continue
                 except ValueError:
                     # asyncio StreamReader.readline() raises ValueError when a
-                    # leftover log line exceeds the 64KiB limit — that used to
-                    # 500 GET /api/containers/{name}/logs.
+                    # malformed log line exceeds the 64KiB limit — that can
+                    # otherwise trigger HTTP 500 GET
+                    # /api/containers/{name}/logs.
                     try:
                         while True:
                             chunk = await asyncio.wait_for(proc.stdout.read(4096), timeout=5)

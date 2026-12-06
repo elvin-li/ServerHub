@@ -30,6 +30,7 @@ from hub.errors import api_error
 from hub.jobs import run_watchdog
 from hub.paths import DATA_DIR
 from hub.util import cached_snapshot, iter_capped_lines, sh, strftime_now, utf8_env
+from hub import _safe
 
 #: Probe order: brew's rsync 3.x first (both prefixes), Apple's last.
 CANDIDATES = (
@@ -47,26 +48,9 @@ DIRECTIONS = ("push", "pull")
 #: ``user@host:path`` — the leading alphanumeric is what makes the whole spec
 #: unable to masquerade as an option, mirroring hub/cli_args.py.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in :func:`_local_path_ok`,
-    :func:`_remote_ok`, :func:`validated` and the capability dict walk —
-    POST rsync preview / scheduled backup argv answered HTTP 500 instead
-    of a coded ``rsync.bad_params``.  Fail-closed.  Bool leftovers stay
-    ``type(x) is bool``.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 _REMOTE_RE = re.compile(
     r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9._-]{0,252}:(.+)\Z",
@@ -77,56 +61,13 @@ def _has_control_chars(text: str) -> bool:
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
-        # Leftover ``\ud800`` used to UnicodeEncodeError Popen on POST preview.
+        # Malformed ``\ud800`` can otherwise UnicodeEncodeError Popen on POST
+        # preview.
         return True
     return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 rsync preview JSON."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def probe_rsync() -> dict:
@@ -136,7 +77,8 @@ def probe_rsync() -> dict:
             if not Path(path).is_file():
                 continue
         except (OSError, ValueError):
-            # Dying FUSE/SMB: is_file() re-raises EIO/ESTALE; leftover NUL is ValueError.
+            # Dying FUSE/SMB: is_file() re-raises EIO/ESTALE; malformed NUL is
+            # ValueError.
             continue
         rc, out, err = sh([path, "--version"], timeout=10)
         if rc != 0:
@@ -337,7 +279,7 @@ class _DryRunCounter:
         line = _as_text(raw).rstrip()
         if not line:
             return
-        if line.startswith("*deleting") or line.startswith("deleting "):
+        if line.startswith(("*deleting", "deleting ")):
             self.deletes += 1
         elif self.itemize:
             if not _ITEMIZE_CHANGE.match(line):
@@ -375,7 +317,8 @@ def parse_dry_run(out: str, *, itemize: bool) -> dict:
 #: Non-blocking single-flight per parameter set, the backups._only_one refusal
 #: pattern: a preview holds a request-thread token for up to PREVIEW_TIMEOUT,
 #: and a client that disconnects does not kill the child — so double-clicking
-#: "dry run" used to stack full-tree scans until the thread pool starved.
+#: "dry run" can otherwise stack full-tree scans until the thread pool
+#: starved.
 _preview_guard = threading.Lock()
 _preview_running: set[tuple] = set()
 
@@ -407,7 +350,7 @@ def _binary_on_disk(path) -> bool:
     try:
         return Path(path).is_file()
     except (OSError, ValueError):
-        # Dying FUSE/SMB EIO / leftover NUL: not confirmably present.
+        # Dying FUSE/SMB EIO / malformed NUL: not confirmably present.
         return False
 
 
@@ -450,8 +393,9 @@ def _run_preview(argv: list[str], *, itemize: bool, timeout: int) -> dict:
         summary.update({"ok": False, "rc": -1, "message": _as_text(e)})
         return summary
     except (OSError, ValueError, TypeError, RecursionError) as e:
-        # UnicodeEncodeError (a ValueError) on leftover ``\ud800`` in argv/env.
-        # RecursionError: leftover ``str(e)`` on a nested exception is not ValueError.
+        # UnicodeEncodeError (a ValueError) on malformed ``\ud800`` in
+        # argv/env. RecursionError: malformed ``str(e)`` on a nested exception
+        # is not ValueError.
         summary = counter.result()
         summary.update({"ok": False, "rc": -1, "message": _as_text(e)})
         return summary
@@ -650,7 +594,8 @@ def run_job(params: dict, *, log: list[str], timeout: int = 3600,
         try:
             missing = not Path(p["src"]).exists()
         except (OSError, ValueError):
-            # Dying mount EIO; leftover NUL / ``\ud800`` is ValueError, not OSError.
+            # Dying mount EIO; stale NUL / ``\ud800`` is ValueError, not
+            # OSError.
             missing = True
         if missing:
             # Refusing beats an rsync error: with --delete a vanished source can

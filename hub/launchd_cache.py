@@ -34,83 +34,21 @@ from __future__ import annotations
 
 import os
 import plistlib
-import re
 import stat
 import threading
 from pathlib import Path
 from types import MappingProxyType
 
 from hub.util import cached_snapshot, read_bytes_capped, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded launchctl row gates — GET
-    /api/health/checks answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """``launchctl`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 health/apps JSON."""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 #: Deliberately short.  This is a dependency cache, not a page cache: every
 #: consumer already sits behind a much longer TTL of its own (the health snapshot,
@@ -138,12 +76,7 @@ class Listing:
     __slots__ = ("loaded", "running", "jobs")
 
     def __init__(self, jobs: dict[str, tuple[str, str]]) -> None:
-        #: label -> (pid column, status column), verbatim.  ``nginx_svc`` reports the
-        #: pid and the discovery pass reports both, so dropping the columns and
-        #: keeping only label sets would have left those two shelling out again.
-        #:
-        #: Coerce pid/status to str: a fixture that stuffed ints used to
-        #: AttributeError on ``pid.isdigit()`` and 500 every launchd reader.
+        #: label -> (pid column, status column), verbatim.
         clean: dict[str, tuple[str, str]] = {}
         try:
             items = list((jobs or {}).items())
@@ -212,14 +145,6 @@ def listing(force: bool = False) -> Listing:
     pair: it is the same TTL-plus-single-flight shape, already written once, and it
     publishes the timestamp and the payload under one lock.  The hand-written copies
     it replaced elsewhere in this tree each got one of those two details wrong.
-
-    A failed listing is returned empty, which degrades callers to the per-label
-    ``launchctl print`` rather than to a false negative -- but it is *not* kept.
-    ``cached_snapshot`` holds any value that is not ``None``, and an empty listing is
-    not ``None``, so without dropping it a single failed read would answer four
-    modules for the whole TTL.  Each of those modules used to fail independently and
-    retry on its own next call, and consolidating them must not turn that into a
-    shared sticky failure.
     """
     value = _listing(force=force)
     if not value.loaded:

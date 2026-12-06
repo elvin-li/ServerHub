@@ -436,9 +436,10 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { startVisibleInterval } from '../lib/poll'
-import { jobPollDelay } from '../lib/jobPoll'
+import { createJobPoller } from '../lib/jobPoll'
+import { cpuNum, shortImage as fmtShortImage } from '../lib/formatHelpers'
 import {
   batchContainers, containerAction, checkContainerUpdates, containersAll, createNetwork,
   createVolume, execContainer, getContainers, getDockerInfo, getImages, getNetworks,
@@ -457,17 +458,17 @@ const { t } = injectI18n()
 const dockerStatus = dockerStatusLabel(t)
 const dockerAge = dockerAgeLabel(t)
 const tab = ref('containers')
-const data = ref(null)
+const data = shallowRef(null)
 const busy = ref(false)
 const selected = ref([])
 const groupByProject = ref(true)
 const advanced = ref(false)
 const hideSystem = ref(true)
 const q = ref('')
-const images = ref([])
-const volumes = ref([])
-const networks = ref([])
-const engineInfo = ref(null)
+const images = shallowRef([])
+const volumes = shallowRef([])
+const networks = shallowRef([])
+const engineInfo = shallowRef(null)
 // Per-tab first-load latch. The sub-tabs load lazily on click, so each one had a
 // window where its table asserted "no images" / "no volumes" and the engine tab
 // showed a message that hedged between "off" and "loading" because it genuinely
@@ -495,7 +496,7 @@ const logText = ref('')
 let logScrollQueued = false
 let logScrollRaf = 0
 const logEl = ref(null)
-const inspectData = ref(null)
+const inspectData = shallowRef(null)
 const inspectPanel = ref(null)
 const execC = ref(null)
 const execPanel = ref(null)
@@ -505,14 +506,14 @@ const jobLog = ref('')
 const jobId = ref(null)
 let es = null
 let timer = null
-let jobTimer = null
+let jobPoller = null
 let jobPollGeneration = 0
 const refreshTimers = new Set()
 
 function stopJobPolling() {
   jobPollGeneration += 1
-  if (jobTimer) clearTimeout(jobTimer)
-  jobTimer = null
+  jobPoller?.stop()
+  jobPoller = null
 }
 
 function closeJobLog() {
@@ -592,12 +593,7 @@ function ledText(c) {
   if (c.state === 'stopped') return t('common.stopped')
   return t('common.error')
 }
-function shortImage(img) {
-  const s = String(finiteText(img, ''))
-  if (!s) return '—'
-  const leaf = s.split('/').pop()
-  return leaf.length > 40 ? leaf.slice(0, 38) + '…' : leaf
-}
+const shortImage = (img) => fmtShortImage(img, { max: 40, empty: '—' })
 function shortPath(p) {
   const s = String(finiteText(p, ''))
   if (!s) return ''
@@ -607,28 +603,24 @@ function shortPath(p) {
 function mountTitle(c) {
   return asArray(recGet(c, 'mounts')).map(m => `${finiteText(recGet(m, 'src'))} → ${finiteText(recGet(m, 'dst'))}`).join('\n')
 }
-function cpuNum(s) {
-  if (!s) return null
-  const n = parseFloat(String(s).replace('%', ''))
-  return Number.isFinite(n) ? n : null
-}
+const selectedSet = computed(() => new Set(asArray(selected.value)))
 function allSelected(items) {
   const list = asArray(items)
-  return list.length && list.every(c => asArray(selected.value).includes(recGet(c, 'id')))
+  const chosen = selectedSet.value
+  return list.length && list.every(c => chosen.has(recGet(c, 'id')))
 }
 function toggleAll(items, ev) {
   const ids = asArray(items).map(c => recGet(c, 'id'))
   if (ev.target.checked) {
     selected.value = Array.from(new Set([...asArray(selected.value), ...ids]))
   } else {
-    selected.value = asArray(selected.value).filter(id => !ids.includes(id))
+    const drop = new Set(ids)
+    selected.value = asArray(selected.value).filter(id => !drop.has(id))
   }
 }
 
-// Bumped only on unmount. Every action and sub-tab read checks it on the way
-// back; the list poll used to bump it too, so an action still running when the
-// 20s tick fired dropped its own result (no toast, no inspect dialog, no job
-// watch, a sub-tab skeleton that never cleared).
+// Bumped only on unmount so periodic list polls do not discard in-flight action
+// results or sub-tab reads.
 let listGeneration = 0
 // Orders list reads among themselves, so a slow tick cannot overwrite a newer one.
 let listReadSeq = 0
@@ -663,9 +655,7 @@ function batchToast(j) {
 async function act(c, action) {
   if (action === 'stop' && !confirm(t('docker.confirm_stop', { name: finiteText(recGet(c, 'name')) }))) return
   if (action === 'remove' && !confirm(t('docker.confirm_remove', { name: finiteText(recGet(c, 'name')) }))) return
-  // restart and pause also take a running service offline, so they get the same
-  // confirmation as stop. Previously only stop/remove were guarded, and the
-  // restart/pause buttons sit immediately next to them in the row.
+  // Require confirmation for restart and pause as well as stop/remove.
   if (action === 'restart' && !confirm(t('docker.confirm_restart', { name: finiteText(recGet(c, 'name')) }))) return
   if (action === 'pause' && !confirm(t('docker.confirm_pause', { name: finiteText(recGet(c, 'name')) }))) return
   const generation = listGeneration
@@ -768,43 +758,25 @@ function watchJob(id) {
   jobId.value = id
   jobLog.value = t('common.loading')
   const generation = jobPollGeneration
-  let failures = 0
-
-  const poll = async () => {
-    jobTimer = null
-    // Skip the fetch while the tab is hidden, but keep re-arming. The job keeps
-    // running server-side and the log is re-read as soon as the tab is visible
-    // again, so nothing is lost -- this only stops a background tab from asking
-    // the host for job status every 1.5s indefinitely. The page's main refresh
-    // already uses the visibility-aware helper in lib/poll.js; this hand-rolled
-    // loop needs its own check because it cannot use a fixed interval.
-    if (typeof document !== 'undefined' && document.hidden) {
-      if (generation === jobPollGeneration) jobTimer = setTimeout(poll, 1500)
-      return
-    }
-    try {
+  jobPoller = createJobPoller({
+    intervalMs: 1500,
+    poll: async () => {
       const j = asRecord(await getStackJob(id))
-      if (generation !== jobPollGeneration) return
-      failures = 0
+      if (generation !== jobPollGeneration) return false
       jobLog.value = finiteText(recGet(j, 'log'), '')
       if (!recGet(j, 'running')) {
         stopJobPolling()
         void refresh()
-        return
+        return false
       }
-    } catch (e) {
+      return true
+    },
+    onError: (e, failures) => {
       if (generation !== jobPollGeneration) return
-      // Say so instead of leaving the log frozen at its last content. The loop
-      // still re-arms (a transient failure should recover), but the operator can
-      // now see that the job status is not being read.  Once per outage; the
-      // loop backs off instead of adding a line every tick.
-      failures++
+      // Report transient polling failure once per outage while backing off.
       if (failures === 1) jobLog.value = asTrimmed(`${jobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`)
-    }
-    if (generation === jobPollGeneration) jobTimer = setTimeout(poll, jobPollDelay(1500, failures))
-  }
-
-  void poll()
+    },
+  })
 }
 
 //: A chatty container emits faster than anyone can read.  Without a ceiling the

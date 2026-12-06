@@ -12,9 +12,9 @@ from hub.paths import SMARTCTL, user_home
 from hub.util import (
     SMARTCTL_DISK_FAILING_BIT, LazyPool, fan_out, sh, smartctl_readable, ttl_memo,
 )
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 #: Outer composer only.  ``smart_devices`` fans out per disk on the shared
 #: probe pool; putting that work on the same executor would serialize the
@@ -45,194 +45,26 @@ SKIP_PREFIXES = (
 SKIP_FS = {"devfs", "autofs", "map"}
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the bare type gates themselves — planted as the
-    ``list_volumes`` / ``smart_devices`` return it blew ``storage_overview``'s
-    list gates (a raw 500 on GET /api/storage?light), planted as a row value
-    or mapping key it detonated the final ``_jsonable`` pass and nulled the
-    whole volume table.  A real subclass still matches through the C-level
-    type check; only a value that cannot answer what it is takes the
-    non-matching branch (the storage_pool/vms_svc/cloudflared rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a hostile mapping (or mapping *key*) cannot 500.
-
-    The ups_svc/storage_pool rule: ``isinstance(x, dict)`` passes an odd
-    subclass whose ``get`` raises, and even the unbound ``dict.get`` still
-    runs the *stored keys'* own ``__eq__`` during the hash probe — a
-    leftover str-subclass key whose hash shadows the real key used to cost
-    the whole volume row.  Only the shadowed field degrades to its default.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``in`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__`` raises used to detonate the bare
-    ``rc == 0`` / ``rc in (0, 4)`` probes — one bombed rc raised out of
-    ``smart_devices`` and wiped every disk row from GET /api/storage
-    (the system/health9 rule).  ``-255`` is no honest exit status, so a
-    bomb keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and the bare
-    ``rc, out, err = sh(...)`` unpack dispatched into the answer's own
-    iteration: a tuple/list *subclass* whose bound ``__iter__`` bombs — or a
-    lying ``__class__`` impostor claiming tuple over no real sequence
-    storage — raised out of ``smart_devices`` (every disk row wiped from
-    GET /api/storage while the volumes sat healthy) and degraded each
-    ``_probe_disk`` to an exception-text row where the honest failure
-    branch was available (the vms11/network10 ``_sh3`` rule).  The unbound
-    base reads see the real C-level storage, so an honest answer in a
-    subclass wrapper survives untouched; junk degrades to
-    ``(-255, "", "")`` — nonzero, and never ``sh``'s ``-1`` sentinel.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and a leftover runner that raises
-    instead of answering used to blow ``smart_devices`` before its
-    ``_rc_int`` guard even ran, and rode ``_probe_disk_uncached`` into the
-    exception-text row (the vms11 runner-seam rule).  A raising runner
-    reads as ``(-255, "", "")``: nonzero — a runner that cannot answer is
-    not consent to claim success — and never the ``-1`` spawn sentinel.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_decode_bytes = _safe.decode_bytes_or_str
 
 
-def _as_text(value) -> str:
-    """JSON-safe text. Leftover ``\\ud800`` in a df mount / diskutil name
-    used to 500 GET /api/storage under Starlette's UTF-8 encode.
-    """
-    if _isa(value, (bytes, bytearray)):
-        value = _decode_bytes(value)
-    elif value is None:
-        return ""
-    elif _isa(value, float):
-        try:
-            # Base coercion first (the modules5 rule): a float-subclass
-            # ``__eq__`` bomb used to blow the NaN/inf probes below.
-            value = float.__float__(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-        if value != value or value in (float("inf"), float("-inf")):
-            return ""
-        value = str(value)
-    elif _isa(value, (list, tuple, dict, set, frozenset, bool)):
-        return ""
-    else:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text_finite
 
 
 def _parent_disk_id(filesystem: str) -> str | None:
@@ -246,12 +78,12 @@ def _parent_disk_id(filesystem: str) -> str | None:
 def list_volumes() -> list:
     items = []
     # The home read and join in one try: this module does not own
-    # ``user_home`` (tests and tooling patch it), and a provider that
-    # raises — or answers a junk non-Path the ``/`` join TypeErrors —
-    # used to unwind out of here before the first table line was read:
-    # ``storage_overview``'s catch wiped the *whole* volume table to []
-    # on GET /api/storage?light where only the OrbStack-home hint is
-    # unreadable.  No hint simply skips that one skip-filter refinement.
+    # ``user_home`` (tests and tooling patch it), and a provider that raises —
+    # or answers a junk non-Path the ``/`` join TypeErrors — can otherwise
+    # unwind out of here before the first table line was read:
+    # ``storage_overview``'s catch wiped the *whole* volume table to [] on GET
+    # /api/storage?light where only the OrbStack-home hint is unreadable. No
+    # hint simply skips that one skip-filter refinement.
     try:
         home = user_home()
         orbstack_home = str(home / "OrbStack") if home is not None else ""
@@ -270,13 +102,13 @@ def list_volumes() -> list:
     for line in df_lines()[1:]:
         if type(line) is not str:
             # A poisoned table row that is not text (a ``__class__``-property
-            # bomb, leftover bytes) used to AttributeError ``line.split()``
-            # and raise out of list_volumes — the whole volume table emptied
-            # for one junk line while its healthy siblings sat readable.
-            # Exact-type gate, not ``_isa(line, str)``: a *lying*
-            # ``__class__`` claiming str passed the isinstance probe and
-            # still AttributeError'd ``line.split()`` one line later — the
-            # same whole-table wipe the gate was built to stop.  A real str
+            # bomb, malformed bytes) can otherwise AttributeError
+            # ``line.split()`` and raise out of list_volumes — the whole
+            # volume table emptied for one junk line while its healthy
+            # siblings sat readable. Exact-type gate, not ``_isa(line, str)``:
+            # a *lying* ``__class__`` claiming str passed the isinstance probe
+            # and still AttributeError'd ``line.split()`` one line later — the
+            # same whole-table wipe the gate was built to stop. A real str
             # subclass base-copies through ``_as_text`` and keeps parsing.
             line = _as_text(line)
             if not line:
@@ -292,7 +124,7 @@ def list_volumes() -> list:
                         and "OrbStack" not in mount and not (
                             orbstack_home and mount.startswith(orbstack_home)
                         ):
-                    if mount.startswith("/System/") or mount.startswith("/dev"):
+                    if mount.startswith(("/System/", "/dev")):
                         continue
         if fs in SKIP_FS or mount.startswith("/dev"):
             continue
@@ -304,14 +136,11 @@ def list_volumes() -> list:
             avail_kb = int(avail)
         except (TypeError, ValueError, OverflowError):
             continue
-        # Capacity can be "-" (or missing "%") on a 0-block mount.  The
-        # percent parse used to divide first, so that row ZeroDivisionError'd
-        # the whole volume table rather than skipping the unusable line.
+        # Capacity can be "-" (or missing "%") on a 0-block mount.
         if total_kb <= 0:
             continue
-        # A garbled 400-digit block count is a valid Python int, then
-        # ``kb / 1024`` OverflowError'd the whole table.  ``inf%`` did the
-        # same via ``int(float('inf'))``.
+        # A garbled 400-digit block count is a valid Python int, then ``kb /
+        # 1024`` would otherwise raise OverflowError on the whole table.
         try:
             total_gb = round(total_kb / 1024 / 1024, 1)
             used_gb = round(used_kb / 1024 / 1024, 1)
@@ -350,8 +179,9 @@ def list_volumes() -> list:
         })
     mounts = {i["mount"] for i in items}
     if "/" not in mounts:
-        # ``du.total == 0`` used to ZeroDivisionError the volume table the
-        # same way it 500'd /api/health/checks before that path fail-closed.
+        # ``du.total == 0`` can otherwise ZeroDivisionError the volume table
+        # the same way it would otherwise trigger HTTP 500 on
+        # /api/health/checks before that path fail-closed.
         try:
             du = shutil.disk_usage("/")
         except OSError:
@@ -370,8 +200,9 @@ def list_volumes() -> list:
                     "kind": "system",
                 })
             except OverflowError:
-                # A leftover 400-digit ``st_blocks`` OverflowError'd GET /api/storage
-                # after the df path already skipped the same leftover.
+                # A malformed value 400-digit ``st_blocks`` would otherwise
+                # raise OverflowError on GET /api/storage after the df path
+                # already skipped the malformed same.
                 pass
     return items
 
@@ -389,163 +220,8 @@ def _classify(mount: str, fs: str) -> str:
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Leftover inf / ``\\ud800`` in a SMART attr or volume name still 500'd
-    GET /api/storage after non-dict rows were skipped.
-    """
-    if depth > 32:
-        return None
-    if value is None:
-        return None
-    # _isa throughout: a leftover whose ``__class__`` is a raising property
-    # blew the *first* isinstance probe below, raised out of the final
-    # ``_jsonable`` pass in ``storage_overview`` and nulled the whole
-    # volume table on GET /api/storage?light before any branch ran.
-    if _isa(value, bool):
-        if type(value) is bool:
-            return value
-        # Only a lying ``__class__`` property lands here (bool is final).
-        # It used to ride through as-is and 500 Starlette's encoder.
-        try:
-            return bool(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int (the modules5 rule): a
-                # subclass ``__str__`` bomb used to raise a non-ValueError
-                # past the digit-cap probe below, out of the sequence
-                # guard, and blank the whole volume table to ``null`` on
-                # GET /api/storage.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below the same way.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _as_text(value)
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode: a leftover subclass ``.decode`` bomb used to
-        # raise past the old bound call and null the containing table.
-        return _decode_bytes(value)
-    if _isa(value, dict):
-        # Unbound base view (the modules5 rule the shares6/nas sweeps
-        # applied to every sibling ``_jsonable``): a dict subclass whose
-        # ``items()`` raises used to collapse to None here; ``dict.items``
-        # reads the real C-level storage, so the salvageable keys survive.
-        # The view call itself is guarded: a lying ``__class__`` property
-        # claiming dict is not one, so the unbound descriptor TypeError'd
-        # out of the old bare call and nulled the whole volume table —
-        # such a leftover falls through to the text salvage instead.
-        try:
-            rows = list(dict.items(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            rows = None
-        if rows is not None:
-            out = {}
-            for k, v in rows:
-                if _isa(k, (bytes, bytearray)):
-                    k = _decode_bytes(k)
-                elif not _isa(k, str):
-                    # A key whose ``__class__`` raises used to detonate the
-                    # bare bytes gate above and null the containing table.
-                    try:
-                        k = str(k)
-                    except _CONTROL_FLOW:
-                        raise
-                    except BaseException:
-                        continue
-                try:
-                    out[_as_text(k)] = _jsonable(v, depth + 1)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    # Residual raise out of one entry: only that entry
-                    # drops; the sibling keys keep their sane data.
-                    continue
-            return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        # Unbound base iteration (the ``dict.items`` rule at sequence rank):
-        # a sequence subclass whose ``__iter__`` raises used to null the
-        # whole field here, while the real elements sit readable in the
-        # C-level storage.
-        if _isa(value, list):
-            base = list
-        elif _isa(value, tuple):
-            base = tuple
-        elif _isa(value, set):
-            base = set
-        else:
-            base = frozenset
-        try:
-            items = list(base.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            items = None
-        if items is not None:
-            out_seq = []
-            for v in items:
-                try:
-                    out_seq.append(_jsonable(v, depth + 1))
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    # Residual raise out of one element: pre-fix one bombed
-                    # volume row nulled the *whole* ``volumes`` list to
-                    # ``null``; now only the element degrades and the
-                    # healthy sibling rows survive.
-                    out_seq.append(None)
-            return out_seq
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A leftover whose ``isoformat`` is a raising property used to blow
-        # this probe and null the containing table.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/storage.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, bool_coerce=True, impostor="text")
 
 
 def _shared_pool(group: list) -> bool:
@@ -563,13 +239,15 @@ def _shared_pool(group: list) -> bool:
 
 
 def _json_gb(raw, ndigits: int = 1) -> float:
-    """Finite GB/TB total. Two leftover ``1e308`` volumes summed to inf and
-    500'd GET /api/storage under Starlette's ``allow_nan=False`` encoder.
+    """Finite GB/TB total. Two malformed ``1e308`` volumes summed to inf and would
+    otherwise trigger HTTP 500 on GET /api/storage under Starlette's
+    ``allow_nan=False`` encoder.
 
     ``except Exception``, not the three usual conversion errors: an
     int-subclass ``__float__`` bomb rode a volume row's ``total_gb``
     through ``_volume_row``'s str() probe untouched, then raised here out
     of ``aggregate_capacity`` — a bare 500 on GET /api/storage?light.
+    
     """
     if _isa(raw, int) and not _isa(raw, bool) and type(raw) is not int:
         try:
@@ -605,8 +283,8 @@ def _json_int(raw, default: int = 0) -> int:
         if _isa(raw, float) and (raw != raw or raw in (float("inf"), float("-inf"))):
             return default
         # ``except Exception`` for the same reason as _json_gb: a subclass
-        # ``__int__``/``__eq__`` bomb is not one of the three usual
-        # conversion errors and used to raise out of the shaping loops.
+        # ``__int__``/``__eq__`` bomb is not one of the three usual conversion
+        # errors and can otherwise raise out of the shaping loops.
         value = int(raw)
     except _CONTROL_FLOW:
         raise
@@ -615,24 +293,15 @@ def _json_int(raw, default: int = 0) -> int:
     try:
         str(value)
     except ValueError:
-        # A leftover already past CPython's int->str digit cap survives
-        # ``int()`` unchanged and then ValueError'd ``json.dumps`` itself.
+        # A malformed already past CPython's int->str digit cap survives
+        # ``int()`` unchanged and then would otherwise raise ValueError on
+        # ``json.dumps`` itself.
         return default
     return value
 
 
 def _exact_str_keys(mapping) -> dict:
-    """*mapping* re-keyed to exact base strs, unreadable entries dropped alone.
-
-    The storage9 hash-shadowing rule at the *copy* seam: ``dict(raw)`` keeps
-    a str-*subclass* key whose ``__eq__`` raises, and every later
-    ``row["mount"] = ...`` / ``dict.get`` probe that hashes to its slot runs
-    the *stored* key's own comparison — one shadow key used to raise out of
-    ``_volume_row`` and cost the whole volume row (guarded collateral)
-    where only its own field is unreadable.  ``str.__str__`` base copies
-    keep the honest subclass key's text, so the field still reads; a key
-    that is not str at all cannot name a volume field and drops.
-    """
+    """*mapping* re-keyed to exact base strs, unreadable entries dropped alone."""
     try:
         entries = list(dict.items(mapping))
     except _CONTROL_FLOW:
@@ -642,10 +311,10 @@ def _exact_str_keys(mapping) -> dict:
     out: dict = {}
     for k, v in entries:
         if type(k) is not str:
-            # Same key salvage as the final ``_jsonable`` pass (which used
-            # to be the only launderer these keys met): bytes decode, str
-            # subclasses base-copy, everything else takes the str() probe —
-            # so no previously-surviving entry drops here.
+            # Same key salvage as the final ``_jsonable`` pass (which can
+            # otherwise be the only launderer these keys met): bytes decode,
+            # str subclasses base-copy, everything else takes the str() probe
+            # — so no without this guard-surviving entry drops here.
             try:
                 if _isa(k, (bytes, bytearray)):
                     k = _decode_bytes(k)
@@ -665,8 +334,8 @@ def _exact_str_keys(mapping) -> dict:
 
 
 def _volume_row(raw) -> dict | None:
-    """JSON-safe volume. Leftover incomplete dicts / inf / ``\\ud800`` used
-    to KeyError or 500 GET /api/storage after non-dict rows were skipped.
+    """JSON-safe volume. Malformed incomplete dicts / inf / ``\\ud800`` can otherwise
+    KeyError or 500 GET /api/storage after non-dict rows were skipped.
     """
     if not _isa(raw, dict):
         return None
@@ -690,7 +359,7 @@ def _volume_row(raw) -> dict | None:
         # str() probe in _as_text, not ride through an isinstance(str) gate:
         # volumes kept the raw int while aggregate_capacity stringified its
         # group key, so the shared-pool lookup (and the UI badge behind it)
-        # silently missed.  A >4300-digit leftover int fails the probe and
+        # silently missed. A >4300-digit malformed int fails the probe and
         # drops to None like its inf float sibling.
         row["disk_id"] = _as_text(disk_id) or None
     for key in ("total_gb", "used_gb", "avail_gb"):
@@ -701,9 +370,9 @@ def _volume_row(raw) -> dict | None:
             if type(val) is not int:
                 try:
                     # Base coercion (the modules5 rule): an int subclass
-                    # wearing a ``__float__``/``__str__`` bomb used to ride
-                    # through this fast path untouched and blow up later in
-                    # aggregate_capacity / the encoder.
+                    # wearing a ``__float__``/``__str__`` bomb can otherwise
+                    # ride through this fast path untouched and blow up later
+                    # in aggregate_capacity / the encoder.
                     val = int.__index__(val)
                 except _CONTROL_FLOW:
                     raise
@@ -714,8 +383,9 @@ def _volume_row(raw) -> dict | None:
             try:
                 str(val)
             except ValueError:
-                # A >4300-digit leftover int rode through the int fast path
-                # and ValueError'd Starlette's encoder on GET /api/storage.
+                # A >4300-digit stale int rode through the int fast path and
+                # would otherwise raise ValueError on Starlette's encoder on
+                # GET /api/storage.
                 row[key] = 0.0
         elif _isa(val, float):
             if type(val) is not float:
@@ -811,9 +481,7 @@ def aggregate_capacity(vols: list, kinds: set | None = None) -> dict:
 
 
 #: smartctl prints a version line and a copyright line before anything else,
-#: including before an error.  Those are the first thing a naive `serr or sout`
-#: picks up, which is why an unreadable external disk used to explain itself to
-#: the user as "smartctl 7.5 2025-04-30 ... Copyright (C) 2002-25 ...".
+#: including before an error.
 _SMARTCTL_BANNER = re.compile(r"^(smartctl \d|Copyright \(C\)|===)", re.IGNORECASE)
 
 
@@ -946,17 +614,18 @@ def _apply_disk_info(dev: str, info: dict) -> None:
 
 
 def _read_disk_info(dev: str, info: dict) -> None:
-    # _sh3 on every leg, not the raise-absorbing _spawn: a wrong-shape
-    # answer used to unwind out of the bare unpack into _probe_disk's
-    # except arm and degrade the disk to an unpack-text row where the
-    # honest failure branch below was available — while a runner that
-    # *raises* keeps its own message in that guarded error row (the
-    # test_hotpath contract; _probe_disk absorbs it, never the route).
+    # _sh3 on every leg, not the raise-absorbing _spawn: a wrong-shape answer
+    # can otherwise unwind out of the bare unpack into _probe_disk's except
+    # arm and degrade the disk to an unpack-text row where the honest failure
+    # branch below was available — while a runner that *raises* keeps its own
+    # message in that guarded error row (the test_hotpath contract;
+    # _probe_disk absorbs it, never the route).
     rc, iout, _ = _sh3(sh(["/usr/sbin/diskutil", "info", dev], timeout=8))
     iout = _as_text(iout)
     # _rc_int on every probe: an rc-subclass ``__eq__`` bomb from a poisoned
-    # runner used to raise out of here — _probe_disk degraded the whole disk
-    # to an exception-text row where the honest failure branch was available.
+    # runner can otherwise raise out of here — _probe_disk degraded the whole
+    # disk to an exception-text row where the honest failure branch was
+    # available.
     if _rc_int(rc) == 0:
         for line in iout.splitlines():
             if "Device / Media Name:" in line or "Media Name:" in line:
@@ -1062,11 +731,7 @@ def _probe_smart(dev: str, info: dict) -> dict:
                 continue
             if in_smart_section and not in_ata_table:
                 stripped = line.strip()
-                if (not stripped
-                        or stripped.startswith("===")
-                        or stripped.startswith("SMART")
-                        or stripped.startswith("Read ")
-                        or stripped.startswith("Error Information")):
+                if (not stripped or stripped.startswith(("===", "SMART", "Read ", "Error Information"))):
                     in_smart_section = False
                 elif ":" in stripped:
                     key, _, val = stripped.partition(":")
@@ -1098,7 +763,7 @@ def _probe_smart(dev: str, info: dict) -> dict:
                     except ValueError:
                         # ``isdigit()`` does not bound length: ``int()`` of a
                         # >4300-digit ID column is ValueError (CPython's
-                        # str->int cap), which used to raise out of
+                        # str->int cap), which can otherwise raise out of
                         # _probe_disk_uncached and degrade the whole disk to
                         # an error row on GET /api/storage.
                         continue
@@ -1147,12 +812,12 @@ def smart_devices() -> list:
     reshuffle its rows depending on which disk answered first.
     """
     # _spawn as well as _rc_int: a raising runner (or a wrong-shape answer)
-    # used to blow the bare unpack itself, one seam before the rc guard.
+    # can otherwise blow the bare unpack itself, one seam before the rc guard.
     rc, out, _ = _physical_listing()
     out = _as_text(out)
     disk_ids = []
     # _rc_int, not a bare compare: an rc-subclass ``__eq__`` bomb from a
-    # poisoned runner used to raise out of smart_devices and wipe every
+    # poisoned runner can otherwise raise out of smart_devices and wipe every
     # disk row from GET /api/storage while the volumes sat healthy.
     if _rc_int(rc) == 0:
         for m in re.finditer(r"/dev/(disk\d+)\s", out):
@@ -1172,11 +837,7 @@ def smart_devices() -> list:
 
 
 def invalidate_smart() -> None:
-    """Drop the SMART snapshot after an operation changed which disks are present.
-
-    Nothing used to do this.  The TTL is ten minutes, so a disk ejected, mounted or
-    erased kept its old SMART row -- or kept appearing at all -- for that long.
-    """
+    """Drop the SMART snapshot after an operation changed which disks are present."""
     smart_devices.invalidate()
     # And the kept ``diskutil info`` answers: an erased or repartitioned disk
     # keeps its IOMedia object, so its identity alone would not catch it.
@@ -1199,8 +860,8 @@ def storage_overview() -> dict:
     except BaseException:
         vols = []
     # _isa, not bare isinstance: a listing *return* wearing a raising
-    # ``__class__`` property detonated this gate itself — a raw 500 on
-    # GET /api/storage?light one line past the catch built for it.
+    # ``__class__`` property would fail on this gate itself — a raw 500 on GET
+    # /api/storage?light one line past the catch built for it.
     if not _isa(vols, list):
         vols = []
     try:
@@ -1211,15 +872,15 @@ def storage_overview() -> dict:
         disks = []
     if not _isa(disks, list):
         disks = []
-    # Leftover non-dict rows TypeError'd ``v["kind"]``; leftover incomplete
+    # Malformed non-dict rows TypeError'd ``v["kind"]``; malformed incomplete
     # dicts then KeyError'd ``total_gb`` / leaked inf / ``\\ud800`` into
-    # Starlette's encoder on GET /api/storage.
-    #
-    # Per-row guard, the storage_pool_svc._candidates rule: a dict *subclass*
-    # passes ``isinstance`` with a ``.get`` that raises, and one such row
-    # used to raise out of _volume_row — a bare 500 on GET /api/storage?light
-    # and the whole-page error wipe on the full route — while every healthy
-    # sibling row was droppable collateral.  The hostile row drops alone.
+    # Starlette's encoder on GET /api/storage. Per-row guard, the
+    # storage_pool_svc._candidates rule: a dict *subclass* passes
+    # ``isinstance`` with a ``.get`` that raises, and one such row can
+    # otherwise raise out of _volume_row — a bare 500 on GET
+    # /api/storage?light and the whole-page error wipe on the full route —
+    # while every healthy sibling row was droppable collateral. The hostile
+    # row drops alone.
     clean_vols = []
     for v in vols:
         try:

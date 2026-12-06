@@ -2,9 +2,8 @@ import { finiteText } from './finite'
 
 /**
  * Display names for the small fixed vocabularies the backend sends as bare
- * tokens (`down`, `problem`, `success`, `dhcp`, …). Pages used to print the
- * token itself, so a zh-CN or ja user saw English in the alert, audit,
- * network and storage tables.
+ * tokens (`down`, `problem`, `success`, `dhcp`, …), keeping alert, audit,
+ * network and storage tables localized across languages.
  *
  * The keys are written out in full on purpose: the i18n coverage test reads
  * them straight from this file, so a renamed dictionary entry fails a test

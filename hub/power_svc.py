@@ -25,150 +25,24 @@ from pathlib import Path
 from hub.errors import api_error
 from hub.host_address import default_interface, host_ip, url_host
 from hub.util import LazyPool, port_open, sh
+from hub import _safe
 
 _pool = LazyPool(3, "hub-power")
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in :func:`_jsonable`,
-    :func:`_clamp_delay` and GET /api/system/power's nic / Screen Sharing
-    walk — HTTP 500 instead of dropping the junk cell.  Fail-closed.
-    Bool leftovers stay ``type(x) is bool``.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 #: The binary every power probe and mutation spawns.  Module-level so the
 #: vanished-CLI probe re-checks the exact path the spawn used.
 PMSET = "/usr/bin/pmset"
 
 
-def shutdown_executor() -> None:
-    _pool.shutdown()
+_as_text = _safe.as_text
 
 
-def _as_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
-
-
-def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Leftover ``\\ud800`` in ``host_ip`` / ifconfig MAC / pmset stderr still
-    500'd GET /api/system/power and PUT /api/system/power/wol.
-    """
-    if depth > 32:
-        return None
-    if value is None or type(value) is bool:
-        return value
-    if _isinst(value, int):
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all (YAML/plist hex loads uncapped, so an
-            # over-cap int arrives already-int) — same drop as its inf
-            # float sibling.  It used to leak through this sanitizer and
-            # 500 POST /api/system/screensharing/enable's ok payload.
-            return None
-        return value
-    if _isinst(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isinst(value, str):
-        return _as_text(value)
-    if _isinst(value, (bytes, bytearray)):
-        return value.decode("utf-8", "replace")
-    if _isinst(value, dict):
-        out = {}
-        for k, v in value.items():
-            if not _isinst(k, (str, bytes, bytearray)):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_as_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if _isinst(value, (list, tuple, set, frozenset)):
-        return [_jsonable(v, depth + 1) for v in value]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/system/power.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable = _safe.jsonable
 
 VNC_PORT = 5900
 
@@ -235,11 +109,11 @@ def set_wol(enabled: bool) -> dict:
     rc, out, err = sh([PMSET, "-a", "womp", val], timeout=8)
     if rc != 0:
         if _pmset_missing(rc, err):
-            # A vanished pmset used to answer ok:false with a message telling
-            # the operator to run ``sudo pmset -a womp`` by hand — blaming
-            # privileges for a binary the disk confirm just proved is gone
-            # (the sudo fallback below cannot spawn it either).  Coded so the
-            # panel can say what actually happened.
+            # A vanished pmset can otherwise answer ok:false with a message
+            # telling the operator to run ``sudo pmset -a womp`` by hand —
+            # blaming privileges for a binary the disk confirm just proved is
+            # gone (the sudo fallback below cannot spawn it either). Coded so
+            # the panel can say what actually happened.
             raise api_error("power.pmset_missing")
         rc, out, err = sh(["/usr/bin/sudo", "-n", PMSET, "-a", "womp", val], timeout=8)
     ok = rc == 0
@@ -304,12 +178,7 @@ def _do_power(action: str) -> None:
 
 
 def _clamp_delay(raw, default: float = 2.0) -> float:
-    """Seconds the power thread actually sleeps.
-
-    The response used to clamp leftover ``.inf`` / ``1e308`` *after* starting
-    the worker, so POST /api/system/power/action reported ``scheduled_in_sec: 2``
-    while ``time.sleep(inf)`` OverflowError'd (or hung) and the action never ran.
-    """
+    """Seconds the power thread actually sleeps."""
     if type(raw) is bool or raw is None:
         return default
     try:

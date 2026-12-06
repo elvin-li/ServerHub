@@ -25,8 +25,7 @@ websockets==17.4
 httpx2~=2.17.0
 
 # ── Menu-bar app (menubar.py) ────────────────────────────────────────────────
-# macOS only.  Previously missing entirely, so a fresh venv could not start the
-# menu bar: `import rumps` raised ModuleNotFoundError.
+# macOS only: required by menubar.py (`import rumps`) in a fresh macOS venv.
 rumps~=0.4.0
 pyobjc-core~=13.0
 pyobjc-framework-Cocoa~=13.0

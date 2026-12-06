@@ -212,8 +212,7 @@ async function finishLogin() {
   if (!pageAlive) return
   // Re-arm the session-lost redirect for the new session.
   resetAuthLost()
-  // Only same-origin relative paths, so ?next= cannot be used to bounce a
-  // freshly authenticated user to another site.
+  // Restrict ?next= to same-origin relative paths so login cannot redirect off-site.
   const raw = typeof route.query.next === 'string' ? route.query.next : ''
   const next = raw.startsWith('/') && !raw.startsWith('//') ? raw : '/'
   await router.replace(next)

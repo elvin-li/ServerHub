@@ -33,6 +33,7 @@ from typing import Any
 from fastapi import WebSocket
 
 from hub.config import settings_section
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -108,51 +109,18 @@ def console_id_for_utm(vm_uuid: str) -> str:
     return f"utm:{vm_uuid}"
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the bare type gates themselves — planted as the allowlist
-    map, an allowlist key, an entry, or an entry's protocol/host/port
-    value — and 500'd the console-session mint while ``capability()``
-    silently emptied the whole UTM listing.  A real subclass still matches
-    through the C-level type check (the storage_pool/vms_svc rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _mapping_get(mapping, key, default=None):
-    """Entry field read that a hostile mapping *key* cannot 500.
-
-    ``_entry_for``'s laundering ``dict(value)`` copy keeps hostile keys, so
-    a leftover str-subclass key whose hash shadows ``enabled`` / ``port`` /
-    ``host`` / ``protocol`` / ``view_only`` and whose ``__eq__`` raises
-    used to detonate the plain-dict ``entry.get`` probes in
-    ``resolve_target`` — a 500 on the mint, an emptied UTM listing via
-    ``capability()``.  Only the shadowed field degrades to its default.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _allowlist() -> dict[str, Any]:
     # Guarded read: ``settings_section`` re-raises a cfg snapshot provider
-    # bomb (its try covers only the ``cfg()`` call, not the gates after),
-    # and the bare ``isinstance`` gate here detonated on an allowlist whose
-    # ``__class__`` is a raising property — both 500'd the mint and emptied
-    # the UTM listing via ``capability()``.
+    # bomb (its try covers only the ``cfg()`` call, not the gates after), and
+    # the bare ``isinstance`` gate here would fail on on an allowlist whose
+    # ``__class__`` is a raising property — both would otherwise trigger HTTP
+    # 500 on the mint and emptied the UTM listing via ``capability()``.
     try:
         settings = settings_section("vm_console")
     except _CONTROL_FLOW:
@@ -182,24 +150,7 @@ def _exact_str(value) -> str:
 
 
 def _probe_text(value) -> str:
-    """Comparable text for an allowlist key / protocol field.
-
-    A ``str()`` probe, not an ``isinstance(x, str)`` gate: a numeric YAML key
-    still compares as its decimal text instead of being silently dropped.  A
-    leftover YAML hex key/value (``0x…`` dodges CPython's int(str) digit cap,
-    so the *already-int* blows bare ``str()`` at 4300+ digits) used to
-    ValueError out of ``_entry_for`` / ``resolve_target`` — a 500 on the
-    console session mint, and an empty UTM listing via ``capability()``.
-    ``!!binary`` keys decode instead of comparing as ``"b'…'"``.
-
-    Hands back an *exact* str (unbound base decode, exact-str copies): a
-    str-subclass leftover used to ride out with its bound ``.strip()`` /
-    ``.lower()`` bombs live, and a bytes-subclass ``__bytes__``/``decode``
-    bomb raised out of the ``bytes(value)`` copy — both 500'd the mint.
-
-    ``_isa`` on the gates: a key/value whose ``__class__`` is a raising
-    property detonated the bare ``isinstance`` itself.
-    """
+    """Comparable text for an allowlist key / protocol field."""
     if _isa(value, str):
         return _exact_str(value)
     if _isa(value, (bytes, bytearray)):
@@ -216,14 +167,15 @@ def _probe_text(value) -> str:
 def _entry_for(vm_uuid: str) -> dict[str, Any] | None:
     allowlist = _allowlist()
     wanted = _probe_text(vm_uuid).strip().lower()
-    # Unbound dict.items and a laundered entry: settings_section only
-    # launders the top-level section, so a leftover allowlist that is a dict
-    # *subclass* (bombing ``items()``) or an entry with a bombing ``.get``
-    # used to 500 the console-session mint out of resolve_target.
+    # Unbound dict.items and a laundered entry: settings_section only launders
+    # the top-level section, so a malformed allowlist that is a dict
+    # *subclass* (bombing ``items()``) or an entry with a bombing ``.get`` can
+    # otherwise trigger HTTP 500 the console-session mint out of
+    # resolve_target.
     for key, value in dict.items(allowlist):
         if _probe_text(key).strip().lower() == wanted:
-            # _isa: an entry whose ``__class__`` is a raising property
-            # detonated this bare gate ahead of the laundering below.
+            # _isa: an entry whose ``__class__`` is a raising property would
+            # fail on this bare gate ahead of the laundering below.
             if not _isa(value, dict):
                 return None
             if type(value) is dict:
@@ -240,12 +192,7 @@ def _entry_for(vm_uuid: str) -> dict[str, Any] | None:
 
 
 def _flag(value) -> bool:
-    """Truthiness of a leftover allowlist flag without a subclass ``__bool__`` 500.
-
-    ``not entry.get("enabled")`` and ``bool(entry.get("view_only"))`` used to
-    run a leftover value's bombing ``__bool__`` straight into a 500 on the
-    console-session mint (and an empty UTM listing via ``capability()``).
-    """
+    """Truthiness of a malformed allowlist flag without a subclass ``__bool__`` 500."""
     try:
         return bool(value)
     except _CONTROL_FLOW:
@@ -255,16 +202,7 @@ def _flag(value) -> bool:
 
 
 def _coerce_port(value) -> int | None:
-    """A TCP port from a leftover allowlist value, or None.
-
-    ``int(raw_port or 0)`` used to run a leftover subclass's ``__bool__`` (the
-    ``or``) or ``__int__`` bomb, so a poisoned ``port`` 500'd the mint and
-    emptied the UTM listing.  Numbers are base-coerced (``int.__index__`` /
-    ``float.__float__``) so a subclass override never runs; a string keeps its
-    exact-str copy before ``int()``.  ``_isa`` on the gates: a port whose
-    ``__class__`` is a raising property detonated the first bare
-    ``isinstance`` itself.
-    """
+    """A TCP port from a malformed allowlist value, or None."""
     if value is None or _isa(value, bool):
         return None
     if _isa(value, int):
@@ -300,10 +238,8 @@ def _coerce_port(value) -> int | None:
 
 
 def _as_host_text(value) -> str:
-    """Allowlist host as text.  YAML ``!!binary`` is bytes; leftover numbers are not hosts.
-
-    ``_isa`` on the gates: a host whose ``__class__`` is a raising property
-    detonated the bare ``isinstance`` and 500'd the mint.
+    """Allowlist host as text. YAML ``!!binary`` is bytes; stale numbers are not
+    hosts.
     """
     if _isa(value, (bytes, bytearray)):
         decoded = None
@@ -333,10 +269,8 @@ def _is_loopback(host: str) -> bool:
     rules out DNS-rebinding style configuration mistakes.
     """
     text = _as_host_text(host)
-    # Control characters (NUL) used to truncate ``127.0.0.1\\x00evil`` at the
-    # resolver.  A leftover 10k host used to UnicodeError ``getaddrinfo`` and
-    # 500 GET /api/vms via capability().  YAML ``!!binary`` host used to
-    # TypeError ``ord()`` on bytes.
+    # Control characters (NUL) can otherwise truncate ``127.0.0.1\\x00evil``
+    # at the resolver.
     if not text or len(text) > 253:
         return False
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
@@ -369,18 +303,16 @@ def resolve_target(console_id: str, *, vm_uuid: str | None = None) -> ConsoleTar
     if vm_uuid is not None and uuid.lower() != str(vm_uuid).strip().lower():
         return None
     entry = _entry_for(uuid)
-    # ``_mapping_get`` for every field, not the plain-dict ``entry.get``:
-    # the laundering copy keeps hostile hash-shadowing keys, whose stored
-    # ``__eq__`` still ran during the bound get's probe — the mint 500'd,
-    # capability() emptied the listing.
-    # ``_flag``: ``not entry.get("enabled")`` used to run a leftover value's
-    # bombing ``__bool__`` (the mint 500'd, capability() emptied the listing).
+    # ``_mapping_get`` for every field, not the plain-dict ``entry.get``: the
+    # laundering copy keeps hostile hash-shadowing keys, whose stored
+    # ``__eq__`` still ran during the bound get's probe — the mint would
+    # otherwise trigger HTTP 500 on, capability() emptied the listing.
+    # ``_flag``: ``not entry.get("enabled")`` can otherwise run a malformed
+    # value's bombing ``__bool__`` (the mint would otherwise trigger HTTP 500
+    # on, capability() emptied the listing).
     if not entry or not _flag(_mapping_get(entry, "enabled")):
         return None
     # ``entry.get("protocol") or "vnc"`` ran that value's ``__bool__`` too.
-    # ``_flag`` keeps the old ``or`` default (a *falsy* protocol → vnc) while a
-    # bombing ``__bool__`` reads as falsy rather than 500ing; a truthy-but-junk
-    # value (e.g. a huge-int hex leftover) still laundered to "" and is refused.
     raw_protocol = _mapping_get(entry, "protocol")
     if not _flag(raw_protocol):
         protocol = "vnc"
@@ -400,8 +332,8 @@ def resolve_target(console_id: str, *, vm_uuid: str | None = None) -> ConsoleTar
             host = "127.0.0.1"
         else:
             return None
-    # Bool is an int (``True`` → port 1).  JSON ``1e309`` / YAML ``port: .inf``
-    # OverflowError ``int(inf)``; a 400-digit leftover int is not a TCP port.
+    # Bool is an int (``True`` → port 1). JSON ``1e309`` / YAML ``port: .inf``
+    # OverflowError ``int(inf)``; a 400-digit malformed int is not a TCP port.
     port = _coerce_port(_mapping_get(entry, "port"))
     if port is None or not 1 <= port <= 65535 or not _is_loopback(host):
         return None
@@ -437,13 +369,16 @@ def capability(*, backend: str, vm_uuid: str, running: bool) -> dict[str, Any]:
 
 
 def _digest(value: str) -> str:
-    # Cookie / query leftovers can carry ``\\ud800``; strict UTF-8 used to 500
-    # POST /api/vms/.../console/session and the WebSocket upgrade.
+    # Cookie / query leftovers can carry ``\\ud800``; strict UTF-8 can
+    # otherwise trigger HTTP 500 POST /api/vms/.../console/session and the
+    # WebSocket upgrade.
     return hashlib.sha256(str(value).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _now() -> float:
-    """Finite wall clock. Leftover ``time.time() = inf`` used to poison ticket expiry."""
+    """Finite wall clock. Malformed ``time.time() = inf`` can otherwise poison ticket
+    expiry.
+    """
     try:
         n = float(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -548,16 +483,7 @@ class ViewOnlyViolation(Exception):
 
 
 class RfbViewOnlyFilter:
-    """Server-side view-only for the browser -> VNC byte stream.
-
-    ``view_only`` used to be enforced only by noVNC in the page: the bridge
-    forwarded every client byte, so a modified page could type, click and
-    paste into a VM configured as view-only.  This parses the client half of
-    RFB 3.7/3.8 (RFC 6143) and drops KeyEvent, PointerEvent, ClientCutText,
-    SetDesktopSize and the QEMU extended key event; everything else is passed
-    through unchanged.  Anything it cannot parse (RFB 3.3, a security type
-    other than None/VNC auth, an unknown message) fails closed.
-    """
+    """Server-side view-only for the browser -> VNC byte stream."""
 
     def __init__(self) -> None:
         self.state = "version"

@@ -62,11 +62,8 @@ def hotp(key: bytes, counter: int, digits: int = DIGITS) -> str:
 
 
 def _step_counter(timestamp, step: int) -> int | None:
-    """HOTP counter for *timestamp*, or None when leftover input would OverflowError.
-
-    JSON ``1e309`` is ``inf``; ``int(inf)`` is not ValueError.  A huge finite
-    stamp then OverflowError'd ``struct.pack('>Q', counter)`` on verify /
-    enroll confirm.
+    """HOTP counter for *timestamp*, or None when malformed input would
+    OverflowError.
     """
     if isinstance(timestamp, bool) or timestamp is None:
         return None
@@ -126,8 +123,8 @@ def verify(
         return None
     matched: int | None = None
     for candidate in range(counter - window, counter + window + 1):
-        # `_step_counter` allows uint64 max; the +window step then
-        # OverflowError'd ``struct.pack('>Q', candidate)`` on leftover
+        # `_step_counter` allows uint64 max; the +window step then would
+        # otherwise raise OverflowError on ``struct.pack('>Q', candidate)`` on
         # huge timestamps (``(2**64-1)*30``).
         if candidate < 0 or candidate > 0xFFFFFFFFFFFFFFFF:
             continue
@@ -142,8 +139,8 @@ def otpauth_uri(secret: str, account: str, issuer: str = "ServerHub") -> str:
     Label and issuer are percent-encoded; the issuer also rides as a query
     parameter because some apps only read one of the two places.
     """
-    # quote() encodes as UTF-8 strict; leftover ``\\ud800`` in an account
-    # name used to UnicodeEncodeError POST /api/auth/totp/enroll.
+    # quote() encodes as UTF-8 strict; malformed ``\\ud800`` in an account
+    # name can otherwise UnicodeEncodeError POST /api/auth/totp/enroll.
     label = urllib.parse.quote_from_bytes(
         f"{issuer}:{account}".encode("utf-8", "surrogatepass"), safe=""
     )

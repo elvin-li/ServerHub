@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import errno
-import re
 import fcntl
 import os
 import stat
@@ -18,9 +17,9 @@ from hub import secure_io
 from hub.errors import api_error
 from hub.paths import BASE, CONFIG_FILE, DATA_DIR, ensure_state_dirs
 from hub.util import read_text_capped
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 _cfg = {"mtime": 0.0, "data": {}}
 _write_lock = threading.Lock()
@@ -28,7 +27,7 @@ _cfg_lock = threading.RLock()
 YAML_PATH = CONFIG_FILE
 ensure_state_dirs()
 
-#: Leftover multi-MB services.yaml used to OOM every cfg() request.
+#: Multi-MB services.yaml can otherwise OOM every cfg() request.
 _YAML_CAP = 1024 * 1024
 
 #: Cross-process write lock for services.yaml.
@@ -51,29 +50,11 @@ _LOCK_PATH = DATA_DIR / ".services.yaml.lock"
 BACKUP_RETENTION = 30
 
 
-def _drop_leftover_nonfile(path, *, keep_symlink: bool = False) -> None:
-    """Unlink a leftover directory/socket occupying services.yaml or its lock."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    except OSError:
-        return
-    if stat.S_ISREG(st.st_mode):
-        return
-    if keep_symlink and stat.S_ISLNK(st.st_mode):
-        return
-    try:
-        if stat.S_ISDIR(st.st_mode):
-            os.rmdir(path)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
+_drop_leftover_nonfile = secure_io.drop_leftover_nonfile
 
 
 def _lock_fd() -> int | None:
-    """flock fd, or None when a leftover node / EIO blocks creating it."""
+    """flock fd, or None when a stale node / EIO blocks creating it."""
     try:
         _LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -97,15 +78,8 @@ def _lock_fd() -> int | None:
 def _file_lock():
     """Hold an exclusive flock across every process writing services.yaml.
 
-    A leftover directory named ``.services.yaml.lock``, or EIO creating it,
-    must not 500 PUT /api/settings — fall back to the in-process write lock.
-
-    Taking (or releasing) the flock gets the same degrade as creating it:
-    EIO/ENOLCK out of ``fcntl.flock`` on a dying mount under data/ used to
-    raise raw OSError out of every mutate() — POST /api/storage/pool/save
-    and /clear answered a bare 500 after validation had already passed,
-    while the identical failure one syscall earlier (``os.open``) already
-    fell back cleanly.
+    A stale directory named ``.services.yaml.lock``, or EIO creating it, must
+    not 500 PUT /api/settings — fall back to the in-process write lock.
     """
     fd = _lock_fd()
     if fd is None:
@@ -131,9 +105,7 @@ def _file_lock():
             pass
 
 
-#: Top-level keys every route indexes with ``.get`` / ``.items``.  A hand-edit
-#: or torn write leaving ``settings: []`` used to 500 the lifespan (metrics
-#: interval) and every page that did ``(cfg().get("settings") or {}).get(...)``.
+#: Top-level keys every route indexes with ``.get`` / ``.items``.
 _MAP_KEYS = ("settings", "overrides")
 _LIST_KEYS = (
     "apps", "stacks", "quick_links", "log_sources",
@@ -228,11 +200,12 @@ def _read_disk() -> dict:
         TypeError, ValueError, AttributeError, KeyError,
     ):
         # UnicodeDecodeError is a ValueError, not an OSError or YAMLError: a
-        # torn write after power loss used to raise out of mutate()/cfg() and
-        # 500 every route that touches settings.  RecursionError is leftover
-        # deeply nested YAML — not YAMLError.  TypeError/ValueError/AttributeError
-        # /KeyError: leftover ``!!timestamp .inf``, ``2026-13-01`` or ``!!bool 2``
-        # are not YAMLError.  A >4300-digit decimal int no longer lands here:
+        # torn write after power loss can otherwise raise out of
+        # mutate()/cfg() and 500 every route that touches settings.
+        # RecursionError is malformed deeply nested YAML — not YAMLError.
+        # TypeError/ValueError/AttributeError /KeyError: malformed
+        # ``!!timestamp .inf``, ``2026-13-01`` or ``!!bool 2`` are not
+        # YAMLError. A >4300-digit decimal int no longer lands here:
         # load_yaml_int_capped drops that one scalar so a mutate() on this
         # snapshot cannot wipe every sibling key from services.yaml.
         return {}
@@ -257,9 +230,9 @@ def _read_disk_for_mutate() -> dict:
 
     A *missing* file stays writable — first-run setup creates the config
     through this path — and an empty or comments-only file parses to ``{}``
-    legitimately.  A leftover non-file node (directory/FIFO squatting the
-    path) also proceeds: it holds no YAML to lose, and
-    :func:`_save_full_locked` already knows how to clear it.
+    legitimately. A stale non-file node (directory/FIFO squatting the path)
+    also proceeds: it holds no YAML to lose, and :func:`_save_full_locked`
+    already knows how to clear it.
     """
     try:
         regular = stat.S_ISREG(os.stat(YAML_PATH).st_mode)
@@ -292,9 +265,7 @@ def _read_disk_for_mutate() -> dict:
     return _as_config(data)
 
 
-#: Minimal config written on first run.  Without this a fresh install raises
-#: FileNotFoundError inside cfg() and *every* API route returns 500, because
-#: services.yaml was previously expected to already exist on disk.
+#: Minimal config written on first run.
 DEFAULT_CONFIG: dict[str, Any] = {
     "settings": {
         "host_ip": "",
@@ -335,23 +306,9 @@ def _bootstrap() -> None:
     example = BASE / "services.yaml.example"
     try:
         # This file holds the admin password hash the moment setup runs, plus
-        # service credentials and tunnel tokens thereafter.  Neither branch may
-        # create it and tighten it afterwards: shutil.copy2 *copies the example's
-        # mode*, which is world-readable in the repo, and write_text() lands at
-        # the umask default.  Both left a window where any local user could read
-        # the config, so both now go through a helper that creates the file 0600
-        # from its first byte.
-        #
-        # The creation is EXCLUSIVE, and this function no longer checks exists()
-        # first.  Bootstrapping used to be "if the file is missing, write the
-        # defaults", which destroys the installation the moment anything makes
-        # exists() answer False about a file that is really there.  That is not
-        # hypothetical: a test patching pathlib.Path.exists process-wide reduced a
-        # populated services.yaml to 407 bytes of defaults on every run, taking
-        # the admin account, both apps, three stacks and twelve bookmarks with it.
-        # With O_EXCL the kernel decides, and a wrong guess is a no-op.
+        # service credentials and tunnel tokens thereafter.
         try:
-            # Leftover multi-MB / non-UTF-8 example used to OOM or
+            # Multi-MB / non-UTF-8 example can otherwise OOM or
             # UnicodeDecodeError out of cfg() on first boot (decode is
             # ValueError, not OSError).
             body = read_text_capped(example, _YAML_CAP)
@@ -375,19 +332,17 @@ _TRANSIENT_READ_ERRNOS = frozenset(
 def cfg():
     with _cfg_lock:
         p = YAML_PATH
-        # Path.exists() only swallows ENOENT/ELOOP.  EIO/ESTALE on a dying
-        # mount used to raise out of the unguarded lifespan ``cfg()`` call
-        # and abort the LaunchAgent before uvicorn bound the port.
         try:
-            missing = not p.exists()
-        except OSError:
-            missing = False
-        if missing:
+            st = os.stat(p)
+        except FileNotFoundError:
             _bootstrap()
-        try:
-            m = p.stat().st_mtime
+            try:
+                st = os.stat(p)
+            except OSError:
+                return _cfg["data"]
         except OSError:
             return _cfg["data"]
+        m = st.st_mtime
         if m != _cfg["mtime"]:
             try:
                 data = _as_config(
@@ -418,45 +373,39 @@ def cfg():
 
 
 def settings_section(name: str) -> dict:
-    """``settings.<name>`` as a mapping, or ``{}`` if missing or the wrong type.
-
-    Nested sections (``notify``, ``files``, ``wireguard``, ``thresholds``,
-    ``maintenance_env``) are not covered by :func:`_as_config`.  A hand-edit
-    like ``notify: []`` used to 500 the alerter, Settings, file manager, and
-    every job that merged ``maintenance_env``.
-    """
-    # ``dict.get(...)``, not ``s.get(...)``: ``cfg()`` normally returns a plain
-    # dict, but a leftover whose ``settings`` map (or the config root) is a
-    # dict *subclass* with a bombing ``.get`` used to raise straight out of
-    # this hot helper — and every route that reads a nested section
-    # (ip_aliases/notify/thresholds/terminal/ollama…) inherited the 500 unless
-    # it happened to wrap the call.  The unbound builtin reads the C-level
-    # storage, bypassing the override at no copy cost; the returned section is
-    # laundered with ``dict(...)`` so the caller's own ``.get`` is safe too.
-    #
-    # The ``cfg()`` call itself is guarded like ``settings_api._cfg_map`` /
-    # ``system_settings_svc._settings_map``: a snapshot provider that raises
-    # used to escape this helper and 500 GET /api/settings/other and
-    # /api/settings/thresholds while GET /api/settings (whose reads go through
-    # the guarded siblings) answered 200 over the very same failure.
+    """``settings.<name>`` as a mapping, or ``{}`` if missing or the wrong type."""
+    # ``dict.get(...)``, not ``s.get(...)``: ``cfg()`` normally returns a
+    # plain dict, but a malformed whose ``settings`` map (or the config root)
+    # is a dict *subclass* with a bombing ``.get`` can otherwise raise
+    # straight out of this hot helper — and every route that reads a nested
+    # section (ip_aliases/notify/thresholds/terminal/ollama…) inherited the
+    # 500 unless it happened to wrap the call. The unbound builtin reads the
+    # C-level storage, bypassing the override at no copy cost; the returned
+    # section is laundered with ``dict(...)`` so the caller's own ``.get`` is
+    # safe too. The ``cfg()`` call itself is guarded like
+    # ``settings_api._cfg_map`` / ``system_settings_svc._settings_map``: a
+    # snapshot provider that raises can otherwise escape this helper and 500
+    # GET /api/settings/other and /api/settings/thresholds while GET
+    # /api/settings (whose reads go through the guarded siblings) answered 200
+    # over the very same failure.
     try:
         data = cfg()
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return {}
-    # _isa, not a bare isinstance: ``isinstance`` consults ``__class__``
-    # when the exact-type check misses, so a snapshot root whose
-    # ``__class__`` is a *raising property* detonated this gate itself —
-    # a raw 500 on GET /api/settings/other and /thresholds one step ahead
-    # of every guard below (the host12 rule; the raising-provider try
-    # above never saw it because the answer, not the call, is the bomb).
+    # _isa, not a bare isinstance: ``isinstance`` consults ``__class__`` when
+    # the exact-type check misses, so a snapshot root whose ``__class__`` is a
+    # *raising property* would fail on this gate itself — a raw 500 on GET
+    # /api/settings/other and /thresholds one step ahead of every guard below
+    # (the host12 rule; the raising-provider try above never saw it because
+    # the answer, not the call, is the bomb).
     if not _isa(data, dict):
         return {}
     # The unbound reads sit inside a try too: ``dict.get`` bypasses a
-    # subclass's own ``.get`` but still runs the hash lookup, and a leftover
+    # subclass's own ``.get`` but still runs the hash lookup, and a malformed
     # *hash-shadowing* key (same hash as "settings"/<name>, raising
-    # ``__eq__``) detonated the compare inside the C lookup itself — a raw
+    # ``__eq__``) would fail on the compare inside the C lookup itself — a raw
     # 500 on GET /api/settings/other and /thresholds (the host10 rule).
     try:
         s = dict.get(data, "settings")
@@ -464,9 +413,9 @@ def settings_section(name: str) -> dict:
         raise
     except BaseException:
         return {}
-    # _isa on the stored values as well: a ``__class__``-property bomb
-    # planted as the ``settings`` block (or the section itself) passes the
-    # guarded read whole and used to blow these bare gates the same way.
+    # _isa on the stored values as well: a ``__class__``-property bomb planted
+    # as the ``settings`` block (or the section itself) passes the guarded
+    # read whole and can otherwise blow these bare gates the same way.
     if not _isa(s, dict):
         return {}
     try:
@@ -486,15 +435,9 @@ def settings_section(name: str) -> dict:
 
 
 def _env_text(value) -> str:
-    """subprocess env keys/values. Leftover ``str()`` RecursionError / ``\\ud800``
-    used to 500 POST backups and maintenance jobs (Popen UTF-8 argv/env).
-
-    Unbound base-type calls only (``bytes.decode`` / ``str.encode``, the
-    audit._utf8_text convention): a leftover subclass overriding ``decode``
-    or ``encode`` to raise used to blow this scrub from inside every job
-    thread that merges ``maintenance_env`` — the container-update runner
-    died *before* its try block and left its row running forever — instead
-    of degrading that one entry.
+    """subprocess env keys/values. Malformed ``str()`` RecursionError / ``\\ud800``
+    can otherwise trigger HTTP 500 POST backups and maintenance jobs (Popen
+    UTF-8 argv/env).
     """
     if _isa(value, (bytes, bytearray)):
         base = bytes if _isa(value, bytes) else bytearray
@@ -538,30 +481,14 @@ def maintenance_env() -> dict:
     return out
 
 
-def override(sid):
-    # dict.get, not .get: a leftover cfg() whose root / overrides map is a
-    # dict subclass with a bombing .get must not raise out of this reader
-    # (services and bookmarks call it per row); the returned override is
-    # laundered so the caller's own .get is safe too.
-    #
-    # The cfg() call and both unbound reads sit inside a try (the
-    # settings_section rule this per-row sibling never got): a snapshot
-    # provider that raises escaped this reader bare, and ``dict.get``
-    # bypasses a subclass's own ``.get`` but still runs the hash lookup —
-    # a leftover *hash-shadowing* key (same hash as "overrides" or the
-    # sid, raising ``__eq__``) detonated the compare inside the C lookup
-    # itself and 500'd every services/bookmarks listing that reads
-    # overrides per row.
+def overrides_map() -> dict:
+    """Return the validated ``overrides`` mapping from ``cfg()`` or ``{}``."""
     try:
         data = cfg()
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return {}
-    # _isa on every rank gate (the settings_section host12 rule): a
-    # snapshot root — or a stored ``overrides``/per-sid value — whose
-    # ``__class__`` is a raising property used to detonate the bare
-    # isinstance itself, one step ahead of the guarded reads.
     if not _isa(data, dict):
         return {}
     try:
@@ -570,6 +497,11 @@ def override(sid):
         raise
     except BaseException:
         return {}
+    return ov if _isa(ov, dict) else {}
+
+
+def override_from(ov: dict, sid) -> dict:
+    """Look up and launder one *sid* entry from an already-fetched *ov* map."""
     if not _isa(ov, dict):
         return {}
     try:
@@ -586,6 +518,11 @@ def override(sid):
         raise
     except BaseException:
         return {}
+
+
+def override(sid):
+    """Return laundered override config for *sid*."""
+    return override_from(overrides_map(), sid)
 
 
 def set_override(sid: str, patch: dict) -> dict:
@@ -637,24 +574,7 @@ def reload_cfg():
 _UNRENDERABLE = object()
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover node whose ``__class__`` is a *raising property*
-    riding a stored section back through PUT /api/settings detonated
-    ``_renderable_tree``'s bare rank gates on the retry walk — and the same
-    probe inside ``yaml.safe_dump``'s own ``ignore_aliases`` raises a
-    RuntimeError (not a YAMLError) straight out of the first dump attempt.
-    A real subclass still matches through the C-level type check (the
-    storage_svc/vms_svc rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 def _renderable_tree(value, depth: int = 0):
@@ -668,13 +588,13 @@ def _renderable_tree(value, depth: int = 0):
 
     Subclass instances are coerced to their base type through unbound base
     calls: ``yaml.safe_dump`` looks representers up by *exact* type, so a
-    leftover str/int/float/dict/list subclass riding a stored section back
+    malformed str/int/float/dict/list subclass riding a stored section back
     through a save raised RepresenterError — a YAMLError, not the ValueError
     :func:`_dump` retried on — a raw 500 out of PUT /api/settings (the
-    terminal/ui/thresholds branches all merge ``settings_section(...)``
-    values back in).  The base copy also bypasses subclass method bombs
-    (``items``/``__iter__``/``__str__``/``__index__`` raising), which used
-    to blow this walk itself on the retry path.  Everything genuinely
+    terminal/ui/thresholds branches all merge ``settings_section(...)`` values
+    back in). The base copy also bypasses subclass method bombs
+    (``items``/``__iter__``/``__str__``/``__index__`` raising), which can
+    otherwise blow this walk itself on the retry path. Everything genuinely
     plain -- surrogate strings, dates, normal ints -- passes through
     untouched.
     """
@@ -787,11 +707,8 @@ def _renderable_tree(value, depth: int = 0):
 
 
 def _dump(data: dict) -> str:
-    # SafeDumper, not Dumper: a leftover tuple in a hand-built patch used to
-    # emit ``!!python/tuple`` into services.yaml.  The next yaml.safe_load then
-    # ConstructorError'd and cfg() returned {}, wiping the admin account from
-    # the in-process view; Dumper is also the representer that would write a
-    # real ``!!python/object`` if any non-plain type ever landed in the dict.
+    # SafeDumper, not Dumper: a malformed tuple in a hand-built patch can
+    # otherwise emit ``!!python/tuple`` into services.yaml.
     try:
         return yaml.safe_dump(
             data,
@@ -801,35 +718,14 @@ def _dump(data: dict) -> str:
             default_flow_style=False,
         )
     except RecursionError:
-        # Leftover deeply nested services.yaml used to RecursionError PUT /api/settings.
+        # Malformed deeply nested services.yaml can otherwise RecursionError
+        # PUT /api/settings.
         raise api_error("settings.save_failed")
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A leftover YAML hex int past CPython's int->str digit cap loads fine
-        # (``int(x, 16)`` is uncapped) but cannot be re-dumped.  The coded 503
-        # alone left every settings save stuck for good: the auth sweep scrubs
-        # its own block, but a huge leftover *outside* it (a stray settings
-        # key, a stack port) rode through every mutate() and PUT /api/settings,
-        # PUT /api/identity, alias/notify saves all 503'd until services.yaml
-        # was hand-edited.  Retry once with only the unrenderable nodes
-        # dropped -- the value cannot be persisted either way; losing the rest
-        # of the save with it bought nothing.
-        #
-        # YAMLError too, not just ValueError: SafeDumper looks representers up
-        # by *exact* type, so a leftover str/int/dict *subclass* riding a
-        # stored section back through a save (PUT /api/settings merges
-        # ``settings_section("terminal")`` and friends into the patch) raised
-        # RepresenterError straight out of mutate() — a raw 500 where the
-        # digit-cap sibling one line up already degraded.  The retry launders
-        # subclasses to their base type, so the value itself still persists.
-        #
-        # Exception, not (ValueError, YAMLError): the dumper's own
-        # ``ignore_aliases`` runs a bare isinstance, so a leftover whose
-        # ``__class__`` is a raising property escaped the first attempt as a
-        # RuntimeError — a raw 500 where every other unrenderable node
-        # already took the retry.  The retry drops the bomb node and the
-        # rest of the save still lands.
+        # A malformed YAML hex int past CPython's int->str digit cap loads
+        # fine (``int(x, 16)`` is uncapped) but cannot be re-dumped.
         try:
             return yaml.safe_dump(
                 _renderable_tree(data),
@@ -859,19 +755,20 @@ def save_full(data: dict) -> None:
 
 def _save_full_locked(data: dict) -> None:
     """Body of :func:`save_full`; assumes both write locks are held."""
-    # A leftover empty directory occupying services.yaml used to
-    # IsADirectoryError copy_secret_file / replace and 500 every settings save.
+    # A stale empty directory occupying services.yaml can otherwise
+    # IsADirectoryError copy_secret_file / replace and 500 every settings
+    # save.
     _drop_leftover_nonfile(YAML_PATH, keep_symlink=True)
     text = _dump(data)
     if len(text) > _YAML_CAP:
         # A config larger than the read cap can never be loaded back: every
         # later cfg()/_read_disk() would answer {} — the admin account and
         # every sibling setting gone from the panel's view — and the next
-        # mutate() would persist that wipe from the empty snapshot.  One
-        # unbounded notify-channel value used to do exactly this with a
-        # single 200 response.  Refusing the save keeps the on-disk file
-        # (and everything in it) intact; read_text_capped compares
-        # characters, so len() is the right unit.
+        # mutate() would persist that wipe from the empty snapshot. One
+        # unbounded notify-channel value can otherwise do exactly this with a
+        # single 200 response. Refusing the save keeps the on-disk file (and
+        # everything in it) intact; read_text_capped compares characters, so
+        # len() is the right unit.
         raise api_error("settings.save_failed")
     try:
         st = os.lstat(YAML_PATH)
@@ -893,18 +790,17 @@ def _save_full_locked(data: dict) -> None:
             pass
     if is_file:
         # Nanoseconds, not seconds: two save_full() calls in the same second
-        # used to overwrite one backup and silently shrink the recovery window.
-        # Under the write lock a collision is still possible on a very fast
-        # host, so step the suffix until the name is free.
+        # can otherwise overwrite one backup and silently shrink the recovery
+        # window. Under the write lock a collision is still possible on a very
+        # fast host, so step the suffix until the name is free.
         suffix = time.time_ns()
         bak = DATA_DIR / f"services.yaml.bak.{suffix}"
         while True:
             try:
                 taken = bak.exists()
             except OSError:
-                # Dying FUSE/SMB: exists() re-raises EIO/ESTALE and used to
-                # 500 PUT /api/settings.  Treat as a free name so the save
-                # can still land; copy_secret_file already swallows OSError.
+                # Dying FUSE/SMB: exists() re-raises EIO/ESTALE and can
+                # otherwise trigger HTTP 500 PUT /api/settings.
                 taken = False
             if not taken:
                 break
@@ -918,27 +814,11 @@ def _save_full_locked(data: dict) -> None:
         try:
             secure_io.copy_secret_file(YAML_PATH, bak, max_bytes=_YAML_CAP)
         except OSError:
-            # Dying FUSE / leftover node: skip the pre-image rather than
-            # 500 PUT /api/settings while the new file can still be written.
+            # Dying FUSE / stale node: skip the pre-image rather than 500 PUT
+            # /api/settings while the new file can still be written.
             pass
         else:
-            # Retention is a recovery window, not just churn control. At 5 copies a
-            # burst of writes rotates the whole history within minutes: the admin
-            # username and password_hash were once lost from services.yaml and by the
-            # time it was noticed every one of the 5 pre-images had already rotated
-            # past the point where the credential still existed, leaving a months-old
-            # archive as the only source. These files are a few KB, so a deeper
-            # window costs almost nothing next to being unable to recover at all.
-            #
-            # Sorted by name, which is sound because the suffix is a fixed-width
-            # epoch: lexicographic and numeric order coincide.
-            #
-            # The scandir under glob() re-raises EIO/ESTALE on a dying data/
-            # mount.  The pre-image copy just landed and the new config is
-            # about to be written — losing the *retention trim* is
-            # housekeeping, but the raw OSError used to 500 the save that had
-            # otherwise succeeded (POST /api/storage/pool/save was the found
-            # route; every mutate() shares this path).
+            # Retention is a recovery window, not just churn control.
             try:
                 baks = sorted(DATA_DIR.glob("services.yaml.bak.*"), reverse=True)
             except OSError:
@@ -957,13 +837,13 @@ def _save_full_locked(data: dict) -> None:
     try:
         secure_io.replace_secret_text(YAML_PATH, text)
     except OSError:
-        # Leftover nonempty directory / EIO replacing the file must not 500.
+        # Stale nonempty directory / EIO replacing the file must not 500.
         raise api_error("settings.save_failed")
     # The refresh is best-effort: the new config is already on disk, so a
-    # snapshot provider that raises (this cache does not own ``cfg`` —
-    # tests and tooling patch it) used to 500 PUT /api/identity and every
-    # other mutate() *after* the save had landed, answering an error for a
-    # write that succeeded.  Skipping the refresh costs nothing durable:
+    # snapshot provider that raises (this cache does not own ``cfg`` — tests
+    # and tooling patch it) can otherwise trigger HTTP 500 PUT /api/identity
+    # and every other mutate() *after* the save had landed, answering an error
+    # for a write that succeeded. Skipping the refresh costs nothing durable:
     # the mtime changed, so the next honest cfg() re-reads the file anyway.
     try:
         reload_cfg()
@@ -980,11 +860,6 @@ def mutate(mutator) -> dict:
     mutates it in place. This is the safe way to change one key: the read and the
     write happen inside one lock, so a concurrent ServerHub cannot interleave and
     lose the change (or have its own change lost). Returns the written config.
-
-    Raises the coded 503 ``settings.config_unreadable`` when services.yaml
-    exists but cannot be read back (oversize, torn, unparseable): patching a
-    ``{}`` fallback snapshot and writing it out used to *persist* the wipe of
-    every sibling key with an HTTP 200 — see :func:`_read_disk_for_mutate`.
     """
     with _write_lock, _file_lock():
         data = _read_disk_for_mutate()
@@ -1013,11 +888,10 @@ def deep_merge(base: dict, patch: dict, _merging: frozenset = frozenset()) -> di
         return out
     _merging = _merging | {id(patch)}
     for k, v in patch.items():
-        # _isa: a leftover patch value whose ``__class__`` is a raising
-        # property (a stored-section bomb merged back in by PUT
-        # /api/settings' terminal branch) used to detonate the bare rank
-        # gate here — a raw 500 out of mutate() before the dump-side
-        # laundering ever ran.
+        # _isa: a malformed patch value whose ``__class__`` is a raising
+        # property (a stored-section bomb merged back in by PUT /api/settings'
+        # terminal branch) can otherwise detonate the bare rank gate here — a
+        # raw 500 out of mutate() before the dump-side laundering ever ran.
         if _isa(v, dict) and _isa(out.get(k), dict):
             out[k] = deep_merge(out[k], v, _merging)
         else:
@@ -1039,17 +913,15 @@ def panel_locale() -> str:
     ``zh-Hans-CN``, so a first-match would keep the menu in English while
     the panel is zh-CN.
     """
-    # dict.get, not .get: a leftover cfg() root / settings map that is a dict
-    # subclass with a bombing .get must not 500 the menu-bar locale probe
-    # (GET /api/status reads this on a cold cache).
-    #
-    # The cfg() call and the settings/ui reads sit inside a try (the
-    # settings_section rule): a snapshot provider that raises escaped this
-    # probe bare, and a leftover *hash-shadowing* key (same hash as
-    # "settings"/"ui", raising ``__eq__``) survived the unbound read and
-    # detonated the C-level compare — the locale try below starts one read
-    # too late to catch either, so a cold GET /api/status answered a raw
-    # 500 instead of the default locale.
+    # dict.get, not .get: a malformed cfg() root / settings map that is a dict
+    # subclass with a bombing .get must not 500 the menu-bar locale probe (GET
+    # /api/status reads this on a cold cache). The cfg() call and the
+    # settings/ui reads sit inside a try (the settings_section rule): a
+    # snapshot provider that raises escaped this probe bare, and a malformed
+    # *hash-shadowing* key (same hash as "settings"/"ui", raising ``__eq__``)
+    # survived the unbound read and would fail on the C-level compare — the
+    # locale try below starts one read too late to catch either, so a cold GET
+    # /api/status answered a raw 500 instead of the default locale.
     try:
         data = cfg()
         settings = dict.get(data, "settings") if _isa(data, dict) else None
@@ -1063,20 +935,20 @@ def panel_locale() -> str:
         _locale_raw = dict.get(ui, "locale")
         # Guarded str(), not a bare one: a hand-edited YAML hex/octal locale
         # (``locale: 0xF…``) parses uncapped through ``int(x, 16)`` and the
-        # bare ``str()`` raised CPython's 4300-digit ValueError here.  That
-        # 500'd GET /api/status forever on a cold cache (_build_status has no
-        # last-good snapshot to fall back to on first boot) and the member
-        # status/services filters the same way.  A numeric YAML ``locale:
-        # 2023`` still coerces and falls through to the default below.
-        #
-        # ``except Exception``, not ValueError, and no ``_locale_raw or …``:
-        # the old ``or`` reflected into a leftover's own ``__bool__`` and the
-        # ValueError-only catch let that bomb (and any non-ValueError
-        # ``__str__`` bomb) raise straight out of this probe — the same cold
-        # GET /api/status 500 the digit cap already had.  ``str(x)`` of a str
-        # *subclass* whose ``__str__`` returns itself also keeps the
-        # subclass, so the bound ``.strip()`` / ``in`` / ``.lower()`` below
-        # dispatched into leftover overrides; launder to an exact str first.
+        # bare ``str()`` raised CPython's 4300-digit ValueError here. That
+        # would otherwise trigger HTTP 500 on GET /api/status forever on a
+        # cold cache (_build_status has no last-good snapshot to fall back to
+        # on first boot) and the member status/services filters the same way.
+        # A numeric YAML ``locale: 2023`` still coerces and falls through to
+        # the default below. ``except Exception``, not ValueError, and no
+        # ``_locale_raw or …``: the old ``or`` reflected into a malformed
+        # value's own ``__bool__`` and the ValueError-only catch let that bomb
+        # (and any non-ValueError ``__str__`` bomb) raise straight out of this
+        # probe — the same cold GET /api/status 500 the digit cap already had.
+        # ``str(x)`` of a str *subclass* whose ``__str__`` returns itself also
+        # keeps the subclass, so the bound ``.strip()`` / ``in`` /
+        # ``.lower()`` below dispatched into malformed overrides; launder to
+        # an exact str first.
         raw = "" if _locale_raw is None else str(_locale_raw)
         if type(raw) is not str:
             raw = str.__str__(raw)

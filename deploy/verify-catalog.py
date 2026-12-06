@@ -67,12 +67,7 @@ def package_tokens(app: dict) -> list[tuple[str, str]]:
 
 
 def brew_info(kind: str, token: str) -> tuple[dict | None, str]:
-    """Ask Homebrew about one package: ``(parsed json, "")`` or ``(None, reason)``.
-
-    A hang, a spawn failure and unparseable output are failures of THAT package,
-    reported like a missing one; they used to escape as a traceback that threw
-    away the results of every package already checked.
-    """
+    """Ask Homebrew about one package: ``(parsed json, "")`` or ``(None, reason)``."""
     flag = "--cask" if kind == "cask" else "--formula"
     try:
         proc = subprocess.run(

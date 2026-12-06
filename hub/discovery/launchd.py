@@ -17,6 +17,7 @@ from hub.adaptive import (
     ports_from_plist,
     url_from_plist,
 )
+from hub import config as hub_config
 from hub.config import override
 from hub.group_rules import configured_group_rules, resolve_group
 from hub.host_address import resolve_template
@@ -27,15 +28,17 @@ from hub.proc_utils import pids_for_argv
 from hub.service_signatures import configured_signatures, identify
 from hub.stale_runtime import pid_exe_path
 from hub.util import fan_out, port_open, read_bytes_capped
+from hub import _safe
 
 _ORIG_PORT_OPEN = port_open
 _ORIG_READ_BYTES_CAPPED = read_bytes_capped
+_ORIG_OVERRIDE = override
 
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/status.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/status.
 _PLIST_CAP = 256 * 1024
 #: Match adaptive._PROBE_TIMEOUT_S: a local UI answers in milliseconds, and
-#: stacking a TLS handshake after a hang used to add a second full wait to
-#: every /api/status poll (the ESPHome-on-deleted-python case).
+#: stacking a TLS handshake after a hang can otherwise add a second full wait
+#: to every /api/status poll (the ESPHome-on-deleted-python case).
 _HTTP_TIMEOUT = 0.6
 #: Handshake only.  350ms was enough on an idle loopback and too tight when
 #: the host was at 100% CPU — Sunshine :47990 flapped to
@@ -55,17 +58,7 @@ _http_misses: dict[str, int] = {}
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 
@@ -145,9 +138,8 @@ def _http_alive(port) -> bool:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # YAML leftover ``port: .inf``: ``int(inf)`` is OverflowError, not
-        # ValueError.  This probe runs behind ``fan_out``, which re-raises
-        # and would empty GET /api/status rather than skip one agent.
+        # YAML malformed ``port: .inf``: ``int(inf)`` is OverflowError, not
+        # ValueError.
         return False
     alive, refused = _http_alive_on("127.0.0.1", port_n)
     if alive:
@@ -241,15 +233,7 @@ def _probe_port(port) -> bool | None:
 
 
 def _renderable_port(value):
-    """*value*, unless it is an int the encoder cannot render at all.
-
-    A hand-edited hex leftover (``port: 0xfff…`` in an override, or a plist
-    ``<integer>0x…</integer>`` — both parse uncapped because base 16 is
-    exempt from CPython's int(str) digit cap) used to reach the
-    ``f" · :{port}"`` detail lines below, whose int->str conversion raised
-    the digit-cap ValueError and killed the whole collector — every launchd
-    row silently vanished from /api/status and the Services page.
-    """
+    """*value*, unless it is an int the encoder cannot render at all."""
     if type(value) is int:
         try:
             str(value)
@@ -261,12 +245,7 @@ def _renderable_port(value):
 
 
 def _enrich(entry):
-    """``enrich_service`` for one item, absorbing its own failures.
-
-    ``fan_out`` re-raises on iteration, so one service whose URL probe blew up
-    would otherwise empty the whole service list rather than losing its own
-    adaptive extras.
-    """
+    """``enrich_service`` for one item, absorbing its own failures."""
     item, pl, pid = entry
     try:
         return enrich_service(item, pl=pl, pid=pid)
@@ -340,18 +319,19 @@ def _parse_plist(path: str, raw, parsed: dict):
 def discover_launchd():
     global _plist_cache
     table, listing_failed = _launchctl_table_and_health()
-    # Two network waits used to sit inside this loop, once per installed
+    # Two network waits can otherwise sit inside this loop, once per installed
     # LaunchAgent: the port reachability check (a connect that costs its whole
     # timeout when nothing is listening) and enrich_service, which probes a
-    # detected port for an HTTP or HTTPS URL.  Fifteen agents therefore put
-    # fifteen of each on /api/status, the endpoint the dashboard polls.
-    #
-    # So the work is staged instead: parse and resolve here, fan the connects out,
-    # decide state from the answers, then fan the enrichment out.  Plist reads and
-    # override lookups stay on this thread -- they are local and cheap, and
-    # ports_for_pid already answers from a shared lsof snapshot.
+    # detected port for an HTTP or HTTPS URL. Fifteen agents therefore put
+    # fifteen of each on /api/status, the endpoint the dashboard polls. So the
+    # work is staged instead: parse and resolve here, fan the connects out,
+    # decide state from the answers, then fan the enrichment out. Plist reads
+    # and override lookups stay on this thread -- they are local and cheap,
+    # and ports_for_pid already answers from a shared lsof snapshot.
     extras = configured_signatures()
     rules = configured_group_rules()
+    use_cached_ov = override is _ORIG_OVERRIDE and hub_config.override is _ORIG_OVERRIDE
+    ov_all = hub_config.overrides_map() if use_cached_ov else None
     contexts = []
     seen_labels: set[str] = set()
     parsed: dict = {}
@@ -369,16 +349,19 @@ def discover_launchd():
             pl = {}
         stem = Path(path).stem
         # launchd registers the job under Label, which can differ from the
-        # filename.  Using the stem made a renamed plist look "Not loaded"
-        # and sent kickstart at the wrong id.
-        # leftover RecursionError on ``str(Label)`` used to 500 GET /api/status.
+        # filename.
         label = _utf8_text(pl.get("Label") or stem)
         if label in seen_labels:
             continue
         seen_labels.add(label)
-        ov = override(label)
-        if not ov and stem != label:
-            ov = override(stem)
+        if use_cached_ov:
+            ov = hub_config.override_from(ov_all, label)
+            if not ov and stem != label:
+                ov = hub_config.override_from(ov_all, stem)
+        else:
+            ov = override(label)
+            if not ov and stem != label:
+                ov = override(stem)
         if ov.get("hide"):
             continue
         interval = bool(pl.get("StartInterval") or pl.get("StartCalendarInterval"))
@@ -398,13 +381,7 @@ def discover_launchd():
         ps_unavailable = False
         plist_disabled = bool(pl.get("Disabled"))
 
-        # App-managed helpers (e.g. Baidu Netdisk) hold a singleton outside
-        # launchd.  The agent stays loaded, exits on the lock, and used to
-        # report Exited while the helper was healthy.  Match the full
-        # ProgramArguments command prefix (never basename pgrep): host
-        # zsh / true / cloudflared used to flip those rows to state=ok.
-        # Disabled / interval / /usr/bin/open login jobs, and jobs launchd
-        # has not listed, must not adopt.
+        # App-managed helpers (e.g.
         if (
             loaded
             and not running
@@ -463,9 +440,9 @@ def discover_launchd():
             prog = Path(_utf8_text(raw_prog)).name if raw_prog else ""
         except (OSError, ValueError, TypeError):
             # _utf8_text, not str(): a hex plist ``<integer>`` Program past
-            # the int->str digit cap used to raise the same ValueError again
-            # right here and kill the whole collector — every launchd row
-            # silently vanished from /api/status and the Services page.
+            # the int->str digit cap can otherwise raise the same ValueError
+            # again right here and kill the whole collector — every launchd
+            # row silently vanished from /api/status and the Services page.
             text = _utf8_text(raw_prog)
             prog = text.rsplit("/", 1)[-1] if text else ""
         sig = identify(prog, port, extras=extras)

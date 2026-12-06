@@ -295,7 +295,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   getPhotosHubStatus,
   getPhotosHubConfig,
@@ -316,7 +316,7 @@ const { t } = injectI18n()
 const TABS = ['overview', 'pending', 'settings', 'logs']
 const tabs = TABS.map((id) => ({ id }))
 
-const data = ref(null)
+const data = shallowRef(null)
 const cfg = ref(null)
 const pending = ref(null)
 const loaded = ref(false)
@@ -478,9 +478,8 @@ async function switchTab(id) {
   if (id === 'logs') await switchLog(logName.value)
 }
 
-// load() orders itself with its own counter: it used to bump loadGeneration,
-// which actions and saves check on the way back, and Refresh is not gated on
-// them, so a Refresh during a backup dropped its toast and last-run summary.
+// load() sequences itself cleanly with statusReadSeq so manual Refresh never
+// invalidates loadGeneration and drops concurrent action toasts or summaries.
 let statusReadSeq = 0
 
 async function load() {

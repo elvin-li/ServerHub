@@ -40,16 +40,19 @@ from hub.macos_admin import run_admin_sequence, sudo_capture
 from hub.paths import DATA_DIR
 from hub.secure_io import drop_leftover_nonfile, replace_secret_text
 from hub.util import fan_out, read_text_capped, sh
+from hub import _safe
 
-#: Leftover multi-MB ``/etc/pf.conf`` / LaunchDaemon plist used to OOM
-#: GET /api/wireguard.
+#: Multi-MB ``/etc/pf.conf`` / LaunchDaemon plist can otherwise OOM GET
+#: /api/wireguard.
 _PF_CONF_CAP = 256 * 1024
 _ANCHOR_CAP = 8 * 1024
 _PLIST_CAP = 256 * 1024
 
 
 def _path_exists(path) -> bool:
-    """``Path.exists()`` re-raises EIO/ESTALE; that used to 500 GET /api/wireguard."""
+    """``Path.exists()`` re-raises EIO/ESTALE; that can otherwise trigger HTTP 500
+    GET /api/wireguard.
+    """
     try:
         return Path(path).exists()
     except (OSError, ValueError, TypeError):
@@ -79,30 +82,19 @@ _STAGE_DIR = DATA_DIR
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
+_isinst = _safe.safe_isinstance
 
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
-
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _stage_file(path: Path, content: str) -> bool:
-    """Write a staging file under data/, clearing an empty leftover occupant.
+    """Write a staging file under data/, clearing an empty malformed occupant.
 
-    Every remediation stages its payload here before the privileged copy.  A
-    leftover directory occupying one of these fixed names (``pf.conf.check``,
+    Every remediation stages its payload here before the privileged copy. A
+    stale directory occupying one of these fixed names (``pf.conf.check``,
     ``pf.conf.staged``, ``pf-anchor-wireguard``, the two LaunchDaemon plists)
     made :func:`replace_secret_text`'s final ``os.replace`` raise
     IsADirectoryError — a raw 500 out of POST /api/wireguard/remediate before
-    any privileged step ran.  An empty leftover is removed and the write
+    any privileged step ran. An empty malformed value is removed and the write
     self-heals; anything else reports False so the caller answers its coded
     failure instead.
     """
@@ -114,60 +106,11 @@ def _stage_file(path: Path, content: str) -> bool:
         return False
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` so GET /api/wireguard/readiness cannot UTF-8 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _default_wan_interface() -> str:
-    """The interface holding the default route, e.g. ``en0``.
-
-    One definition, in hub.host_address, shared with the power page and the network
-    overview -- three modules used to ask the routing table this same question with
-    three timeouts and two parses between them.
-    """
+    """The interface holding the default route, e.g. ``en0``."""
     return default_interface()
 
 
@@ -515,8 +458,8 @@ def daemon_state() -> dict:
         except OSError:
             current = ""
             read_failed = True
-    # Empty file vs unreadable leftover: ``_daemon_defects("")`` is clean,
-    # which used to mark a 2MB junk plist as a healthy boot job.
+    # Empty file vs malformed unreadable: ``_daemon_defects("")`` is clean,
+    # which can otherwise mark a 2MB junk plist as a healthy boot job.
     defects = ["unreadable"] if read_failed else _daemon_defects(current)
     return {
         "label": label,
@@ -670,8 +613,8 @@ def endpoint_resolution() -> dict:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_DGRAM)
     except (OSError, UnicodeError, ValueError):
-        # Leftover ``\\ud800`` in the endpoint is UnicodeError, not OSError;
-        # GET /api/wireguard/readiness used to 500.
+        # Malformed ``\\ud800`` in the endpoint is UnicodeError, not OSError;
+        # GET /api/wireguard/readiness can otherwise trigger HTTP 500.
         result.update(ok=False, reason="dns_failed")
         return result
 
@@ -714,8 +657,8 @@ def peer_origin_conflict() -> dict:
     # This probe does not own the provider (tests and tooling patch
     # ``peer_records``, the wireguard_svc._ping_targets rule): a listing that
     # raises, a list *subclass* whose ``__iter__`` bombs inside the old
-    # comprehension, or a dict-subclass row whose bound ``.get`` raises used
-    # to escape through :func:`readiness` — a raw 500 on GET
+    # comprehension, or a dict-subclass row whose bound ``.get`` raises can
+    # otherwise escape through :func:`readiness` — a raw 500 on GET
     # /api/wireguard/readiness where a junk row already dropped silently.
     try:
         raw = wireguard_svc.peer_records()
@@ -729,9 +672,10 @@ def peer_origin_conflict() -> dict:
     # _mapping_get, not bound ``.get`` (the wireguard_svc hash-shadow rule):
     # ``_plain_rows``'s exact ``dict(row)`` copies preserve poisoned *keys*,
     # and a stored key whose hash collides with "known" / "reissuable" /
-    # "public_key" and whose ``__eq__`` raises used to detonate the probe
-    # loop inside these pulls — a raw 500 on GET /api/wireguard/readiness
-    # for a row every other junk shape already drops silently.
+    # "public_key" and whose ``__eq__`` raises can otherwise detonate the
+    # probe loop inside these pulls — a raw 500 on GET
+    # /api/wireguard/readiness for a row every other junk shape already drops
+    # silently.
     foreign = [
         r for r in records
         if not wireguard_svc._truthy(wireguard_svc._mapping_get(r, "known"))
@@ -788,7 +732,9 @@ def _daemon_detail(daemon: dict) -> str:
 
 
 def _addr_list(value) -> list[str]:
-    """Addresses for a readiness sentence; leftover non-lists used to TypeError."""
+    """Addresses for a readiness sentence; malformed non-lists can otherwise
+    TypeError.
+    """
     if _isinst(value, str):
         return [value] if value else []
     if not _isinst(value, (list, tuple)):
@@ -974,11 +920,8 @@ def readiness() -> dict:
             "superseded_by": "pf_conf",
         },
         {
-            # An installed job that cannot hold the tunnel up does not count as
-            # boot persistence, so it must not show up here as satisfied. This used
-            # to test only for the respawn loop, which let the defect actually
-            # present on the host -- a sleep argument macOS rejects, and no
-            # KeepAlive -- read as green while WireGuard was dead after every boot.
+            # An installed job that cannot hold the tunnel up does not count
+            # as boot persistence, so it must not show up here as satisfied.
             "id": "boot",
             "ok": bool(daemon.get("installed")) and not _defects_of(daemon),
             "level": "warn",
@@ -1304,14 +1247,7 @@ def remove_nat() -> dict:
 
 
 def install_daemon() -> dict:
-    """Install the boot-time LaunchDaemon so the tunnel survives a reboot.
-
-    The plist is generated here rather than copied from Homebrew's template; see
-    :func:`render_daemon_plist` for why that template cannot be used as-is.  An
-    existing job is booted out first so this is repeatable -- ``bootstrap`` over a
-    loaded label fails, which previously made a second attempt look like a
-    permissions problem.
-    """
+    """Install the boot-time LaunchDaemon so the tunnel survives a reboot."""
     daemon = daemon_state()
     target = Path(daemon["plist_path"])
     staged = _STAGE_DIR / f"{daemon['label']}.plist"

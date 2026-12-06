@@ -21,6 +21,7 @@ whether it hit either ceiling.  An unbounded ``du`` over a spinning 20 TB array 
 how a panel becomes the reason the machine is slow.
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -93,78 +94,13 @@ _SCAN_WORKERS = 4
 _LEASE = 4096
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``scan_roots``' per-row gates 500'd all four
-    usage routes on one poisoned root/share row, and ``set_spotlight``'s
-    result gate blew POST /api/storage/spotlight one line ahead of the
-    laundering built to absorb junk shapes.  A real subclass still matches
-    through the C-level type check; only a value that cannot answer what
-    it is takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """JSON-safe text. Leftover ``\\ud800`` in a filename used to 500 usage JSON."""
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode (the modules5 / nas_common rule): a leftover
-        # bytes-subclass whose bound ``.decode`` raises used to 500
-        # GET /api/storage/usage out of _spotlight_query.  In a try (the
-        # modules9 rule): a *lying* ``__class__`` claiming bytes passes the
-        # gate but is no bytes underneath, and the descriptor's TypeError
-        # rode the same paths — it falls through to the str() probe so a
-        # legible impostor still renders.
-        base = bytes if _isa(value, bytes) else bytearray
-        try:
-            value = base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    if value is None:
-        return ""
-    if type(value) is not str:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    # Unbound base encode (the nas_common._utf8_text / modules6 rule):
-    # ``str()`` of a subclass whose ``__str__`` answers *self* skips
-    # CPython's exact-str copy, so the old bound ``value.encode(...)`` ran
-    # the subclass override — a leftover encode bomb raised out of
-    # set_spotlight's vanish classification and 500'd
-    # POST /api/storage/spotlight, and an encode that *returned* a hostile
-    # buffer walked its own str back out and 500'd GET /api/storage/usage
-    # at ``blob.lower()``.  The base pair answers an exact str always.
-    return bytes.decode(str.encode(value, "utf-8", "replace"), "utf-8")
+_as_text = _safe.as_text
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False)."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _exact_str(value) -> str | None:
@@ -172,14 +108,13 @@ def _exact_str(value) -> str | None:
 
     Unlike :func:`_as_text` this never scrubs: a real path read off
     ``os.scandir`` carries surrogateescape'd bytes that must round-trip to
-    ``open()``.  What it does refuse is a str-*subclass* keeping its
-    overrides: a leftover whose ``__hash__`` answers a real key's bucket
-    while its ``__eq__`` raises detonates *every* later probe of that
-    bucket (the wave-10 hash-shadowing class), and one whose ``__lt__``
-    raises blows the sort it rides into.  The unbound base encode/decode
-    pair walks the real C-level buffer, so the copy carries no override; a
-    lying ``__class__`` claiming str fails the base call and reads as
-    not-text.
+    ``open()``. What it does refuse is a str-*subclass* keeping its overrides:
+    a malformed whose ``__hash__`` answers a real key's bucket while its
+    ``__eq__`` raises detonates *every* later probe of that bucket (the
+    wave-10 hash-shadowing class), and one whose ``__lt__`` raises blows the
+    sort it rides into. The unbound base encode/decode pair walks the real
+    C-level buffer, so the copy carries no override; a lying ``__class__``
+    claiming str fails the base call and reads as not-text.
     """
     if type(value) is str:
         return value
@@ -199,15 +134,7 @@ def _exact_str(value) -> str | None:
 def _safe_bytes(value) -> int:
     """Clamp a ``stat.st_size`` so ``inf``/None cannot 500 the JSON encoder.
 
-    ``int(...)`` with a try only guards *conversions*: a leftover FUSE/SMB
-    ``st_size`` that is already a >4300-digit int passed through untouched,
-    and CPython's int->str digit limit then ValueError'd Starlette's
-    ``json.dumps`` — 500ing GET /api/storage/usage/tree, /largest and
-    /duplicates after the walk had already finished.  ``float()`` rejects
-    anything beyond float range, the same junk test files_svc._finite_int
-    and logs_svc._stat_size apply to their stat numbers.
-
-    The except is total, not the conversion tuple: a leftover ``st_size``
+    The except is total, not the conversion tuple: a malformed ``st_size``
     whose ``__int__``/``__index__`` *raises RuntimeError* (a raising
     descriptor riding a poisoned stat result) sailed past the old
     ``(TypeError, ValueError, OverflowError, OSError)`` list and out of the
@@ -304,14 +231,15 @@ def scan_roots() -> list[dict]:
         raise
     except BaseException:
         # The guard below covered *iteration* but not the call: a
-        # default_roots that raised outright (a seam replacement, a leftover
-        # that slips its own guards) still 500'd GET /api/storage/usage,
-        # /tree, /largest and /duplicates at once — the storage_pool_svc
-        # _candidates rule, one seam earlier than the iteration bomb.  The
-        # sibling seam (shares_svc.list_smb_shares) has carried this guard
-        # all along; the volumes and shares below still contribute.
+        # default_roots that raised outright (a seam replacement, a malformed
+        # value that slips its own guards) still would otherwise trigger HTTP
+        # 500 on GET /api/storage/usage, /tree, /largest and /duplicates at
+        # once — the storage_pool_svc _candidates rule, one seam earlier than
+        # the iteration bomb. The sibling seam (shares_svc.list_smb_shares)
+        # has carried this guard all along; the volumes and shares below still
+        # contribute.
         incoming = []
-    # None/int leftover used to TypeError GET /api/storage/usage.
+    # None/int malformed can otherwise TypeError GET /api/storage/usage.
     if not _isa(incoming, (list, tuple)):
         incoming = []
     try:
@@ -320,28 +248,29 @@ def scan_roots() -> list[dict]:
         raise
     except BaseException:
         # A roots listing that refuses *iteration* (odd list subclass passing
-        # the isinstance gate above) used to raise out of this loop and 500
-        # GET /api/storage/usage, /tree, /largest and /duplicates — the
-        # ups_svc/storage_svc materialize-under-guard rule.  The volumes and
+        # the isinstance gate above) can otherwise raise out of this loop and
+        # 500 GET /api/storage/usage, /tree, /largest and /duplicates — the
+        # ups_svc/storage_svc materialize-under-guard rule. The volumes and
         # shares below still contribute their roots.
         incoming = []
     for entry in incoming:
-        # _isa: a ``__class__``-property bomb row used to detonate this
-        # gate itself and 500 all four usage routes, where every other
-        # junk row already drops alone.
+        # _isa: a ``__class__``-property bomb row can otherwise detonate this
+        # gate itself and 500 all four usage routes, where every other junk
+        # row already drops alone.
         if not _isa(entry, dict):
             continue
         try:
             # Per-row guard, the storage_pool_svc._candidates class: a dict
             # *subclass* passes the isinstance gate with a ``.get`` that
             # raises (or a value whose ``__bool__`` raises under the ``or``),
-            # and one such row used to 500 all four usage routes while every
-            # healthy sibling root was droppable collateral.  The hostile row
-            # drops alone; its siblings keep contributing.
+            # and one such row can otherwise trigger HTTP 500 all four usage
+            # routes while every healthy sibling root was droppable
+            # collateral. The hostile row drops alone; its siblings keep
+            # contributing.
             path = entry.get("path")
             if not _isa(path, str) or not path:
                 continue
-            # _as_text is a str() probe, not a bare str(): a leftover root id
+            # _as_text is a str() probe, not a bare str(): a malformed root id
             # or name that is *already* a >4300-digit int (YAML/plist hex
             # loads with int(x, 16), exempt from the int(str) parse cap) made
             # the old bare str() raise the digit-cap ValueError out of
@@ -400,17 +329,19 @@ def scan_roots() -> list[dict]:
         try:
             # Per-row guard, same class as the roots loop above: a dict
             # subclass whose ``.get`` raises passed the isinstance gate and
-            # 500'd every usage route; the hostile share drops alone and its
-            # sibling shares keep contributing.
+            # would otherwise trigger HTTP 500 on every usage route; the
+            # hostile share drops alone and its sibling shares keep
+            # contributing.
             path = share.get("path")
-            # Path() TypeError'd a non-str share path and 500'd the usage page.
+            # Path() TypeError'd a non-str share path and would otherwise
+            # trigger HTTP 500 on the usage page.
             if not _isa(path, str) or not path.startswith("/"):
                 continue
             # _as_text is a str() probe, not an isinstance gate: a numeric
-            # leftover name keeps behaving as its string form, while a
+            # malformed name keeps behaving as its string form, while a
             # >4300-digit *already-int* (plist/YAML hex loads with int(x, 16),
             # exempt from the int(str) parse cap) scrubs to "" and takes the
-            # fallback.  The old bare f-string/str() raised the digit-cap
+            # fallback. The old bare f-string/str() raised the digit-cap
             # ValueError into the loop-wide except, which silently dropped
             # every share after it from the usage roots.
             name = _as_text(share.get("name"))
@@ -601,14 +532,14 @@ def _walk_parallel(target: Path, budget: _Budget, make_sink, on_file, *,
     def run(_index: int):
         sink = make_sink()
         spender = budget.spender()
-        # The backstop except is the difference between a degraded walk and
-        # a hung route: a worker that raises out of this loop never reaches
-        # the all-idle rule, so its siblings wait on the condition forever
-        # and the request hangs past every budget (the deadline cannot fire
-        # a thread parked in ``cond.wait``).  A leftover ``st_size`` whose
-        # ``__int__`` raises RuntimeError did exactly that to /largest and
-        # /duplicates: the per-entry catch below was a narrow tuple, the
-        # raise killed one worker, and the other three waited forever.
+        # The backstop except is the difference between a degraded walk and a
+        # hung route: a worker that raises out of this loop never reaches the
+        # all-idle rule, so its siblings wait on the condition forever and the
+        # request hangs past every budget (the deadline cannot fire a thread
+        # parked in ``cond.wait``). A malformed ``st_size`` whose ``__int__``
+        # raises RuntimeError did exactly that to /largest and /duplicates:
+        # the per-entry catch below was a narrow tuple, the raise killed one
+        # worker, and the other three waited forever.
         try:
             while True:
                 current = _next()
@@ -690,9 +621,9 @@ def _dir_size(path: Path, spender: _Spender) -> tuple[int, int]:
                         raise
                     except BaseException:
                         # Total, matching _walk_parallel: a poisoned entry
-                        # raising RuntimeError out of a stat descriptor used
-                        # to escape the old tuple, ride fan_out's re-raise
-                        # and 500 GET /api/storage/usage/tree.
+                        # raising RuntimeError out of a stat descriptor can
+                        # otherwise escape the old tuple, ride fan_out's
+                        # re-raise and 500 GET /api/storage/usage/tree.
                         continue
         except _CONTROL_FLOW:
             raise
@@ -727,9 +658,9 @@ def tree(path: str | None = None, root_id: str | None = None) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A scandir iterator dying mid-listing with a non-OSError (a
-        # leftover FUSE seam raising RuntimeError) used to 500 the route
-        # raw; an unlistable directory is the permission_denied class.
+        # A scandir iterator dying mid-listing with a non-OSError (a malformed
+        # FUSE seam raising RuntimeError) can otherwise trigger HTTP 500 the
+        # route raw; an unlistable directory is the permission_denied class.
         raise api_error("files.permission_denied", path=str(target))
 
     # Split the listing first, then size the directories concurrently.  Sizing
@@ -762,15 +693,16 @@ def tree(path: str | None = None, root_id: str | None = None) -> dict:
             raise
         except BaseException:
             # Total, not (OSError, ValueError, TypeError): a poisoned entry
-            # whose ``name``/``path``/stat fields raise RuntimeError used to
-            # escape the tuple and 500 GET /api/storage/usage/tree; the
-            # hostile entry drops alone, its siblings keep rendering.
+            # whose ``name``/``path``/stat fields raise RuntimeError can
+            # otherwise escape the tuple and 500 GET /api/storage/usage/tree;
+            # the hostile entry drops alone, its siblings keep rendering.
             continue
 
     def _sized(e) -> tuple[int, int]:
         # Guarded per subdir: ``Path(e.path)`` on a poisoned entry raised
-        # inside the fan_out worker, and fan_out re-raises on iteration —
-        # one hostile subdir used to 500 the whole tree listing.
+        # inside the fan_out worker, and fan_out re-raises on iteration — one
+        # hostile subdir can otherwise trigger HTTP 500 the whole tree
+        # listing.
         try:
             return _dir_size(Path(e.path), budget.spender())
         except _CONTROL_FLOW:
@@ -845,14 +777,14 @@ def largest_files(path: str | None = None, root_id: str | None = None, limit: in
         return {"seen": 0, "top": []}
 
     def _on_file(entry, sink: dict) -> None:
-        # One guard over every read, not just the stat call: a poisoned
-        # entry whose ``st_size`` / ``st_mtime`` / ``path`` descriptors
-        # raise RuntimeError used to escape the old bare ``except OSError``,
+        # One guard over every read, not just the stat call: a poisoned entry
+        # whose ``st_size`` / ``st_mtime`` / ``path`` descriptors raise
+        # RuntimeError can otherwise escape the old bare ``except OSError``,
         # kill its _walk_parallel worker and hang the request (see run()).
         # _exact_str on the path: a str-subclass path keeping its overrides
-        # would ride the top tuples into ``found.sort`` and ``Path(p)``
-        # below; the base copy preserves surrogateescape'd bytes so a real
-        # odd filename still renders.
+        # would ride the top tuples into ``found.sort`` and ``Path(p)`` below;
+        # the base copy preserves surrogateescape'd bytes so a real odd
+        # filename still renders.
         try:
             st = entry.stat(follow_symlinks=False)
             size = _safe_bytes(st.st_size)
@@ -882,9 +814,10 @@ def largest_files(path: str | None = None, root_id: str | None = None, limit: in
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # Corrupt mtimes (network FS, FAT) used to 500 this endpoint;
-            # total, not a tuple: a poisoned mtime whose ``__float__``
-            # raises RuntimeError rode the top tuple past the old catch.
+            # Corrupt mtimes (network FS, FAT) can otherwise trigger HTTP 500
+            # this endpoint; total, not a tuple: a poisoned mtime whose
+            # ``__float__`` raises RuntimeError rode the top tuple past the
+            # old catch.
             stamp = ""
         try:
             items.append({
@@ -916,14 +849,14 @@ def _hash_file(path: Path, *, partial: bool) -> str | None:
     try:
         # O_NONBLOCK + the regular-file check (the files_svc read rule): the
         # walk only queues regular files, but the hash stages run after the
-        # whole walk finished, and a leftover FIFO occupying the path by then
-        # used to park the plain open() until a writer appeared — hanging a
+        # whole walk finished, and a stale FIFO occupying the path by then can
+        # otherwise park the plain open() until a writer appeared — hanging a
         # fan_out worker and GET /api/storage/usage/duplicates with it, past
         # every budget (the deadline cannot fire inside a blocked syscall).
         # O_NONBLOCK changes nothing for reads of a regular file, and
         # O_NOFOLLOW refuses a symlink swapped in over the same window (the
-        # walk never followed one).  A non-regular occupant costs its own
-        # hash, exactly like an unreadable file, never the request.
+        # walk never followed one). A non-regular occupant costs its own hash,
+        # exactly like an unreadable file, never the request.
         fd = os.open(
             path,
             os.O_RDONLY
@@ -943,8 +876,9 @@ def _hash_file(path: Path, *, partial: bool) -> str | None:
                         break
                     digest.update(block)
     except (OSError, ValueError, TypeError):
-        # ValueError: leftover ``\\ud800`` in a FUSE name. open() encodes
-        # strictly; the duplicates walk used to 500 GET /api/storage/usage/duplicates.
+        # ValueError: malformed ``\\ud800`` in a FUSE name. open() encodes
+        # strictly; the duplicates walk can otherwise trigger HTTP 500 GET
+        # /api/storage/usage/duplicates.
         return None
     finally:
         if fd >= 0:
@@ -1003,7 +937,7 @@ def duplicates(path: str | None = None, root_id: str | None = None, min_mb: floa
 
     def _on_file(entry, sink: dict[int, list[str]]) -> None:
         # Same guard as largest_files._on_file: every entry read under one
-        # total except (a raising stat descriptor used to kill the walk
+        # total except (a raising stat descriptor can otherwise kill the walk
         # worker and hang the request), and the queued path is an exact-str
         # base copy so the sort and ``sorted(matches)`` downstream run base
         # comparisons only.
@@ -1088,11 +1022,12 @@ def _spotlight_query(volume: str) -> tuple[int, str]:
         rc, text, err = sh([MDUTIL, "-s", volume], timeout=8)
         # ``_as_text(text) or _as_text(err)``, never ``text or err``: the old
         # bare ``or`` on the raw output sat *outside* this guard and called
-        # ``__bool__`` on the leftover — a bool-bomb (or decode-bomb bytes
-        # subclass) in sh() output raised out of fan_out and 500'd
-        # GET /api/storage/usage and POST /api/storage/spotlight.  Everything
-        # now happens under the guard, and rc is base-coerced so an odd
-        # int subclass cannot bomb the ``rc == 0`` reads downstream.
+        # ``__bool__`` on the malformed value — a bool-bomb (or decode-bomb
+        # bytes subclass) in sh() output raised out of fan_out and would
+        # otherwise trigger HTTP 500 on GET /api/storage/usage and POST
+        # /api/storage/spotlight. Everything now happens under the guard, and
+        # rc is base-coerced so an odd int subclass cannot bomb the ``rc ==
+        # 0`` reads downstream.
         blob = (_as_text(text) or _as_text(err)).strip()
         return (int.__index__(rc) if _isa(rc, int) else 1), blob
     except _CONTROL_FLOW:
@@ -1121,10 +1056,11 @@ def spotlight_status() -> list[dict]:
     except OSError:
         pass
 
-    # One `mdutil -s` per volume, 8s timeout each, previously in series -- so on
-    # the kind of machine this page exists for, with an array of volumes mounted,
-    # the latency was the volume count times that.  The queries are independent,
-    # and `fan_out` keeps the rows in mount order rather than answer order.
+    # One `mdutil -s` per volume, 8s timeout each, without this guard in
+    # series -- so on the kind of machine this page exists for, with an array
+    # of volumes mounted, the latency was the volume count times that. The
+    # queries are independent, and `fan_out` keeps the rows in mount order
+    # rather than answer order.
     out = []
     for volume, (rc, blob) in zip(volumes, fan_out(_spotlight_query, volumes)):
         lowered = blob.lower()
@@ -1172,29 +1108,30 @@ def set_spotlight(volume: str, enabled: bool) -> dict:
 
     # _as_text is a str() probe, not an isinstance gate: the route hands the
     # volume over as str through Pydantic, but the service is also called
-    # in-process, and a leftover YAML/plist hex int arrives *already-int*
+    # in-process, and a malformed YAML/plist hex int arrives *already-int*
     # (``int(x, 16)`` is exempt from CPython's 4300-digit parse cap) — the
-    # bare ``str()`` here raised the int->str digit-cap ValueError where
-    # every other junk volume earns the coded ``bad_volume`` refusal (the
+    # bare ``str()`` here raised the int->str digit-cap ValueError where every
+    # other junk volume earns the coded ``bad_volume`` refusal (the
     # raid_svc._req_text / smart_test_svc._schedule_text convention).
     target = _as_text(volume).strip()
-    # _truthy on the flag: the route hands over a Pydantic StrictBool, but
-    # the service is also called in-process, and a leftover ``__bool__``-bomb
-    # flag detonated the ``"on" if enabled else "off"`` argv choice — a raw
-    # raise where the coded refusals below are the contract.
+    # _truthy on the flag: the route hands over a Pydantic StrictBool, but the
+    # service is also called in-process, and a malformed ``__bool__``-bomb
+    # flag would fail on the ``"on" if enabled else "off"`` argv choice — a
+    # raw raise where the coded refusals below are the contract.
     wanted = _truthy(enabled)
     # Guarded call + unbound reads (the nas_storage._known_mount rule): the
-    # old set comprehension consumed the status listing raw, so a leftover
+    # old set comprehension consumed the status listing raw, so a malformed
     # list-*subclass* whose ``__iter__`` raises, a dict-subclass row whose
     # bound ``.get`` raises, or a str-subclass volume whose ``__hash__`` /
-    # ``__eq__`` detonated inside the set build all 500'd
-    # POST /api/storage/spotlight ahead of the coded ``bad_volume`` refusal
-    # — and a status listing that raised outright took the route with it.
-    # ``base.__iter__`` walks the real C-level storage so healthy rows still
-    # serve, ``dict.get`` cannot run a subclass override, and ``_as_text``
-    # answers an exact str so the set's hash/eq are the base ops.  "/" is
-    # pinned because spotlight_status always reports the boot volume first,
-    # so it stays toggleable while a hostile listing drops row by row.
+    # ``__eq__`` would fail on inside the set build all would otherwise
+    # trigger HTTP 500 on POST /api/storage/spotlight ahead of the coded
+    # ``bad_volume`` refusal — and a status listing that raised outright took
+    # the route with it. ``base.__iter__`` walks the real C-level storage so
+    # healthy rows still serve, ``dict.get`` cannot run a subclass override,
+    # and ``_as_text`` answers an exact str so the set's hash/eq are the base
+    # ops. "/" is pinned because spotlight_status always reports the boot
+    # volume first, so it stays toggleable while a hostile listing drops row
+    # by row.
     try:
         listing = spotlight_status()
     except _CONTROL_FLOW:
@@ -1217,10 +1154,10 @@ def set_spotlight(volume: str, enabled: bool) -> dict:
         status_rows = []
     for v in status_rows:
         # _isa on both reads: a ``__class__``-bomb status row (or volume
-        # field) used to detonate the gates themselves ahead of the coded
-        # ``bad_volume`` refusal.  The ``dict.get`` in a try: a dict-liar
-        # row passes the gate and the descriptor rejects it — the row
-        # drops alone, "/" and its siblings stay toggleable.
+        # field) can otherwise detonate the gates themselves ahead of the
+        # coded ``bad_volume`` refusal. The ``dict.get`` in a try: a dict-liar
+        # row passes the gate and the descriptor rejects it — the row drops
+        # alone, "/" and its siblings stay toggleable.
         if not _isa(v, dict):
             continue
         try:
@@ -1240,45 +1177,47 @@ def set_spotlight(volume: str, enabled: bool) -> dict:
     except BaseException as exc:  # noqa: BLE001
         # Guarded call (the scan_roots default_roots / usage8 spotlight_status
         # rule, one seam later): run_admin answers coded dicts for everything
-        # it anticipates, but a seam replacement or a leftover that slips its
-        # own guards still raised *out of the call itself* and 500'd
-        # POST /api/storage/spotlight raw — the only unguarded seam left on
-        # the route.  The synthesized failure keeps the funnel's contract:
-        # the vanish classification below still reads the message, so a
-        # spawn-of-a-gone-binary raise ("No such file or directory") earns
-        # the coded 503 only after the fresh disk probe confirms mdutil is
-        # really gone, exactly like the sentinel-shaped failure.
+        # it anticipates, but a seam replacement or a malformed value that
+        # slips its own guards still raised *out of the call itself* and would
+        # otherwise trigger HTTP 500 on POST /api/storage/spotlight raw — the
+        # only unguarded seam left on the route. The synthesized failure keeps
+        # the funnel's contract: the vanish classification below still reads
+        # the message, so a spawn-of-a-gone-binary raise ("No such file or
+        # directory") earns the coded 503 only after the fresh disk probe
+        # confirms mdutil is really gone, exactly like the sentinel-shaped
+        # failure.
         result = {"ok": False, "error": "failed", "message": _as_text(exc)}
-    # _isa: a ``__class__``-property bomb result detonated the bare gate
-    # itself — a raw 500 on POST /api/storage/spotlight one line ahead of
-    # the laundering built to absorb junk shapes.
+    # _isa: a ``__class__``-property bomb result would fail on the bare gate
+    # itself — a raw 500 on POST /api/storage/spotlight one line ahead of the
+    # laundering built to absorb junk shapes.
     if not _isa(result, dict):
         return {"ok": False, "error": "failed"}
     try:
         # dict() copies through the C-level storage (nas_common._plain_result
         # rule): a dict-*subclass* result whose ``.get`` or ``__setitem__``
-        # raises passed the isinstance gate above and 500'd
-        # POST /api/storage/spotlight before the router funnel's own
-        # laundering could run.  A subclass whose copy itself raises is junk.
+        # raises passed the isinstance gate above and would otherwise trigger
+        # HTTP 500 on POST /api/storage/spotlight before the router funnel's
+        # own laundering could run. A subclass whose copy itself raises is
+        # junk.
         result = dict(result)
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return {"ok": False, "error": "failed"}
     # Exact-str keys only (the wave-10 hash-shadowing rule): the plain copy
-    # above still *carries* a hostile key — a leftover str-subclass whose
+    # above still *carries* a hostile key — a malformed str-subclass whose
     # ``__hash__`` answers a real key's bucket while its ``__eq__`` raises
-    # detonated every later probe of that bucket: ``result["volume"] =
+    # would fail on every later probe of that bucket: ``result["volume"] =
     # target`` and ``result["enabled"]`` on the ok path, ``result.get("ok")``
-    # (and the ``result["ok"] = False`` *inside its own except handler*),
-    # and the ``result.get("error")`` / ``result.get("message")`` reads of
-    # the vanish classification — each a raw 500 on POST
-    # /api/storage/spotlight after run_admin had already answered, and the
-    # same bomb rode the returned dict into the route funnel's
-    # ``result.get("ok")``.  ``dict.items`` walks the C-level storage and
-    # ``_exact_str`` strips the overrides, so every bucket probe from here
-    # on runs base ``__hash__``/``__eq__``; a torn pair drops alone while
-    # its sibling keys keep serving.
+    # (and the ``result["ok"] = False`` *inside its own except handler*), and
+    # the ``result.get("error")`` / ``result.get("message")`` reads of the
+    # vanish classification — each a raw 500 on POST /api/storage/spotlight
+    # after run_admin had already answered, and the same bomb rode the
+    # returned dict into the route funnel's ``result.get("ok")``.
+    # ``dict.items`` walks the C-level storage and ``_exact_str`` strips the
+    # overrides, so every bucket probe from here on runs base
+    # ``__hash__``/``__eq__``; a torn pair drops alone while its sibling keys
+    # keep serving.
     plain: dict = {}
     try:
         for k, v in dict.items(result):
@@ -1311,18 +1250,18 @@ def set_spotlight(volume: str, enabled: bool) -> dict:
         result["volume"] = target
         result["enabled"] = wanted
         return result
-    # An mdutil that vanished (OS update mid-flight, dying system volume) used
-    # to surface as the generic 500 ``admin.failed`` — "the privileged macOS
-    # operation failed" sends the operator to a password dialog that cannot
-    # help.  The coded 503 fires only after a fresh disk probe confirms mdutil
-    # is gone (the raid/smart/vms rule); timeouts and authorization failures
-    # (``password_required`` / ``password_incorrect`` / ``unavailable``) keep
-    # their original shape.  The probe runs only on this failure path, never
-    # on a successful toggle.
-    # _as_text on both reads, no bare ``or``: a ``__bool__``-bomb message (or
-    # an error value with a hostile reflected ``__eq__``) on this failure
-    # path used to raise out of the vanish classification and 500 the route
-    # in place of the coded refusal.
+    # An mdutil that vanished (OS update mid-flight, dying system volume) can
+    # otherwise surface as the generic 500 ``admin.failed`` — "the privileged
+    # macOS operation failed" sends the operator to a password dialog that
+    # cannot help. The coded 503 fires only after a fresh disk probe confirms
+    # mdutil is gone (the raid/smart/vms rule); timeouts and authorization
+    # failures (``password_required`` / ``password_incorrect`` /
+    # ``unavailable``) keep their original shape. The probe runs only on this
+    # failure path, never on a successful toggle. _as_text on both reads, no
+    # bare ``or``: a ``__bool__``-bomb message (or an error value with a
+    # hostile reflected ``__eq__``) on this failure path can otherwise raise
+    # out of the vanish classification and 500 the route in place of the coded
+    # refusal.
     if _as_text(result.get("error")) == "failed":
         message = _as_text(result.get("message")).lower()
         if any(marker in message for marker in _VANISH_MARKERS) and not _mdutil_on_disk():

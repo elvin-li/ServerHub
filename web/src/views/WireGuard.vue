@@ -37,17 +37,12 @@
       <button @click="openConf" :disabled="busy">{{ t('wg.view_conf') }}</button>
       <button @click="ping" :disabled="busy || !data?.running">{{ t('wg.ping') }}</button>
       <span class="toolbar-grow"></span>
-      <!-- Neutral, not a dimmed `.primary`: Start/Stop is this toolbar's one
-           primary action, and the 65% opacity that used to hold Refresh back
-           took its label down to 2.5:1. -->
+      <!-- Neutral contrast-safe Refresh style; Start/Stop stays the sole primary action. -->
       <button @click="load" :disabled="loading">{{ t('common.refresh') }}</button>
     </div>
 
-    <!-- Above the content, not instead of it: the `&& !data` gate this used to
-         carry hid every *re*-load failure, so a 20s poll that started failing
-         left stale peer rows and a stale Running badge on screen with nothing
-         marking them as stale. LoadFailure is role="alert", so the failure is
-         also announced to assistive tech when it appears. -->
+    <!-- Render above content without `!data` gating so reload failures keep
+         stale rows visible under a role=alert banner. -->
     <LoadFailure v-if="loadError" :detail="loadError" :retry="load" :busy="loading" />
     <SkeletonLoader v-if="!loaded && !loadError" variant="tiles" :rows="4" :span="3" :tile-height="52" />
     <!-- Not installed: nothing else on this page can work, so say only that. -->
@@ -112,11 +107,8 @@
         </div>
       </div>
 
-      <!-- Non-blocking gaps. The traffic flows without these, so they must not
-           look like failures, but they were previously computed by the server and
-           then rendered nowhere at all: `boot` in particular reports whether the
-           tunnel comes back after a reboot, and the action that fixes it existed
-           in the API with nothing on the page able to call it. -->
+      <!-- Non-blocking warnings such as missing boot persistence, with direct
+           remediation actions. -->
       <div
         v-if="asArray(warningChecks).length"
         class="tile"
@@ -634,7 +626,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { qrSvg as renderQrSvg } from '../lib/qrSvg'
 import {
   addWireguardPeer, batchAddWireguardPeers, controlWireguardInterface,
@@ -655,7 +647,7 @@ import SkeletonLoader from '../components/SkeletonLoader.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 
-const data = ref(null)
+const data = shallowRef(null)
 const readiness = ref(null)
 const nextIp = ref('')
 const loading = ref(false)

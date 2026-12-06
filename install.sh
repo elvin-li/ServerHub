@@ -329,10 +329,8 @@ sed -e "s|__WATCHDOG__|$(sed_replacement_escape "$(xml_escape "$BASE/deploy/pane
 chmod +x "$BASE/deploy/panel-watchdog.sh" 2>/dev/null || true
 reload_agent "$LABEL_WATCHDOG"
 
-# Earlier installs used other launchd labels. Stop leftover panel (and, when
-# this install owns the menu bar, leftover launcher) jobs so :$PORT is not
-# held by com.elvin.serverhub / local.serverhub. Never retire the labels this
-# script itself just wrote (panel / menubar / watchdog).
+# Retire legacy launchd panel and launcher labels so :$PORT stays free;
+# never unload the current panel, menubar, or watchdog labels.
 _retire_leftover_agent() {
   local label="$1"
   [[ "$label" == "$LABEL_PANEL" || "$label" == "$LABEL_MENUBAR" || "$label" == "$LABEL_WATCHDOG" ]] && return 0

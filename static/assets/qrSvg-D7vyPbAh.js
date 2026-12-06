@@ -1,0 +1,1 @@
+import{n as o}from"./index-CP6tx7lZ.js";async function n(t){const{default:e}=await o(async()=>{const{default:r}=await import("./qrcode-DJw-22Yv.js");return{default:r}},[]),a=e(0,"M");return a.addData(t),a.make(),a.createSvgTag({cellSize:4,margin:4,scalable:!0})}export{n as q};

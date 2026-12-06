@@ -6,20 +6,11 @@ from urllib.parse import urlsplit
 from fastapi import WebSocket
 
 from hub.auth import COOKIE_NAME, is_admin, session_username, setup_required, verify_session
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 
@@ -89,12 +80,7 @@ def session_still_valid(token: str | None, user: str) -> bool:
 
 
 async def authenticate_websocket(websocket: WebSocket) -> tuple[str, str] | None:
-    """Authenticate a browser WebSocket and return ``(cookie, username)``.
-
-    Privileged sockets deliberately do not accept HTTP Basic or the loopback
-    native-client token: the exact browser session cookie is also used to bind
-    short-lived capabilities such as VM console tickets.
-    """
+    """Authenticate a browser WebSocket and return ``(cookie, username)``."""
     # Origin first: a cross-site page must get the same close code whether or
     # not the visitor is signed in, or 4401 vs 4403 leaks the session state.
     if not origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host")):

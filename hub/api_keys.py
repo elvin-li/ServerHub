@@ -20,10 +20,10 @@ few seconds does not turn each request into a disk write; the in-memory value
 stays fresh for the management listing either way.
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -32,7 +32,6 @@ import secrets
 import stat
 import threading
 import time
-from contextlib import contextmanager
 
 from hub import secure_io
 from hub.paths import DATA_DIR
@@ -40,7 +39,7 @@ from hub.util import read_text_capped, safe_json_loads
 
 #: Module-level so tests can point it at a scratch directory.
 STORE_FILE = DATA_DIR / "api-keys.json"
-#: Leftover multi-MB store used to OOM every Bearer-authenticated request.
+#: Multi-MB store can otherwise OOM every Bearer-authenticated request.
 _STORE_CAP = 256 * 1024
 _lock = threading.Lock()
 _store_cache_lock = threading.Lock()
@@ -85,76 +84,12 @@ def _remember_keys(keys: list[dict]) -> None:
         _store_cache = (str(STORE_FILE), st.st_mtime_ns, st.st_size, st.st_ino, keys)
 
 
-def _drop_leftover_nonfile(path) -> None:
-    """Unlink a leftover directory/socket occupying the store path."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    except OSError:
-        return
-    if stat.S_ISREG(st.st_mode):
-        return
-    try:
-        if stat.S_ISDIR(st.st_mode):
-            os.rmdir(path)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
+_drop_leftover_nonfile = secure_io.drop_leftover_nonfile
 
 
-def _lock_fd(lock_path) -> int | None:
-    """flock fd, or None when a leftover node / EIO blocks creating it."""
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            st = os.lstat(lock_path)
-        except FileNotFoundError:
-            st = None
-        if st is not None and not stat.S_ISREG(st.st_mode):
-            try:
-                if stat.S_ISDIR(st.st_mode):
-                    os.rmdir(lock_path)
-                else:
-                    os.unlink(lock_path)
-            except OSError:
-                return None
-        return os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
-        return None
-
-
-@contextmanager
 def _file_lock():
-    """Exclusive cross-process lock around every read-modify-write of the store.
-
-    ``_lock`` only serialises writers inside one interpreter, and this file can
-    be shared by two ServerHub processes (packaged .app + LaunchAgent panel,
-    the deployment hub/config.py documents).  Without a kernel-arbitrated lock,
-    ``verify``'s throttled last_used write-back can race a concurrent
-    ``revoke``/``create`` in the other process and rewrite the store from its
-    stale snapshot — silently resurrecting a key that was just revoked.  Same
-    pattern as ``config._file_lock``: a separate ``.lock`` file, because the
-    atomic replace in secure_io swaps the store's inode.
-
-    A leftover directory named ``api-keys.json.lock``, or EIO creating it,
-    must not 500 Bearer auth / key management — fall back to the in-process
-    lock for that call.
-    """
-    lock_path = STORE_FILE.with_name(STORE_FILE.name + ".lock")
-    fd = _lock_fd(lock_path)
-    if fd is None:
-        yield
-        return
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    """Exclusive cross-process lock around read-modify-write of STORE_FILE."""
+    return secure_io.file_lock(STORE_FILE)
 
 PREFIX = "shk_"
 #: Roles a key may carry; values must stay equal to hub.auth.ROLES.  A literal
@@ -177,76 +112,16 @@ def _digest(token: str) -> str:
     return hashlib.sha256(str(token).encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _utf8_text(value) -> str:
-    """JSON-encodable text.  Leftover bytes / ``\\ud800`` must not 500 dumps."""
-    if isinstance(value, (bytes, bytearray)):
-        return value.decode("utf-8", "replace")
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return text.encode("utf-8", "replace").decode("utf-8")
+_utf8_text = _safe.as_text
 
 
-def _json_safe(value, depth: int = 0):
-    """Re-serializable leftover api-keys.json row (allow_nan=False, UTF-8).
-
-    Extra ``1e309`` / NaN / bytes / lone-surrogate fields used to ValueError
-    ``json.dumps`` on create, revoke, and the throttled last_used write —
-    every Bearer request after a poisoned store.
-    """
-    if depth > 32:
-        return None
-    if isinstance(value, dict):
-        return {_utf8_text(k): _json_safe(v, depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_json_safe(v, depth + 1) for v in value]
-    if isinstance(value, bool) or value is None:
-        return value
-    if isinstance(value, int):
-        try:
-            str(value)
-        except ValueError:
-            # An already-int leftover past CPython's int->str digit cap (a
-            # plist/YAML hex import: ``int(x, 16)`` is uncapped) raises the
-            # same ValueError out of json.dumps — one poisoned field used to
-            # cost the *entire* ``_save`` (it returns early), so a create,
-            # revoke or last_used persist silently never landed on disk.
-            return None
-        return value
-    if isinstance(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if isinstance(value, str):
-        return _utf8_text(value)
-    if isinstance(value, (bytes, bytearray)):
-        return value.decode("utf-8", "replace")
-    iso = getattr(value, "isoformat", None)
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 create / revoke / Bearer.
-            return _json_safe(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    return _utf8_text(value)
+_json_safe = _safe.jsonable
 
 
 def _persistable_record(record: dict) -> dict:
-    """Finite stamps only — ``Infinity`` in JSON is not JSON, and a later
-    ``_load`` of it used to drop the whole store (every key 401)."""
+    """Finite stamps only — ``Infinity`` in JSON is not JSON, and a later ``_load``
+    of it can otherwise drop the whole store (every key 401).
+    """
     row = dict(record)
     for field in ("created", "last_used"):
         if field in row and row[field] is not None:
@@ -260,7 +135,9 @@ def _persistable_record(record: dict) -> dict:
 
 
 def _store_rows(raw) -> list:
-    """Accept leftover list-or-dict shapes; a non-iterable ``keys`` used to 500."""
+    """Accept malformed list-or-dict shapes; a non-iterable ``keys`` can otherwise
+    trigger HTTP 500.
+    """
     if isinstance(raw, list):
         return raw
     if not isinstance(raw, dict):
@@ -273,25 +150,7 @@ def _store_rows(raw) -> list:
     return []
 
 
-def _parse_capped_int(text):
-    """``json.loads`` integer hook for :func:`_load`.
-
-    A >4300-digit number literal is valid JSON, but the default ``int(text)``
-    conversion raises CPython's str->int digit-cap ValueError — a *plain*
-    ValueError, not JSONDecodeError — so ``_load``'s corrupt-document fallback
-    read the whole store as ``[]``: every Bearer-authenticated request 401'd,
-    and the next write (key create, revoke, or ``verify``'s throttled
-    last_used persist) rewrote api-keys.json from that empty snapshot,
-    silently wiping every sibling key.  The one oversized field degrades to
-    ``inf`` — which :func:`_as_epoch` and :func:`_json_safe` already coerce,
-    and which ``_persistable_record`` pins to 0 (= expired, fail-closed) when
-    it is an ``expires`` stamp — and the rest of the document survives.  Same
-    hook as twofa_svc / notify_channels / service_credentials.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return float("inf")
+_parse_capped_int = _safe.capped_json_int_inf
 
 
 def _load() -> list[dict]:
@@ -302,9 +161,9 @@ def _load() -> list[dict]:
         )
     except (OSError, ValueError, RecursionError):
         # ValueError covers json.JSONDecodeError *and* UnicodeDecodeError: a
-        # torn write leaving non-UTF-8 bytes used to raise past this guard,
-        # and this loader runs on every Bearer-authenticated request.
-        # RecursionError: a leftover deeply-nested document is not ValueError.
+        # torn write leaving non-UTF-8 bytes can otherwise raise past this
+        # guard, and this loader runs on every Bearer-authenticated request.
+        # RecursionError: a deeply-nested document is not ValueError.
         return []
     return [_persistable_record(k) for k in _store_rows(raw) if isinstance(k, dict)]
 
@@ -314,14 +173,15 @@ def _save(keys: list[dict]) -> None:
     try:
         payload = json.dumps({"keys": cleaned}, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     except (TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested api-keys.json after _persistable_record
-        # is not ValueError; create / revoke / Bearer used to 500.
+        # RecursionError: malformed nested api-keys.json after
+        # _persistable_record is not ValueError; create / revoke / Bearer can
+        # otherwise trigger HTTP 500.
         return
     _drop_leftover_nonfile(STORE_FILE)
     try:
         secure_io.replace_secret_text(STORE_FILE, payload)
     except OSError:
-        # Leftover directory / EIO must not 500 create, revoke, or Bearer auth.
+        # Stale directory / EIO must not 500 create, revoke, or Bearer auth.
         pass
 
 
@@ -340,9 +200,10 @@ def _as_epoch(raw, default: int | None = 0) -> int | None:
         try:
             str(raw)
         except ValueError:
-            # An already-int leftover past the digit cap cannot be JSON-
-            # encoded; passing it through used to 500 GET /api/api-keys at
-            # Starlette's encoder (public_view created/expires/last_used).
+            # An already-int malformed past the digit cap cannot be JSON-
+            # encoded; passing it through can otherwise trigger HTTP 500 GET
+            # /api/api-keys at Starlette's encoder (public_view
+            # created/expires/last_used).
             return default
         return raw
     if isinstance(raw, float):
@@ -394,7 +255,8 @@ def public_view(record: dict) -> dict:
         "name": _utf8_text(record.get("name") or ""),
         "role": _utf8_text(record.get("role") or "member"),
         # Starlette encodes with allow_nan=False; JSON 1e309 becomes inf and
-        # used to 500 GET /api/api-keys.  last_used already went through this.
+        # can otherwise trigger HTTP 500 GET /api/api-keys. last_used already
+        # went through this.
         "created": None if created is None else _as_epoch(created, default=None),
         "expires": None if expires is None else _as_epoch(expires, default=None),
         "last_used": last_used,

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import re
 import threading
 import time
 from pathlib import Path
@@ -28,77 +27,19 @@ from hub.health_i18n import keys as _health_keys
 from hub.launchd_cache import invalidate_launchd, listing as launchd_listing, read_plist_cached
 from hub.paths import AGENTS_DIR, UID
 from hub.util import sh
+from hub import _safe
 
 log = logging.getLogger("serverhub.stale_runtime")
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/health/checks.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/health/checks.
 _PLIST_CAP = 256 * 1024
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded plist / pid gates — GET
-    /api/health/checks answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 #: Same three spellings as ``hub.launcher_svc.PANEL_LABEL`` /
 #: ``PANEL_LABEL_ALTERNATES``.  Kickstarted last so other daemons come back
@@ -194,28 +135,26 @@ def pid_exe_path(pid) -> str | None:
     a deleted Homebrew ``node``.
     """
     if type(pid) is bool:
-        # ``int(True)`` is 1: a leftover bool pid used to probe launchd
+        # ``int(True)`` is 1: a malformed bool pid can otherwise probe launchd
         # itself and answer /sbin/launchd for a process that never existed.
-        # ``isinstance``, deliberately: a real bool always matches the
-        # C-level exact-type check, and a *lying* ``__class__`` claiming
-        # bool is junk that reads fail-closed as unreadable here.
         return None
     try:
         n = int(pid)
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Total, not (TypeError, ValueError, OverflowError): a leftover pid
-        # whose ``__int__``/``__index__`` raises RuntimeError escaped the
-        # old tuple and rode scan() into the health fan-out, collapsing the
+        # Total, not (TypeError, ValueError, OverflowError): a malformed pid
+        # whose ``__int__``/``__index__`` raises RuntimeError escaped the old
+        # tuple and rode scan() into the health fan-out, collapsing the
         # stale-runtime row to the generic warn shape.
         return None
     if n <= 0:
         return None
     try:
-        # str() probe, not a range gate: a leftover already-int pid past
-        # CPython's 4300-digit cap ValueError'd ``str(n)`` inside the ps
-        # argv below and 500'd GET /api/health/checks and /api/apps/managed.
+        # str() probe, not a range gate: a malformed already-int pid past
+        # CPython's 4300-digit cap would otherwise raise ValueError on
+        # ``str(n)`` inside the ps argv below and would otherwise trigger HTTP
+        # 500 on GET /api/health/checks and /api/apps/managed.
         str(n)
     except ValueError:
         return None
@@ -277,7 +216,7 @@ def scan() -> list[dict]:
         agents = Path(AGENTS_DIR)
         paths = sorted(agents.glob("*.plist"))
     except (OSError, TypeError, ValueError):
-        # A None/NUL AGENTS_DIR used to TypeError health_checks() and
+        # A None/NUL AGENTS_DIR can otherwise TypeError health_checks() and
         # empty GET /api/health/checks once the wrapper was not in place.
         return []
     for path in paths:
@@ -293,18 +232,18 @@ def scan() -> list[dict]:
             continue
         if pl.get("StartInterval") or pl.get("StartCalendarInterval"):
             continue
-        # str() probe via _as_text, with the plist filename as the fallback:
-        # a leftover ``<integer>0x…</integer>`` Label parses past CPython's
-        # int->str digit cap (hex has no cap), scrubbed to "" — which used to
-        # silently drop the agent from the stale scan instead of matching it
-        # by its on-disk name.
+        # str() probe via _as_text, with the plist filename as the fallback: a
+        # malformed ``<integer>0x…</integer>`` Label parses past CPython's
+        # int->str digit cap (hex has no cap), scrubbed to "" — which can
+        # otherwise silently drop the agent from the stale scan instead of
+        # matching it by its on-disk name.
         label = _as_text(pl.get("Label") or path.stem) or _as_text(path.stem)
         if not label:
             continue
         try:
-            # Per-agent guard: ``pid_for`` on a leftover listing — or the
-            # ``not pid`` truthiness probe on a ``__bool__``-bomb pid —
-            # used to raise out of the whole scan, costing every healthy
+            # Per-agent guard: ``pid_for`` on a malformed listing — or the
+            # ``not pid`` truthiness probe on a ``__bool__``-bomb pid — can
+            # otherwise raise out of the whole scan, costing every healthy
             # agent's row instead of the one poisoned entry.
             pid = listing.pid_for(label)
             if not pid or type(pid) is bool:
@@ -329,7 +268,7 @@ def scan() -> list[dict]:
             continue
         try:
             pid_n = int(pid)
-            # A leftover over-cap already-int pid passes int() untouched and
+            # A malformed over-cap already-int pid passes int() untouched and
             # the digit-cap ValueError then lands in the JSON encoder.
             str(pid_n)
         except _CONTROL_FLOW:
@@ -379,7 +318,8 @@ def remediate(now: int | float | None = None) -> list:
         try:
             now = int(time.time())
         except (TypeError, ValueError, OverflowError):
-            # Leftover ``time.time() = inf`` OverflowError'd the alerter kickstart.
+            # Malformed ``time.time() = inf`` would otherwise raise
+            # OverflowError on the alerter kickstart.
             now = 0
     stale = scan()
     if not stale:

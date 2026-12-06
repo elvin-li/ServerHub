@@ -5,6 +5,7 @@ contains usernames, URLs, notes, adapter state and timestamps; the secret is a
 generic-password item in the current user's login Keychain.
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -27,24 +28,18 @@ from hub import secure_io
 from hub.util import read_bytes_capped, read_text_capped, safe_json_loads, utf8_env
 
 INDEX_FILE = DATA_DIR / "service-credentials.json"
-#: Leftover multi-MB service-credentials.json used to OOM GET /api/apps/credentials.
+#: Multi-MB service-credentials.json can otherwise OOM GET
+#: /api/apps/credentials.
 _INDEX_CAP = 256 * 1024
 SECURITY = "/usr/bin/security"
 HTPASSWD = "/usr/sbin/htpasswd"
 
 
-def _isinst(value, types) -> bool:
-    """isinstance that a leftover raising ``__class__`` cannot 500 through."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 def _home_dir() -> Path:
-    """Best-effort HOME.  ``Path.home()`` leftover used to 500 import."""
+    """Best-effort HOME. ``Path.home()`` stale can otherwise trigger HTTP 500 import."""
     return user_home() or Path("/var/empty/serverhub-credentials")
 
 
@@ -54,16 +49,18 @@ TESLAMATE_HTPASSWD = TESLAMATE_ROOT / ".htpasswd"
 TESLAMATE_NGINX_SITE = _HOME / "Services" / "nginx" / "conf.d" / "20-teslamate.conf"
 _lock = threading.RLock()
 _ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9:_.@/+-]{0,159}$")
-#: Per-stream cap for ``security`` / ``htpasswd``.  ``capture_output=True``
-#: used to keep the whole pipe in RAM until exit.
+#: Per-stream cap for ``security`` / ``htpasswd``. ``capture_output=True`` can
+#: otherwise keep the whole pipe in RAM until exit.
 _CRED_CAP = 4096
-#: One ``user:hash`` line.  Leftover multi-MB ``.htpasswd`` used to OOM
-#: PUT /api/apps/credentials for TeslaMate.
+#: One ``user:hash`` line. multi-MB ``.htpasswd`` can otherwise OOM PUT
+#: /api/apps/credentials for TeslaMate.
 _HTPASSWD_CAP = 16 * 1024
 
 
 def _stamp_now() -> int:
-    """``int(time.time())`` OverflowError on leftover inf used to 500 PUT credentials."""
+    """``int(time.time())`` OverflowError on malformed inf can otherwise trigger HTTP
+    500 PUT credentials.
+    """
     try:
         n = int(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -71,91 +68,10 @@ def _stamp_now() -> int:
     return n if n >= 0 else 0
 
 
-def _as_text(val) -> str:
-    """JSON-safe text. Leftover ``\\ud800`` used to 500 GET /api/apps/credentials."""
-    if val is None:
-        return ""
-    if _isinst(val, (bytes, bytearray)):
-        val = val.decode("utf-8", "replace")
-    else:
-        try:
-            val = str(val)
-        except RecursionError:
-            try:
-                return type(val).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    return val.encode("utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text
 
 
-def _json_safe(value, depth: int = 0):
-    """Drop leftover inf/bytes/dates/!!set so Starlette allow_nan=False cannot 500."""
-    if depth > 32:
-        return None
-    if value is None:
-        return value
-    if _isinst(value, bool):
-        if type(value) is bool:
-            return value
-        try:
-            return bool(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isinst(value, int):
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isinst(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isinst(value, str):
-        return _as_text(value)
-    if _isinst(value, (bytes, bytearray)):
-        return value.decode("utf-8", "replace")
-    if _isinst(value, dict):
-        out = {}
-        for k, v in value.items():
-            try:
-                key = _as_text(k)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            if not key:
-                continue
-            out[key] = _json_safe(v, depth + 1)
-        return out
-    if _isinst(value, (list, tuple, set, frozenset)):
-        return [_json_safe(v, depth + 1) for v in value]
-    iso = getattr(value, "isoformat", None)
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/apps/credentials.
-            return _json_safe(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_json_safe = _safe.jsonable
 
 
 def _run_with_input(command: list[str], stdin: str | None, *, timeout: int) -> tuple[int, str, str]:
@@ -211,21 +127,7 @@ def _keychain_service(service_id: str) -> str:
     return f"com.serverhub.credential.{digest}"
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is the digit-cap *ValueError* (not
-    JSONDecodeError) for the whole document: one poisoned ``updated_at`` used
-    to make :func:`_load` return ``{}``, and the very next :func:`store` /
-    :func:`delete` rewrote service-credentials.json from that empty snapshot,
-    silently wiping every sibling service's index row (and orphaning its
-    keychain entry).  Dropping just the number keeps the file, same as the
-    notify_channels / twofa_svc hooks.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 def _load() -> dict[str, dict]:
@@ -236,8 +138,8 @@ def _load() -> dict[str, dict]:
         )
     except (OSError, ValueError, RecursionError):
         # ValueError covers json.JSONDecodeError *and* UnicodeDecodeError
-        # (torn write leaving non-UTF-8 bytes); RecursionError is a leftover
-        # deeply nested store.  The credentials page reads this.
+        # (torn write leaving non-UTF-8 bytes); RecursionError is a malformed
+        # deeply nested store. The credentials page reads this.
         return {}
     if not _isinst(raw, dict):
         return {}
@@ -255,8 +157,8 @@ def _load() -> dict[str, dict]:
 
 def _save(items: dict[str, dict]) -> None:
     # Atomic + 0600 from creation: the index holds account names paired with
-    # keychain references, and the temp file previously spent the length of the
-    # write at umask-derived 0644.
+    # keychain references, and the temp file without this guard spent the
+    # length of the write at umask-derived 0644.
     cleaned = {}
     for key, value in items.items():
         row = _json_safe(value) if _isinst(value, dict) else None
@@ -274,9 +176,8 @@ def _save(items: dict[str, dict]) -> None:
             json.dumps(cleaned, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         )
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
-        # Leftover directory occupying service-credentials.json must not 500
-        # PUT /api/apps/credentials. RecursionError: leftover nested index
-        # after _json_safe is not OSError.
+        # Stale directory occupying service-credentials.json must not 500 PUT
+        # /api/apps/credentials.
         pass
 
 
@@ -293,8 +194,9 @@ def _security(
             secure_args = [arg for arg in args if arg != "-w"]
             # ``security -i`` runs one command per input line, and shlex
             # quoting does not stop a line break: a username or label with
-            # "\n" used to append a second, attacker-chosen keychain command
-            # (dump-keychain, delete-generic-password, ...) to the session.
+            # "\n" can otherwise append a second, attacker-chosen keychain
+            # command (dump-keychain, delete-generic-password, ...) to the
+            # session.
             if any(
                 not _isinst(arg, str) or any(ord(ch) < 0x20 or ch == "\x7f" for ch in arg)
                 for arg in secure_args
@@ -344,8 +246,8 @@ def store(
         raise api_error("credentials.password_too_short", min=8)
 
     keychain_service = _keychain_service(service_id)
-    # file_lock as well as _lock: two panel processes sharing data/ both
-    # edit this index, and a save from a stale snapshot used to erase the
+    # file_lock as well as _lock: two panel processes sharing data/ both edit
+    # this index, and a save from a stale snapshot can otherwise erase the
     # other process's entry — or resurrect one a concurrent delete removed.
     with _lock, secure_io.file_lock(INDEX_FILE):
         items = _load()
@@ -378,7 +280,8 @@ def store(
             _save(items)
         except OSError as exc:
             _delete_keychain(keychain_service, username)
-            # leftover ``str(exc)`` RecursionError used to 500 PUT /api/apps/credentials.
+            # malformed ``str(exc)`` RecursionError can otherwise trigger HTTP
+            # 500 PUT /api/apps/credentials.
             raise api_error("credentials.index_save_failed", error=_as_text(exc))
         if old_user and old_user != username:
             _delete_keychain(keychain_service, old_user)
@@ -569,7 +472,7 @@ def apply_teslamate(username: str, password: str) -> dict:
             if TESLAMATE_HTPASSWD.exists():
                 old = read_bytes_capped(TESLAMATE_HTPASSWD, _HTPASSWD_CAP)
         except OSError as exc:
-            # EFBIG: leftover junk; replace it rather than OOM the request.
+            # EFBIG: stale junk; replace it rather than OOM the request.
             if getattr(exc, "errno", None) != errno.EFBIG:
                 raise api_error(
                     "credentials.teslamate_apply_failed", error=_as_text(exc)[:180]

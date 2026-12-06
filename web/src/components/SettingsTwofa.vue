@@ -327,27 +327,10 @@ onUnmounted(() => {
 .form-grid input[type=password],
 .form-grid input[type=number] { width: 100%; }
 
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
-
-/* Same constraint story as WireGuard's .wg-qr: the scalable SVG has no
-   intrinsic size, so the wrapper fixes one and keeps a light quiet zone. */
-
-.twofa-qr {
-  width: 190px; max-width: 100%; aspect-ratio: 1; margin: 10px 0;
-  padding: 8px; background: #fff; border-radius: 8px; border: 1px solid var(--line);
-}
-
-.twofa-qr :deep(svg) { display: block; width: 100%; height: 100%; }
-
 .twofa-recovery {
   margin: 12px 0; padding: 12px; border-radius: 8px;
   background: color-mix(in srgb, var(--ok) 8%, var(--bg));
   border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent);
-}
-
-.twofa-recovery-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 6px; margin-top: 8px;
 }
 
 .twofa-recovery-grid code { padding: 4px 8px; background: var(--card); border-radius: 5px; border: 1px solid var(--line); user-select: all; }

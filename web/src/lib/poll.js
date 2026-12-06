@@ -110,9 +110,7 @@ export function startVisibleInterval(fn, ms) {
   }
 
   const onVis = () => {
-    // Re-arm from a clean timer either way.  A `visible` event with no `hidden`
-    // before it (a laptop waking up) used to add a catch-up tick on top of the
-    // timer that was still armed.
+    // Re-arm from a clean timer in case `visible` fires after system wake.
     stop()
     if (document.hidden) return
     // Clamped so a clock stepped backwards reads as "just ran", never as a
@@ -126,9 +124,7 @@ export function startVisibleInterval(fn, ms) {
       void tick()
     } else {
       // Shown again within one interval of the last refresh: the data on
-      // screen is no older than it would be had the tab stayed visible, so the
-      // schedule resumes where it was.  A two-second tab switch used to cost
-      // the same burst of requests as a ten-minute absence.
+      // screen is current enough, so the schedule resumes with remaining delay.
       start(Math.max(0, effectiveMs() - since))
     }
   }

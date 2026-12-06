@@ -45,12 +45,10 @@ import LoadFailure from '../components/LoadFailure.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 const byCat = ref({})
-// The page previously rendered nothing at all until the response arrived, and
-// nothing again when the response was empty — indistinguishable from a crash.
+// Gate empty-state copy on `loaded` so initial paint distinguishes loading
+// from an empty module catalog.
 const loaded = ref(false)
-// Refresh used to stay clickable during a load; each extra click bumped the
-// generation and the earlier answers were thrown away — spent requests with
-// no feedback. Disabled while in flight, like every other Refresh button.
+// Disable Refresh while a load is in flight so rapid clicks cannot discard answers.
 const loading = ref(false)
 const loadError = ref('')
 const moduleCount = computed(() =>

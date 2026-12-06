@@ -30,12 +30,13 @@ from hub.errors import CODES, api_error, soft_fail
 from hub.host_address import host_ip, url_host
 from hub.paths import BASE, DOCKER, user_home
 from hub.util import fan_out, read_bytes_capped, read_text_capped, run_capped
+from hub import _safe
 
 TEMPLATES = BASE / "templates"
 
 
 def _default_services_root() -> Path:
-    """Services tree under ``~/Services``.  ``Path.home()`` leftover must not 500 import."""
+    """Services tree under ``~/Services``. ``Path.home()`` stale must not 500 import."""
     home = user_home()
     return (home / "Services") if home is not None else Path("/var/empty/serverhub-services")
 
@@ -44,11 +45,11 @@ SERVICES_ROOT = _default_services_root()
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 #: CPython's angle-repr shape — a raw heap address, never catalog data.
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
-#: Leftover multi-MB ``*.yml`` used to OOM GET /api/catalog.
+#: Multi-MB ``*.yml`` can otherwise OOM GET /api/catalog.
 _TEMPLATE_CAP = 64 * 1024
-#: Port scan only needs the compose ports block, not a leftover multi-MB file.
+#: Port scan only needs the compose ports block, not a multi-MB file.
 _COMPOSE_SCAN_CAP = 256 * 1024
-#: Leftover huge ``.GlobalPreferences.plist`` used to OOM host_languages().
+#: Huge ``.GlobalPreferences.plist`` can otherwise OOM host_languages().
 _PREFS_CAP = 256 * 1024
 
 # Catalog-owned error codes.  Registered here (rather than inlined in
@@ -166,71 +167,27 @@ CATEGORIES = [
 ]
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` a leftover ``__class__``-property bomb cannot 500 through.
-
-    The hub.jobs / hub.auth rule: CPython's ``isinstance`` reads the operand's
-    ``__class__`` whenever the real-type fast check misses, so a value whose
-    ``__class__`` is a raising property detonates a bare ``isinstance`` gate.
-    ``catalog_overview`` merges the *native* catalog's rows — another module's
-    payload — into GET /api/catalog, and the row filter's bare
-    ``_isinst(a, dict)`` ran before ``_jsonable`` could launder anything: a
-    single poisoned row raised straight out of the store overview instead of
-    being dropped while its siblings (and the whole docker half) survived.
-    A lying ``__class__`` (answers ``dict``) is not an error and still reports
-    its claim; ``_jsonable`` then copies it through the C-level storage.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage layout is this type.
-
-    ``type(value)`` reads the C-level type slot, which a lying ``__class__``
-    property cannot swap.  Fail-closed like ``_isinst``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_real = _safe.safe_real
 
 
-def _str_text(value):
-    """Exact text of *really-str* storage, or ``None`` for an impostor."""
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_str_text = _safe.str_text
 
 
-def _decode_or_none(value):
-    """Both bases, real layout first-come — or ``None`` for a total liar."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return None
+_decode_or_none = _safe.decode_bytes_or_none
 
 
 def _plain_str(value, default: str = "") -> str:
-    """JSON-safe string. YAML leftover ``.inf`` / ``\\ud800`` used to 500 the store.
+    """JSON-safe string. YAML malformed ``.inf`` / ``\\ud800`` can otherwise trigger
+    HTTP 500 the store.
 
     catalog14: a lying ``__class__`` no longer wipes honest storage at the
     wrong rank, a BaseException-shaped bomb no longer sails past
     ``except Exception``, and the free-text coercion arm no longer serves
     a default ``object.__repr__`` heap address.
+    
     """
     if _isinst(value, (bytes, bytearray)):
         decoded = _decode_or_none(value)
@@ -308,49 +265,11 @@ def _plain_str(value, default: str = "") -> str:
     return default if _ADDR_REPR_RE.search(text) else text
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; junk reads as failure.
-
-    This module does not own ``run_capped`` (tests and tooling patch it —
-    the docker_cli / native_catalog ``_rc_int`` rule).  Install and
-    uninstall compare the *rc* slot inside broad try blocks, so a leftover
-    rc-subclass ``__eq__`` bomb never 500'd — but it *lied*: on install the
-    bomb detonated the ``rc != 0`` probe and rolled back a compose stack
-    that had just come up cleanly, and on uninstall it detonated
-    ``rc == 0`` and misfiled a clean ``down`` as a failure.  ``-255`` is no
-    honest exit status and is distinct from the ``-1`` timeout / not-found
-    sentinel, so junk can never be misread as a vanished CLI or success.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        value = int.__index__(rc) if _isinst(rc, int) else int(rc)
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def _safe_host_ip() -> str:
-    """The panel's advertised address, laundered to an exact str.
-
-    This module does not own ``host_ip`` (tests and tooling patch it — the
-    docker_cli / native_catalog seam rule), and three consumers read it raw:
-    the url-hint fallback's f-string in ``_build_listing``, ``auto_var_values``
-    (whose values ``_expand_auto`` calls ``.replace`` on for every template
-    default that carries a ``{{...}}``), and install's own HOST_IP injection.
-    A leftover provider that raises — or answers bytes, ``None``, or a
-    ``__str__``/``__format__`` bomb — used to 500 GET /api/catalog/templates
-    and POST /api/catalog/{id}/install outright, and silently emptied the
-    docker half of GET /api/catalog through catalog_overview's fallback.
-    Junk degrades to "" (the same "no address" the honest probe can answer);
-    a genuine address passes byte-for-byte.  The shape gate is str/bytes
-    only: an address is never any other type, and the generic ``str(value)``
-    tail of ``_plain_str`` would render an arbitrary object's *repr* into
-    url hints and compose variables as if it were a host.
-    """
+    """The panel's advertised address, laundered to an exact str."""
     try:
         host = host_ip()
     except _CONTROL_FLOW:
@@ -362,25 +281,18 @@ def _safe_host_ip() -> str:
     return ""
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
 def _plain_str_list(raw) -> list[str]:
     if _isinst(raw, list):
         try:
             # Base copy first: a lying ``__class__`` claiming list is not
-            # actually iterable, so the loop below used to TypeError on it.
+            # actually iterable, so the loop below can otherwise TypeError on
+            # it.
             items = list(raw)
         except _CONTROL_FLOW:
             raise
@@ -388,10 +300,10 @@ def _plain_str_list(raw) -> list[str]:
             return []
     else:
         try:
-            # ``raw in (None, "", False)`` runs the scalar's own ``__eq__``:
-            # a leftover whose ``__eq__`` raises used to detonate this
-            # emptiness probe itself instead of degrading through
-            # _plain_str like every other junk scalar.
+            # ``raw in (None, "", False)`` runs the scalar's own ``__eq__``: a
+            # malformed whose ``__eq__`` raises can otherwise detonate this
+            # emptiness probe itself instead of degrading through _plain_str
+            # like every other junk scalar.
             if raw in (None, "", False):
                 return []
         except _CONTROL_FLOW:
@@ -426,7 +338,7 @@ def _plain_ports(raw) -> list:
             if type(port) is not int:
                 try:
                     # Base coercion to an exact int: a subclass ``__str__``
-                    # bomb used to blow the digit-cap probe below (only
+                    # bomb can otherwise blow the digit-cap probe below (only
                     # ValueError was caught).
                     port = int.__index__(port)
                 except _CONTROL_FLOW:
@@ -434,11 +346,11 @@ def _plain_ports(raw) -> list:
                 except BaseException:
                     continue
             # YAML hex/octal ints dodge CPython's int(str) digit cap, so a
-            # leftover ``ports: [0xfff…]`` arrives as a >4300-digit int that
+            # malformed ``ports: [0xfff…]`` arrives as a >4300-digit int that
             # renders nowhere: ``str(port_spec)`` in the url_hint fallback and
-            # Starlette's json.dumps both ValueError on it — 500ing
-            # GET /api/catalog/templates (and silently emptying the docker
-            # half of GET /api/catalog) after the parse already succeeded.
+            # Starlette's json.dumps both ValueError on it — 500ing GET
+            # /api/catalog/templates (and silently emptying the docker half of
+            # GET /api/catalog) after the parse already succeeded.
             try:
                 str(port)
             except ValueError:
@@ -448,8 +360,8 @@ def _plain_ports(raw) -> list:
             if _isinst(port, float):
                 if type(port) is not float:
                     try:
-                        # Base coercion: a subclass ``__eq__`` bomb used to
-                        # blow the NaN/inf probes below.
+                        # Base coercion: a subclass ``__eq__`` bomb can
+                        # otherwise blow the NaN/inf probes below.
                         port = float.__float__(port)
                     except _CONTROL_FLOW:
                         raise
@@ -479,14 +391,7 @@ def _rand_password(n: int = 16) -> str:
 
 
 def host_timezone() -> str:
-    """The host's IANA timezone, e.g. ``Europe/Berlin``.
-
-    Containers do not inherit the host clock's zone; without an explicit TZ they
-    run on UTC and every timestamp a user sees in Jellyfin, Paperless or
-    qBittorrent is offset from the machine those apps run on.  Templates used to
-    hardcode the author's own zone, which is wrong for everyone else, so they
-    ask for this instead and each install picks up whatever the host is set to.
-    """
+    """The host's IANA timezone, e.g. ``Europe/Berlin``."""
     try:
         target = os.readlink("/etc/localtime")
     except OSError:
@@ -503,7 +408,7 @@ def host_timezone() -> str:
 # directly avoids a `defaults read` subprocess on a path that runs for every
 # variable of every template on every catalog listing.
 def _default_global_prefs() -> Path:
-    """``Path.home()`` leftover used to 500 import of catalog."""
+    """``Path.home()`` stale can otherwise trigger HTTP 500 import of catalog."""
     home = user_home()
     if home is None:
         return Path("/var/empty/serverhub-global-prefs")
@@ -562,7 +467,7 @@ def host_languages() -> tuple[str, ...]:
         return cached[1]
     try:
         # read_bytes_capped, not a bare open(): stat() answers fine for a
-        # leftover FIFO occupying .GlobalPreferences.plist, and the plain open
+        # stale FIFO occupying .GlobalPreferences.plist, and the plain open
         # that followed parked until a writer appeared — hanging GET
         # /api/catalog (the store overview reads the host languages) forever.
         # The capped reader opens O_NONBLOCK, refuses non-regular files, and
@@ -575,11 +480,13 @@ def host_languages() -> tuple[str, ...]:
     except BaseException:
         raw = []
     if not _isinst(raw, list):
-        # A scalar leftover used to raise on `for tag in 3` and 500 the store.
+        # A scalar malformed can otherwise raise on `for tag in 3` and 500 the
+        # store.
         raw = []
     seen: list[str] = []
     for tag in raw:
-        # leftover RecursionError on ``str(tag)`` used to 500 GET /api/catalog.
+        # malformed RecursionError on ``str(tag)`` can otherwise trigger HTTP
+        # 500 GET /api/catalog.
         key = _normalise_lang(_plain_str(tag))
         if key in _LANG_CODES and key not in seen:
             seen.append(key)
@@ -616,7 +523,7 @@ def auto_var_values() -> dict[str, str]:
     Every value is laundered through ``_plain_str``: ``_expand_auto`` calls
     ``val.replace`` on each of them for every template default carrying a
     ``{{...}}``, inside ``_parse_template`` — whose only guard in
-    ``_build_listing`` is ``except OSError``.  A leftover host seam answering
+    ``_build_listing`` is ``except OSError``. A malformed host seam answering
     bytes / ``None`` / a ``__str__`` bomb was an AttributeError there, a raw
     500 on GET /api/catalog/templates and POST /api/catalog/{id}/install.
     """
@@ -662,9 +569,7 @@ def _parse_template(path: Path) -> tuple[dict, str]:
         except (
             yaml.YAMLError, RecursionError, TypeError, ValueError, AttributeError, KeyError,
         ):
-            # RecursionError: leftover deeply-nested front matter is not YAMLError.
-            # TypeError/ValueError/AttributeError/KeyError: leftover ``!!timestamp .inf``,
-            # ``2026-13-01``, a 5000-digit int, or ``!!bool 2`` are not YAMLError.
+            # RecursionError: deeply-nested front matter is not YAMLError.
             loaded = {}
         if _isinst(loaded, dict):
             meta.update(loaded)
@@ -684,9 +589,8 @@ def _parse_template(path: Path) -> tuple[dict, str]:
             name = _plain_str(v.get("name"))
             if not name:
                 continue
-            # Keep __RANDOM__ literal until install time (never mint secrets on list).
-            # Always _plain_str: leftover YAML ``"\\ud800"`` is a str and used to
-            # skip the inf-only branch, then 500 GET /api/catalog.
+            # Keep __RANDOM__ literal until install time (never mint secrets
+            # on list).
             default = _plain_str(v.get("default", ""))
             label = _plain_str(v.get("label")) or name
             help_text = _plain_str(v.get("help"))
@@ -753,17 +657,7 @@ _list_generation = 0
 
 
 def _sig_int(value) -> int:
-    """A stat number the signature f-string can render, or 0.
-
-    ``int(...)`` with a try only guards *conversions*: a leftover FUSE/SMB
-    ``st_size`` that is already a >4300-digit int passed through untouched,
-    and CPython's int->str digit limit then ValueError'd the ``f"{...}"``
-    below — outside the ``except OSError`` — 500ing GET /api/catalog and
-    /api/catalog/templates before a single template was parsed.  ``float()``
-    rejects anything beyond float range, the same junk test
-    files_svc._finite_int and logs_svc._stat_size apply to their stat
-    numbers.
-    """
+    """A stat number the signature f-string can render, or 0."""
     try:
         value = int(value)
         float(value)
@@ -822,14 +716,7 @@ def _cache_store(now: float, sig: str, items: list, generation: int) -> list:
 
 
 def invalidate_listing() -> None:
-    """Drop the template listing after an install, uninstall or remote sync.
-
-    Public, and the only supported way to do it.  Four call sites used to
-    assign ``_list_cache["t"] = 0`` directly and one of them reached in from
-    ``catalog_remote`` -- so renaming this cache would have turned invalidation
-    into a silent no-op and left an uninstalled app showing as installed.  It
-    also gives the generation counter one place to be bumped.
-    """
+    """Drop the template listing after an install, uninstall or remote sync."""
     global _list_generation
     with _list_lock:
         _list_generation += 1
@@ -896,7 +783,8 @@ def _build_listing(now: float, sig: str) -> list:
     files = [by_id[k] for k in sorted(by_id)]
     for p in files:
         try:
-            # glob-then-read raced: a vanished override used to 500 the store.
+            # glob-then-read raced: a vanished override can otherwise trigger
+            # HTTP 500 the store.
             meta, _ = _parse_template(p)
         except OSError:
             continue
@@ -960,10 +848,7 @@ def _build_listing(now: float, sig: str) -> list:
             except BaseException:
                 url_hint = ""
         if not url_hint and meta.get("ports"):
-            # first numeric web-ish port as fallback.  _safe_host_ip, not the
-            # raw seam: a leftover host bomb used to detonate the f-string
-            # below — a raw 500 on GET /api/catalog/templates after every
-            # template had already parsed cleanly.
+            # first numeric web-ish port as fallback.
             hip = _safe_host_ip()
             for port_spec in meta.get("ports") if _isinst(meta.get("ports"), list) else []:
                 ps = str(port_spec).split("/")[0]
@@ -972,11 +857,11 @@ def _build_listing(now: float, sig: str) -> list:
                     break
         path_out = None
         if dest is not None:
-            # Through _plain_str: a leftover front-matter id carrying a lone
+            # Through _plain_str: a malformed front-matter id carrying a lone
             # surrogate (or a Services tree named with surrogateescape bytes)
             # kept the raw str here while every other field was cleaned, and
-            # Starlette's UTF-8 encode then 500'd GET /api/catalog and
-            # /api/catalog/templates.
+            # Starlette's UTF-8 encode then would otherwise trigger HTTP 500
+            # on GET /api/catalog and /api/catalog/templates.
             path_out = _plain_str(str(dest)) if _exists(dest) else None
             path_out = path_out or None
         items.append({
@@ -1041,15 +926,7 @@ def catalog_overview() -> dict:
     )
     docker = [d for d in docker if _isinst(d, dict)]
     # Laundered through _jsonable: the native listing is another module's
-    # payload and it is merged into this response verbatim.  A dict-subclass
-    # row whose ``.get`` bombs (or a value ``__bool__``/``__eq__``/``__str__``
-    # bomb reached by the installed filter and the sort key below), a
-    # >4300-digit int, raw bytes, or a lone-surrogate name all used to 500
-    # GET /api/catalog — either right here or later in Starlette's encoder.
-    # _isinst, not a bare isinstance: the row filter runs *before* _jsonable
-    # can launder anything, so a leftover row whose ``__class__`` is a raising
-    # property detonated this gate itself (the jobs/auth rule) — one poisoned
-    # row 500'd the whole store overview instead of costing only itself.
+    # payload and it is merged into this response verbatim.
     native = [
         row for row in (_jsonable(a) for a in native if _isinst(a, dict))
         if _isinst(row, dict)
@@ -1080,8 +957,9 @@ def catalog_overview() -> dict:
     )
     by_cat: dict[str, int] = {}
     for t in templates:
-        # A list leftover in category/kind used to raise on `by_cat[c]`
-        # and 500 the store after the row filter already accepted the dict.
+        # A list malformed value in category/kind can otherwise raise on
+        # `by_cat[c]` and 500 the store after the row filter already accepted
+        # the dict.
         c = t.get("category")
         c = c if _isinst(c, str) and c else "other"
         by_cat[c] = by_cat.get(c, 0) + 1
@@ -1167,8 +1045,7 @@ def _suggest_url(meta: dict, values: dict) -> str | None:
     if not _isinst(tpl, str) or not tpl:
         return None
     # _safe_host_ip, not the raw seam: this fallback fires exactly when the
-    # laundered HOST_IP came up empty — i.e. when the provider is already
-    # suspect — and junk here used to TypeError ``tpl.replace`` below.
+    # laundered HOST_IP came up empty — i.e.
     host = _plain_str(values.get("HOST_IP")).strip() or _safe_host_ip()
     port = _plain_str(values.get("HOST_PORT") or values.get("WEB_PORT"))
     # The URL's host part needs an IPv6 address in brackets; HOST_IP itself
@@ -1177,7 +1054,8 @@ def _suggest_url(meta: dict, values: dict) -> str | None:
     out = out.replace("{{HOST_IP}}", host).replace("{{HOST_PORT}}", port)
     out = out.replace("{{WEB_PORT}}", _plain_str(values.get("WEB_PORT") or port))
     for k, v in values.items():
-        # leftover RecursionError on ``str(var)`` used to 500 POST install.
+        # malformed RecursionError on ``str(var)`` can otherwise trigger HTTP
+        # 500 POST install.
         out = out.replace("{{" + _plain_str(k) + "}}", _plain_str(v))
     cleaned = _plain_str(out)
     return cleaned or None
@@ -1506,9 +1384,10 @@ def _install_compose_template(
                 # default, so expand their input too rather than writing it literally.
                 values[name] = _expand_auto(str(variables[name]))
             elif _is_port_var(name) and (raw_default not in (None, "") or v.get("required", True)):
-                # Covers both "default is taken" and "template declares no default at
-                # all", which previously failed as a missing required variable even
-                # though the panel is perfectly able to pick a port.
+                # Covers both "default is taken" and "template declares no
+                # default at all", which without this guard failed as a
+                # missing required variable even though the panel is perfectly
+                # able to pick a port.
                 values[name] = resolve_port(name, raw_default or 0, explicit=False)
             elif raw_default == "__RANDOM__":
                 values[name] = _rand_password(16)
@@ -1549,8 +1428,9 @@ def _install_compose_template(
     values.setdefault("TZ", host_timezone())
     values.setdefault("OCR_LANG", host_ocr_languages())
     values.setdefault("UI_LANGS", host_ui_languages())
-    # Leftover ``\ud800`` in a pasted var used to UnicodeEncodeError compose
-    # writes, ``.serverhub-vars.json``, the README, and the install JSON body.
+    # Malformed ``\ud800`` in a pasted var can otherwise UnicodeEncodeError
+    # compose writes, ``.serverhub-vars.json``, the README, and the install
+    # JSON body.
     values = {_plain_str(k): _plain_str(v) for k, v in values.items()}
 
     rendered = render_template(body, values) if VAR_RE.search(body) else body
@@ -1581,9 +1461,9 @@ def _install_compose_template(
         # write_text()+chmod() leaves a umask window; O_EXCL so a lost
         # exists() race cannot O_TRUNC an operator-edited compose.
         if not secure_io.create_secret_text(dest, rendered):
-            # Not through the rollback below: the compose file, directory
-            # and stack row belong to the install that won, and rolling
-            # back used to rmtree them and unregister its stack.
+            # Not through the rollback below: the compose file, directory and
+            # stack row belong to the install that won, and rolling back can
+            # otherwise rmtree them and unregister its stack.
             raise _LostCreateRace
         (dest_dir / "data").mkdir(exist_ok=True)
         # extra dirs often used
@@ -1595,14 +1475,7 @@ def _install_compose_template(
             if not _isinst(bf, dict) or not bf.get("path"):
                 continue
             # _plain_str, not bare str(): bootstrap_files is the one block of
-            # front matter _parse_template leaves raw.  A leftover hex-huge
-            # YAML int in ``path`` (or ``content``) is a >4300-digit int whose
-            # ``str()`` is the digit-cap ValueError, and a lone ``"\ud800"``
-            # UnicodeEncodeError'd the write — either escaped this loop's
-            # OSError guard and failed the *whole* install through the broad
-            # rollback, discarding the operator's filled-in variables and
-            # minted passwords over one junk entry.  Unrenderable entries are
-            # dropped; the rest of the install proceeds.
+            # front matter _parse_template leaves raw.
             rel = _plain_str(bf["path"]).lstrip("/")
             if not rel or ".." in rel:
                 continue
@@ -1610,7 +1483,7 @@ def _install_compose_template(
             try:
                 fp.parent.mkdir(parents=True, exist_ok=True)
             except OSError:
-                # A leftover file occupying the parent path blocks this one
+                # A stale file occupying the parent path blocks this one
                 # bootstrap file, not the install.
                 continue
             content = _plain_str(bf.get("content") or "")
@@ -1630,8 +1503,8 @@ def _install_compose_template(
             except OSError:
                 pass
         vars_file = dest_dir / ".serverhub-vars.json"
-        # Leftover HOST_IP inf / TZ dates / ``\\ud800`` used to TypeError
-        # json.dumps or leak Infinity into the install JSON body.
+        # Malformed HOST_IP inf / TZ dates / ``\\ud800`` can otherwise
+        # TypeError json.dumps or leak Infinity into the install JSON body.
         values = {
             _plain_str(k): _plain_str(v) for k, v in values.items()
         }
@@ -1683,15 +1556,15 @@ def _install_compose_template(
         try:
             # replace_bytes, not a bare write_text(): install never removes a
             # pre-existing ~/Services/<id>/ (it may hold user data), so a
-            # leftover FIFO occupying README.serverhub.md in a pre-seeded
+            # stale FIFO occupying README.serverhub.md in a pre-seeded
             # directory reached the plain open — which parks until a reader
             # appears — hanging POST /api/catalog/{id}/install forever after
-            # the compose file and stack registration had already landed.
-            # The tmp+os.replace write never opens the squatting node and
-            # atomically swaps the FIFO out.  A leftover non-empty
-            # *directory* by that name still refuses os.replace as OSError:
-            # the README is advisory documentation, so it costs only itself
-            # (the bootstrap_files convention above), never the install the
+            # the compose file and stack registration had already landed. The
+            # tmp+os.replace write never opens the squatting node and
+            # atomically swaps the FIFO out. A stale non-empty *directory* by
+            # that name still refuses os.replace as OSError: the README is
+            # advisory documentation, so it costs only itself (the
+            # bootstrap_files convention above), never the install the
             # operator's variables and minted passwords are riding on.
             secure_io.replace_bytes(
                 dest_dir / "README.serverhub.md",
@@ -1727,28 +1600,21 @@ def _install_compose_template(
             env=env,
             cap=4000,
         )
-        # _rc_int: a leftover rc bomb used to detonate ``rc != 0`` inside
-        # the broad try below and roll back a stack that had just come up
-        # cleanly; junk reads -255, never the -1 vanished-CLI sentinel.
+        # _rc_int: a malformed rc bomb can otherwise detonate ``rc != 0``
+        # inside the broad try below and roll back a stack that had just come
+        # up cleanly; junk reads -255, never the -1 vanished-CLI sentinel.
         rc = _rc_int(rc)
         msg = (_plain_str(msg) or f"exit {rc}").strip()
         if rc != 0:
             # A docker CLI that vanished between the _exists() gate above and
             # this spawn leaves run_capped's exact ``(-1, "not found")``
             # sentinel — the same docker-unreachable state as a stopped
-            # engine, and it used to fall through to _InstallFailed: a full
-            # rollback (discarding the operator's filled-in variables and
-            # generated passwords) reported as an uncoded two-word
-            # ``message: "not found"`` the SPA cannot translate.
+            # engine, and it can otherwise fall through to _InstallFailed: a
+            # full rollback (discarding the operator's filled-in variables and
+            # generated passwords) reported as an uncoded two-word ``message:
+            # "not found"`` the SPA cannot translate.
             unreachable = looks_engine_down(msg) or (
                 # FileNotFoundError spawn collapses to ``(-1, "not found")``.
-                # ``cli_on_disk()`` used to also be required so a vanished
-                # compose cwd was not misread as a vanished binary — but a
-                # runner that still has ``docker`` on disk then skipped the
-                # keep-the-stack engine_down path and rolled the install back
-                # (catalog4/6 leftover HTTP).  The forced ``engine_up``
-                # probe below still refuses to classify while the engine is
-                # actually up.
                 rc == -1 and looks_cli_vanished(msg)
             )
             if unreachable and not engine_up(force=True):
@@ -1896,8 +1762,8 @@ def uninstall_template(
         rc, text = run_capped(
             args, cwd=str(dest_dir), timeout=300, env=env, cap=4000,
         )
-        # _rc_int: a leftover rc bomb (or a >4300-digit rc ValueError-ing
-        # the f-string) used to misfile a clean ``down`` as a failure
+        # _rc_int: a malformed rc bomb (or a >4300-digit rc ValueError-ing the
+        # f-string) can otherwise misfile a clean ``down`` as a failure
         # through the except arm below; junk reads -255, honestly failed.
         rc = _rc_int(rc)
         logs.append((_plain_str(text) or f"down exit {rc}").strip())
@@ -1911,11 +1777,11 @@ def uninstall_template(
     joined = "\n".join(logs)
     if (
         not down_ok
-        # The vanished-CLI sentinel is the same did-nothing state as a
-        # stopped engine: classify it even when ``docker`` is still on disk
-        # (GitHub CI leftover HTTP), then confirm with a forced engine_up
-        # probe so a genuine CLI "not found" while the engine is up keeps
-        # the ordinary uninstall path.
+        # The vanished-CLI sentinel is the same did-nothing state as a stopped
+        # engine: classify it even when ``docker`` is still on disk (GitHub CI
+        # malformed HTTP), then confirm with a forced engine_up probe so a
+        # genuine CLI "not found" while the engine is up keeps the ordinary
+        # uninstall path.
         and (
             looks_engine_down(joined)
             or looks_cli_vanished(joined)
@@ -1924,16 +1790,6 @@ def uninstall_template(
     ):
         # ``down`` did nothing: the containers, networks and volumes this
         # uninstall promises to remove still exist inside the stopped engine.
-        # Proceeding used to rmtree the compose directory anyway and then --
-        # because ``ok`` falls back to "the compose file is gone" -- report a
-        # *successful* uninstall that had removed only the files, leaving
-        # orphaned containers to restart against a deleted tree when the
-        # engine came back.  Refuse with the coded 503 instead; the operator
-        # retries once the engine is running.  A docker CLI that vanished
-        # before the spawn (run_capped's exact ``"not found"`` sentinel) is
-        # the same did-nothing state and used to take the destructive path
-        # too, reporting the fake success.  Probe forced, failure path only,
-        # same convention as the rest of this sweep.
         raise api_error("container.engine_down")
 
     removed_path = False

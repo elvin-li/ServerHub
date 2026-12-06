@@ -5,6 +5,7 @@ module builds fixed argv for Apple tools, and every operation is verified by a
 fresh read. No API caller can submit a command, launchd label, or executable.
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -44,7 +45,7 @@ _NAME_RE = re.compile(r"^[^/\\\x00-\x1f\x7f]{1,64}$")
 
 
 def _safe_resolve(path: Path) -> Path:
-    """``Path.resolve`` leftover symlink loops raise RuntimeError, not OSError."""
+    """``Path.resolve`` stale symlink loops raise RuntimeError, not OSError."""
     try:
         return path.resolve()
     except (OSError, RuntimeError, ValueError):
@@ -59,7 +60,7 @@ _SYSTEM_ROOTS = tuple(
     )
 )
 def _home_sensitive_roots() -> tuple[Path, ...]:
-    """Skip leftover HOME unset/NUL instead of failing the shares import."""
+    """Skip malformed HOME unset/NUL instead of failing the shares import."""
     home = user_home()
     if home is None:
         return ()
@@ -87,109 +88,17 @@ class ShareValidationError(ValueError):
         self.code = code
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``_plain_result``'s dict gate 500'd every
-    share mutation one line ahead of the laundering built to absorb junk
-    shapes.  A real subclass still matches through the C-level type check;
-    only a value that cannot answer what it is takes the non-matching
-    branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 def _as_text(value) -> str:
-    """``sharing`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 GET /api/shares."""
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode (the brew6 rule): a leftover bytes-subclass
-        # whose bound ``.decode`` raises used to escape list_smb_shares'
-        # parse guards and 500 GET /api/shares/acl through the share gate.
-        # In a try (the modules9 / share_acl_svc rule): a *lying*
-        # ``__class__`` claiming bytes passes the gate but is no bytes
-        # underneath, and the descriptor's TypeError used to 500 the share
-        # mutations out of _admin_failure's message read — it falls through
-        # to the str() probe so a legible impostor still renders.
-        base = bytes if _isa(value, bytes) else bytearray
-        try:
-            value = base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    if value is None:
-        return ""
-    if type(value) is not str:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    # Unbound base encode (the modules6 rule the sibling services follow):
-    # ``str()`` of a subclass whose ``__str__`` answers *self* skips
-    # CPython's exact-str copy, so the old bound ``value.encode(...)`` ran
-    # the subclass override — a leftover encode bomb 500'd the same routes.
-    try:
-        return bytes.decode(str.encode(value, "utf-8", "replace"), "utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+    return _safe.as_text(value, allow_default_repr=True)
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False)."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; junk reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it — the
-    health9 / host_address / docker10 ``_rc_int`` rule), and every listing
-    probe compared the *rc* slot raw.  An rc-subclass whose ``__eq__`` /
-    ``__ne__`` raises detonated ``rc == 0`` in ``list_smb_shares`` — a raw
-    500 on every share mutation through ``_find_share`` — and ``rc != 0``
-    in ``time_machine_records`` rode ``list_smb_shares``'s unguarded merge
-    the same way.  ``-255`` is no honest exit status and is distinct from
-    the ``-1`` spawn-failure sentinel, so junk can never be misread as
-    success, a timeout, or a vanished CLI.
-    """
-    try:
-        if _isa(rc, bool):
-            return int(rc)
-        # Unbound base coercion: a subclass ``__index__``/``__int__`` bomb
-        # cannot fire, and a lying-``__class__`` impostor TypeErrors here
-        # instead of passing the gate (the modules5 unbound convention).
-        value = int.__index__(rc) if _isa(rc, int) else int(rc)
-        # Digit-cap probe: past CPython's int->str cap the status cannot be
-        # rendered by any log line or JSON encoder — junk, reads as failure.
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def _str_keyed(plain: dict) -> dict:
@@ -228,23 +137,13 @@ def _str_keyed(plain: dict) -> dict:
 
 
 def _plain_result(result) -> dict:
-    """A privileged-helper result as a plain dict with a real bool ``ok``.
-
-    A leftover dict-*subclass* result from run_admin / run_admin_sequence
-    (the jobs/metrics row-bomb class: passes an isinstance gate, then
-    ``.get()`` raises) used to 500 every share mutation right out of
-    ``if not result.get("ok")``, and a ``__bool__``-bomb ``ok`` value blew
-    the same read.  ``dict()`` copies through the C-level storage, so an
-    overridden method cannot fire; junk shapes degrade to the coded failure.
-    _isa, not a bare isinstance: a ``__class__``-property bomb detonated
-    the gate itself before the non-dict branch could answer.
-    """
+    """A privileged-helper result as a plain dict with a real bool ``ok``."""
     if _isa(result, dict):
         try:
-            # _str_keyed after the copy: a hash-shadowing ``ok`` key kept
-            # its raising ``__eq__`` through ``dict()`` and detonated the
-            # very next ``plain.get("ok")`` probe — a raw 500 on every
-            # share mutation out of the laundering built to absorb junk.
+            # _str_keyed after the copy: a hash-shadowing ``ok`` key kept its
+            # raising ``__eq__`` through ``dict()`` and would fail on the very
+            # next ``plain.get("ok")`` probe — a raw 500 on every share
+            # mutation out of the laundering built to absorb junk.
             plain = _str_keyed(dict(result))
         except _CONTROL_FLOW:
             raise
@@ -322,15 +221,7 @@ def _flag(value: object) -> bool:
 
 
 def _int_capped(digits: str):
-    """``json.loads`` *parse_int* hook that survives >4300-digit literals.
-
-    CPython's int(str) digit cap makes the decoder itself raise ValueError —
-    not JSONDecodeError — on a leftover huge number, so one poisoned field in
-    ``sharing -l -f json`` used to wipe the *whole* SMB listing: the page and
-    the ACL share gate silently lost every share and update/remove answered a
-    404 lie.  A number past the cap cannot be rendered by any JSON encoder
-    anyway, so it loads as None (the docker_cli.parse_int_capped drop).
-    """
+    """``json.loads`` *parse_int* hook that survives >4300-digit literals."""
     try:
         return int(digits)
     except ValueError:
@@ -341,8 +232,8 @@ def _json_shares(output: str) -> list[dict]:
     try:
         parsed = safe_json_loads(output, parse_int=_int_capped)
     except (TypeError, ValueError, RecursionError) as e:
-        # RecursionError: leftover deeply-nested ``sharing -l -f json`` is
-        # not ValueError; GET /api/shares used to 500.
+        # RecursionError: deeply-nested ``sharing -l -f json`` is not
+        # ValueError; GET /api/shares can otherwise trigger HTTP 500.
         raise ValueError("sharing JSON is not an object") from e
     if not _isa(parsed, dict):
         raise ValueError("sharing JSON is not an object")
@@ -401,14 +292,14 @@ _GB = 1_000_000_000  # decimal, matching how macOS reports disk sizes
 def _plist_first(record: dict, key: str) -> str | None:
     """First value of a dscl plist attribute (they are always string arrays).
 
-    A str() probe, not an ``_isa(str)`` gate: a numeric leftover record
-    id must keep behaving as its string form.  XML plists load
+    A str() probe, not an ``_isa(str)`` gate: a numeric stale record id must
+    keep behaving as its string form. XML plists load
     ``<integer>0x…</integer>`` with ``int(x, 16)`` — exempt from CPython's
-    int(str) digit cap — so a >4300-digit *already-int* leftover reached the
+    int(str) digit cap — so a >4300-digit *already-int* malformed reached the
     bare ``str()`` here, whose digit-cap ValueError escaped the whole record
     loop: every share's Time Machine attributes were wiped (the live reader
-    swallows Exception into ``{}``) and leftover dscl-dump callers got an
-    untyped raise.  Only the unusable value is dropped; siblings survive.
+    swallows Exception into ``{}``) and malformed dscl-dump callers got an
+    untyped raise. Only the unusable value is dropped; siblings survive.
     """
     values = record.get(key)
     if _isa(values, list) and values:
@@ -425,21 +316,14 @@ def parse_time_machine_records(plist_text: str | bytes) -> dict[str, dict]:
         data = plist_text
     elif _isa(plist_text, str):
         # Unbound str.encode (the modules6 rule ``_as_text`` already follows):
-        # a leftover str-subclass whose ``__str__`` answers *self* would carry
-        # a bound ``encode`` bomb into a bare ``plist_text.encode()``, raising
-        # a non-ValueError past this parser's documented contract; ``replace``
-        # so a lone surrogate cannot UnicodeEncodeError either.
+        # a malformed str-subclass whose ``__str__`` answers *self* would
+        # carry a bound ``encode`` bomb into a bare ``plist_text.encode()``,
+        # raising a non-ValueError past this parser's documented contract;
+        # ``replace`` so a lone surrogate cannot UnicodeEncodeError either.
         data = str.encode(plist_text, "utf-8", "replace")
     else:
         # shares8 sealed the torn-XML ``ExpatError`` leak; this is the same
-        # contract, one shape further out.  A non-text leftover (int / dict /
-        # list, or a value whose ``__class__`` is a raising property so it
-        # answers neither str nor bytes above) reached ``plistlib.loads`` as a
-        # bare TypeError — which is NOT a ValueError, so a caller catching the
-        # documented ``ValueError`` (the sibling ``_json_shares`` / raid_svc /
-        # snapshots_svc rule) would not stop it.  The live reader masks it with
-        # ``except Exception``, so the Shares page stays 200; refusing here as
-        # the coded input error closes the parser's own contract.
+        # contract, one shape further out.
         raise ValueError("SharePoints plist is not text")
     try:
         records = plistlib.loads(data)
@@ -481,8 +365,6 @@ def parse_time_machine_records(plist_text: str | bytes) -> dict[str, dict]:
         except (TypeError, ValueError, OverflowError):
             quota_bytes = 0
         # 0 and absent both mean "no cap" (server-era backupQuota = 0).
-        # A 400-digit leftover used to OverflowError the float division and
-        # drop every share's TM attributes (the reader wraps this parse).
         try:
             quota_gb = round(quota_bytes / _GB) if quota_bytes > 0 else 0
         except (OverflowError, ValueError):
@@ -504,8 +386,8 @@ def time_machine_records() -> dict[str, dict]:
     """
     rc, output, _ = sh([DSCL, "-plist", ".", "-readall", _SHAREPOINTS], timeout=8)
     # _rc_int / _truthy: an rc-subclass ``__ne__`` bomb or a ``__bool__``-bomb
-    # output from a patched/odd ``sh`` used to raise out of this probe and —
-    # through ``list_smb_shares``'s unguarded merge — 500 every share
+    # output from a patched/odd ``sh`` can otherwise raise out of this probe
+    # and — through ``list_smb_shares``'s unguarded merge — 500 every share
     # mutation via ``_find_share``.
     if _rc_int(rc) != 0 or not _truthy(output):
         return {}
@@ -543,16 +425,7 @@ def _plain_tm_records() -> dict:
 
 
 def _tm_record_uuid(record: str) -> str | None:
-    """*record*'s existing backup-set UUID, None when unreadable.
-
-    The old bare ``(time_machine_records().get(record) or {}).get("uuid")``
-    chain detonated three ways on a poisoned provider — the ``.get(record)``
-    hash probe on a shadow key, the ``or`` truthiness on a ``__bool__``-bomb
-    record, and the bound ``.get("uuid")`` on a dict-subclass / dict-liar
-    record — each a raw 500 on PUT /api/shares/smb/{record} with Time
-    Machine enabled.  A junk record just means "no known UUID", so enabling
-    mints a fresh one, which the fresh-read verification then confirms.
-    """
+    """*record*'s existing backup-set UUID, None when unreadable."""
     tm = _plain_tm_records().get(record)
     if not _isa(tm, dict):
         return None
@@ -565,11 +438,10 @@ def _tm_record_uuid(record: str) -> str | None:
         raise
     except BaseException:
         return None
-    # _as_text, not the raw value: ``_time_machine_commands`` decides
-    # "mint or keep" from this value's truthiness, and a ``__bool__``-bomb
-    # UUID used to detonate that read.  A legible leftover still reads as
-    # "a UUID exists", so a junk shape cannot rotate a share's backup-set
-    # identity.
+    # _as_text, not the raw value: ``_time_machine_commands`` decides "mint or
+    # keep" from this value's truthiness, and a ``__bool__``-bomb UUID can
+    # otherwise detonate that read. A legible malformed still reads as "a UUID
+    # exists", so a junk shape cannot rotate a share's backup-set identity.
     return _as_text(raw) or None
 
 
@@ -616,8 +488,9 @@ def _dns_sd_advertised(service_type: str, *, wait: float = 2.5) -> bool | None:
             start_new_session=True,
         )
     except (OSError, ValueError, TypeError):
-        # Leftover ``\\ud800`` env UnicodeEncodeError is ValueError, not OSError;
-        # GET /api/shares used to 500 the Bonjour browse.
+        # Malformed ``\\ud800`` env UnicodeEncodeError is ValueError, not
+        # OSError; GET /api/shares can otherwise trigger HTTP 500 the Bonjour
+        # browse.
         return None
     if proc.stdout is None:
         try:
@@ -629,10 +502,8 @@ def _dns_sd_advertised(service_type: str, *, wait: float = 2.5) -> bool | None:
     found = threading.Event()
 
     def _scan():
-        # Reader thread because the pipe read blocks and dns-sd never exits
-        # on its own; the main thread waits on the event with a deadline.
-        # ``for line in stdout`` buffered a whole line — a leftover huge
-        # instance name RSS-bombed GET /api/shares for the browse window.
+        # Reader thread because the pipe read blocks and dns-sd never exits on
+        # its own; the main thread waits on the event with a deadline.
         try:
             for line in iter_capped_lines(proc.stdout, 4096):
                 if dns_sd_instances(line):
@@ -704,10 +575,10 @@ def time_machine_status(shares: list[dict] | None = None) -> dict:
             shares = []
     # Guarded unbound walk with per-row reads: this runs *after* the
     # ``shares_overview`` fan-out has already absorbed its own failures, so a
-    # leftover listing that passes ``isinstance`` yet refuses iteration — or a
-    # dict-subclass row whose bound ``.get`` raises (the jobs/metrics row-bomb
-    # class) — used to raise here and 500 the whole shares page the fan-out
-    # had just rescued.
+    # malformed listing that passes ``isinstance`` yet refuses iteration — or
+    # a dict-subclass row whose bound ``.get`` raises (the jobs/metrics
+    # row-bomb class) — can otherwise raise here and 500 the whole shares page
+    # the fan-out had just rescued.
     tm_count = 0
     try:
         rows = list.__iter__(shares) if _isa(shares, list) else iter(())
@@ -739,13 +610,14 @@ def _dir_size_mb(path: str) -> float | None:
         if not os.path.isdir(expanded):
             return None
     except (TypeError, ValueError, OSError, RuntimeError):
-        # RuntimeError: leftover HOME unset on a ``~/…`` share path.
-        # ``fan_out`` re-raises, so one row used to 500 GET /api/shares.
+        # RuntimeError: stale HOME unset on a ``~/…`` share path. ``fan_out``
+        # re-raises, so one row can otherwise trigger HTTP 500 GET
+        # /api/shares.
         return None
     rc, output, _ = sh(["/usr/bin/du", "-sm", expanded], timeout=15)
     output = _as_text(output)
-    # _rc_int: an rc-``__ne__`` bomb raised inside the fan_out worker,
-    # which re-raises — one poisoned ``du`` used to wipe the whole sized
+    # _rc_int: an rc-``__ne__`` bomb raised inside the fan_out worker, which
+    # re-raises — one poisoned ``du`` can otherwise wipe the whole sized
     # listing where the row should just lose its size column.
     if _rc_int(rc) != 0 or not output:
         return None
@@ -753,8 +625,8 @@ def _dir_size_mb(path: str) -> float | None:
         value = float(output.split()[0])
     except (ValueError, IndexError):
         return None
-    # Starlette JSON-encodes with allow_nan=False; inf from a garbled `du`
-    # used to 500 GET /api/shares.
+    # Starlette JSON-encodes with allow_nan=False; inf from a garbled `du` can
+    # otherwise trigger HTTP 500 GET /api/shares.
     if value != value or value in (float("inf"), float("-inf")):
         return None
     return value
@@ -770,17 +642,17 @@ def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
     rc, output, _ = sh([SHARING, "-l", "-f", "json"], timeout=8)
     shares: list[dict]
     # _rc_int / _truthy: an rc-subclass ``__eq__`` bomb or a ``__bool__``-bomb
-    # output from a patched/odd ``sh`` used to detonate this very gate — a
-    # raw 500 on every share mutation through ``_find_share``, and a wiped
-    # listing under ``shares_overview``'s rescue.  Junk rc reads as failure,
-    # so the legacy fallback still runs.
+    # output from a patched/odd ``sh`` can otherwise detonate this very gate —
+    # a raw 500 on every share mutation through ``_find_share``, and a wiped
+    # listing under ``shares_overview``'s rescue. Junk rc reads as failure, so
+    # the legacy fallback still runs.
     if _rc_int(rc) == 0 and _truthy(output):
         try:
             shares = _json_shares(_as_text(output))
         except (TypeError, ValueError, json.JSONDecodeError, RecursionError):
-            # RecursionError: leftover deeply-nested ``sharing -l -f json`` is
-            # not ValueError; GET /api/shares/acl and /api/storage/usage used
-            # to 500.
+            # RecursionError: deeply-nested ``sharing -l -f json`` is not
+            # ValueError; GET /api/shares/acl and /api/storage/usage can
+            # otherwise trigger HTTP 500.
             shares = []
     else:
         shares = []
@@ -801,18 +673,11 @@ def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
     sizes = dict(zip(wanted, measured))
     # `sharing -l` knows nothing about the Time Machine attributes, so the
     # share-point records are read once and merged into every row.
-    # _plain_tm_records launders the whole table first (the _plain_result
-    # rule): this module does not own the provider (tests and tooling patch
-    # it), and a *lying* ``__class__`` impostor claiming dict, a dict
-    # subclass whose bound ``.get`` raises, or a hash-shadowing record-name
-    # key whose ``__eq__`` bomb fired inside the ``.get`` probe itself used
-    # to blow the merge below — a raw 500 on the share mutations through
-    # _find_share where the TM columns are droppable collateral.
     tm_records = _plain_tm_records()
     for index, share in enumerate(shares):
         share["size_mb"] = sizes.get(index)
         share["url"] = _connection_url(share.get("smb_name"))
-        # No ``or {}``: the truthiness read detonated a ``__bool__``-bomb
+        # No ``or {}``: the truthiness read would fail on a ``__bool__``-bomb
         # record one line ahead of the dict gate that already absorbs it.
         tm = tm_records.get(share["record_name"])
         if not _isa(tm, dict):
@@ -831,11 +696,11 @@ def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
 
 def _validate_name(value: str) -> str:
     try:
-        # A str() probe, not an isinstance gate: a numeric leftover name keeps
-        # behaving as its string form, while a >4300-digit *already-int*
+        # A str() probe, not an isinstance gate: a numeric malformed name
+        # keeps behaving as its string form, while a >4300-digit *already-int*
         # (YAML/plist hex loads with int(x, 16), exempt from the int(str)
         # parse cap) earns the coded refusal instead of the digit-cap
-        # ValueError this bare str() used to raise past the router.
+        # ValueError this bare str() can otherwise raise past the router.
         normalized = str(value or "").strip()
     except ValueError as error:
         raise ShareValidationError("shares.bad_name") from error
@@ -857,20 +722,15 @@ def _validate_name(value: str) -> str:
         # JSON bodies may carry a lone ``\ud800``; it passes _NAME_RE (a
         # surrogate is neither a slash nor a control character) but no
         # filesystem can hold it, and as_argv refuses surrogate argv — so the
-        # create/update used to prompt for the administrator password and
-        # *then* answer the 500 "authorization failed".  Refuse it as the
+        # create/update can otherwise prompt for the administrator password
+        # and *then* answer the 500 "authorization failed". Refuse it as the
         # coded bad input it is, before any password or spawn.
         raise ShareValidationError("shares.bad_name") from error
     return normalized
 
 
 def _inside(path: Path, root: Path) -> bool:
-    """Whether *path* is *root* or below it, compared case-folded.
-
-    APFS is case-insensitive and ``resolve()`` keeps the caller's spelling,
-    so ``~/.SSH`` or ``/SYSTEM`` used to pass ``relative_to`` against the
-    real-cased deny-list (same reasoning as ``files_svc._fold``).
-    """
+    """Whether *path* is *root* or below it, compared case-folded."""
     try:
         return PurePath(str(path).lower()).is_relative_to(PurePath(str(root).lower()))
     except (TypeError, ValueError):
@@ -881,8 +741,8 @@ def validate_share_path(value: str) -> Path:
     try:
         raw = Path(str(value or "")).expanduser()
     except (ValueError, TypeError, RuntimeError, OSError) as error:
-        # RuntimeError: leftover HOME unset on ``~/Media``.
-        # ValueError: leftover ``\\ud800`` (UnicodeEncodeError).
+        # RuntimeError: malformed HOME unset on ``~/Media``. ValueError:
+        # malformed ``\\ud800`` (UnicodeEncodeError).
         raise ShareValidationError("shares.bad_path") from error
     if not raw.is_absolute():
         raise ShareValidationError("shares.bad_path")
@@ -890,9 +750,8 @@ def validate_share_path(value: str) -> Path:
         resolved = raw.resolve(strict=True)
         is_dir = resolved.is_dir()
     except (OSError, ValueError, RuntimeError) as error:
-        # Symlink loops raise RuntimeError, not OSError — that used to 500 create.
-        # resolve() raises ValueError on an embedded NUL (Path() itself does not).
-        # is_dir() still raises EIO/ESTALE on a dying mount after resolve().
+        # Symlink loops raise RuntimeError, not OSError — that can otherwise
+        # trigger HTTP 500 create.
         raise ShareValidationError("shares.bad_path") from error
     if not is_dir or resolved == Path("/"):
         raise ShareValidationError("shares.bad_path")
@@ -910,10 +769,7 @@ def validate_share_path(value: str) -> Path:
         str(resolved).encode("utf-8")
     except UnicodeEncodeError as error:
         # A real directory whose on-disk name holds undecodable bytes arrives
-        # from os.fsdecode as lone ``\udcXX`` surrogates.  It resolves and
-        # is_dir()s fine, but as_argv refuses surrogate argv, so the create
-        # used to burn the operator's password prompt and answer the 500
-        # "authorization failed".  Same refusal as nfs_svc._validate_entry.
+        # from os.fsdecode as lone ``\udcXX`` surrogates.
         raise ShareValidationError("shares.bad_path") from error
     return resolved
 
@@ -1013,9 +869,9 @@ _VANISH_MARKERS = ("command not found", "no such file or directory", "not found"
 def _admin_failure(
     result: dict, *, sharing_cli: bool = False, system_tool: str | None = None,
 ) -> dict:
-    # _truthy before the ``or``: a leftover ``__bool__``-bomb error/message
-    # value used to raise out of the fallback chain itself (callers hand in
-    # a _plain_result copy, so the ``.get`` reads themselves are safe).
+    # _truthy before the ``or``: a malformed ``__bool__``-bomb error/message
+    # value can otherwise raise out of the fallback chain itself (callers hand
+    # in a _plain_result copy, so the ``.get`` reads themselves are safe).
     raw_error = result.get("error")
     raw_message = result.get("message")
     failure = {
@@ -1023,13 +879,14 @@ def _admin_failure(
         "error": raw_error if _truthy(raw_error) else "failed",
         "message": raw_message if _truthy(raw_message) else "",
     }
-    # A sharing CLI that vanished between the listing and the spawn used to
-    # surface as the generic 500 "the macOS sharing operation failed", which
-    # sends the operator back to a password dialog that cannot help.  The
-    # coded 503 fires only on this failure path, after a fresh disk probe.
-    # ``system_tool`` is the same rule for the system-service toggles, whose
-    # vanished systemsetup/launchctl/AssetCacheManagerUtil used to answer the
-    # generic 500 "authorization failed" — after the password was spent.
+    # A sharing CLI that vanished between the listing and the spawn can
+    # otherwise surface as the generic 500 "the macOS sharing operation
+    # failed", which sends the operator back to a password dialog that cannot
+    # help. The coded 503 fires only on this failure path, after a fresh disk
+    # probe. ``system_tool`` is the same rule for the system-service toggles,
+    # whose vanished systemsetup/launchctl/AssetCacheManagerUtil can otherwise
+    # answer the generic 500 "authorization failed" — after the password was
+    # spent.
     if failure["error"] == "failed" and (sharing_cli or system_tool):
         message = _as_text(failure["message"]).lower()
         if any(marker in message for marker in _VANISH_MARKERS):
@@ -1165,9 +1022,8 @@ def file_services() -> list[dict]:
             continue
         name = link.get("name")
         url = link.get("url")
-        # YAML `.inf` / bytes leftover used to land in the payload and 500
-        # Starlette's allow_nan=False JSON encoder. Leftover ``\\ud800`` in a
-        # URL did the same via UnicodeEncodeError.
+        # YAML `.inf` / bytes malformed can otherwise land in the payload and
+        # 500 Starlette's allow_nan=False JSON encoder.
         if _isa(name, str) and _isa(url, str) and name and url:
             name, url = _as_text(name), _as_text(url)
             if name and url:
@@ -1353,9 +1209,10 @@ def set_system_service(service_id: str, enabled: bool) -> dict:
         return {"ok": True, "service": actual}
     if not result.get("ok"):
         # A systemsetup/launchctl/AssetCacheManagerUtil that vanished before
-        # the spawn used to surface as the generic 500 "authorization failed"
-        # — after the operator already typed the administrator password.  The
-        # coded 503 fires only on this failure path, after a fresh disk probe.
+        # the spawn can otherwise surface as the generic 500 "authorization
+        # failed" — after the operator already typed the administrator
+        # password. The coded 503 fires only on this failure path, after a
+        # fresh disk probe.
         return _admin_failure(result, system_tool=_SERVICE_TOOLS[service_id])
     return {"ok": False, "error": "verification_failed", "service": actual}
 
@@ -1366,10 +1223,8 @@ def open_system_settings() -> dict:
         rc, output, error = sh([OPEN, "-a", "System Settings"], timeout=12)
     message = _as_text(error or output)[-300:]
     if rc != 0:
-        # A vanished /usr/bin/open used to answer the 500 "System Settings
-        # could not be opened", blaming the app for a missing tool.  Coded
-        # 503 only after the fresh disk probe on this failure path; every
-        # other failure keeps its shape.
+        # A vanished /usr/bin/open can otherwise answer the 500 "System
+        # Settings could not be opened", blaming the app for a missing tool.
         if any(marker in message.lower() for marker in _VANISH_MARKERS) and not _tool_on_disk(OPEN):
             return {"ok": False, "error": "system_tool_missing", "message": message}
     return {"ok": rc == 0, "message": message}
@@ -1388,11 +1243,12 @@ def shares_overview() -> dict:
     try:
         hostname = _as_text(socket.gethostname())
     except (OSError, UnicodeError, ValueError, TypeError):
-        # ``gethostname()`` decodes the system name, so a name it cannot decode
-        # raises UnicodeError (a *ValueError* subclass), not OSError — and this
-        # line sits one step outside the fan-out that rescues every other
-        # collector, with the route (``shares()``) pasting ``shares_overview()``
-        # in without a guard of its own, so that leftover 500'd GET /api/shares.
+        # ``gethostname()`` decodes the system name, so a name it cannot
+        # decode raises UnicodeError (a *ValueError* subclass), not OSError —
+        # and this line sits one step outside the fan-out that rescues every
+        # other collector, with the route (``shares()``) pasting
+        # ``shares_overview()`` in without a guard of its own, so that
+        # malformed would otherwise trigger HTTP 500 on GET /api/shares.
         # ``detect_lan_ip`` / ``normalize_local_url`` already treat every
         # ``gethostname`` call as raising this same family.
         hostname = ""

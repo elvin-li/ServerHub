@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, Literal, Optional, Union
+from typing import Literal, Optional, Union
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,21 +14,11 @@ from hub.routers.nas_common import (
     raise_for_admin_result,
     require_admin_browser,
 )
+from hub import _safe
 
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 router = APIRouter(tags=["ups"])
@@ -52,8 +42,8 @@ class UpsShutdownPatch(BaseModel):
     trigger_pct: Optional[int] = Field(None, ge=5, le=95)
     trigger_remaining_min: Optional[int] = Field(None, ge=1, le=720)
     require_both: Optional[bool] = None
-    stacks: Optional[Union[Literal["all"], List[str]]] = None
-    stop_scripts: Optional[List[str]] = None
+    stacks: Optional[Union[Literal["all"], list[str]]] = None
+    stop_scripts: Optional[list[str]] = None
 
 
 class UpsSettingsPatch(BaseModel):
@@ -80,7 +70,7 @@ def get_ups(force: bool = False):
             "shutdown_state": ups_policy.public_state()}
 
 
-def _checked_targets(ids: List[str]) -> List[str]:
+def _checked_targets(ids: list[str]) -> list[str]:
     for sid in ids:
         if not _TARGET_ID_RE.match(sid or ""):
             raise api_error("ups.bad_stack_id", id=str(sid)[:80])

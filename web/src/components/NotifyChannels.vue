@@ -118,6 +118,7 @@ import {
 } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, finiteText, recGet } from '../lib/finite'
+import { softErrorText } from '../lib/backendText'
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -173,16 +174,7 @@ function levelBadge(level) {
   return 'ok'
 }
 
-function softText(j, fallbackKey = 'common.fail') {
-  const rec = asRecord(j)
-  const code = recGet(rec, 'code')
-  if (code) {
-    const key = `err.${code}`
-    const translated = t(key, asRecord(recGet(rec, 'params')))
-    if (translated !== key) return translated
-  }
-  return finiteText(recGet(rec, 'message'), '') || t(fallbackKey)
-}
+const softText = (j, fallbackKey) => softErrorText(t, j, fallbackKey)
 
 function fieldsFor(ty) {
   return asArray(recGet(recGet(types.value, ty), 'fields'))

@@ -8,7 +8,6 @@ import inspect
 import json
 import logging
 import os
-import re
 import selectors
 import socket
 import stat
@@ -16,32 +15,22 @@ import subprocess
 import tempfile
 import threading
 import time
+import weakref
+from collections.abc import Callable
 from concurrent.futures import Executor, Future
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, TypeVar
 
+from hub._safe import ADDR_REPR_RE as _ADDR_REPR_RE, CONTROL_FLOW as _CONTROL_FLOW, safe_isinstance as _isinst
 from hub.cli_args import as_argv
 from hub.proc_names import process_named
 
 log = logging.getLogger("serverhub.util")
 
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ORIG_SUBPROCESS_RUN = subprocess.run
 _PIPE_READ_CHUNK = 65536
-
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
-
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_POOLS_LOCK = threading.Lock()
+_POOLS: weakref.WeakSet["LazyPool"] = weakref.WeakSet()
 
 T = TypeVar("T")
 
@@ -213,16 +202,6 @@ class IdleThreadPool(Executor):
       and hands it the item directly, then releases that worker's own lock;
     * ``_backlog``: items no worker has taken (all busy, pool full), drained by
       each worker before it parks.
-
-    A parked worker waits on its private lock, so its idle timer is never
-    shared.  Workers used to park in a timed ``SimpleQueue.get`` on one queue;
-    on CPython 3.12 that call blocks forever when the put that woke it is taken
-    by another getter after its deadline has passed (the remaining timeout turns
-    negative, which the lock reads as "no timeout"), and the worker never
-    retired.  A worker retires only by taking itself off ``_parked`` in the same
-    critical section that drops ``_live``; if ``submit`` popped it first, the
-    item is already in its slot and its lock already released, so nothing is
-    lost and no slot is counted twice.
     """
 
     def __init__(self, max_workers: int, name: str, idle: float = POOL_IDLE_S):
@@ -341,15 +320,7 @@ class IdleThreadPool(Executor):
 
 
 class LazyPool:
-    """Process-lifetime thread pool, created on first use.
-
-    Dashboard polls used to construct and join a pool on every tick.  The
-    probes still dominate latency, but the thread churn was paid on every
-    ``/api/status`` and ``/api/sensors`` request — the same tax, five modules.
-    ``shutdown`` drops the executor so a reload or test can start a fresh one.
-    The executor is an :class:`IdleThreadPool`: the pool object lives as long
-    as the process, its threads only while there is work.
-    """
+    """Process-lifetime thread pool, created on first use."""
 
     def __init__(self, max_workers: int, name: str):
         if max_workers < 1:
@@ -358,6 +329,8 @@ class LazyPool:
         self.name = name
         self._ex: IdleThreadPool | None = None
         self._guard = threading.Lock()
+        with _POOLS_LOCK:
+            _POOLS.add(self)
 
     def _executor(self) -> IdleThreadPool:
         with self._guard:
@@ -417,7 +390,11 @@ _FANOUT_DEPTH = threading.local()
 
 
 def shutdown_pools() -> None:
-    """Drop the shared fan-out pools (app lifespan / tests)."""
+    """Drop all registered LazyPools (app lifespan / tests)."""
+    with _POOLS_LOCK:
+        pools = list(_POOLS)
+    for pool in pools:
+        pool.shutdown()
     _FANOUT_POOL.shutdown()
     _FANOUT_NESTED_POOL.shutdown()
 
@@ -594,11 +571,6 @@ def tail_file_lines(path, n: int, *, max_bytes: int = 256 * 1024) -> list[str]:
     swapped between the denylist check and the read would leak whatever it
     pointed at.  Resolve first (so a legitimate rotation link still works),
     then ``O_NOFOLLOW`` so a swap of the resolved name cannot be followed.
-
-    ``O_NONBLOCK`` + the regular-file check: a leftover FIFO occupying a
-    journal (data/metrics.jsonl was the found case) used to park ``os.open``
-    until a writer appeared — hanging GET /api/metrics forever instead of
-    raising the OSError every caller already handles.
     """
     n = max(1, int(n))
     cap = max(1, int(max_bytes))
@@ -636,29 +608,19 @@ def tail_file_lines(path, n: int, *, max_bytes: int = 256 * 1024) -> list[str]:
 def read_text_capped(
     path, max_bytes: int, *, encoding: str = "utf-8", errors: str = "strict"
 ) -> str:
-    """Read *path*, refusing leftover multi-MB junk that used to OOM handlers.
-
-    ``Path.read_text()`` loads the whole file.  A leftover pidfile, key, conf,
-    or JSON store that grew to megabytes used to OOM the request that opened
-    it.  Raises ``OSError`` (including ``FileNotFoundError``) like
-    ``Path.read_text``, plus ``OSError(EFBIG)`` when the file exceeds
-    *max_bytes* so callers reuse their existing OSError fallback, plus
-    ``OSError(EINVAL)`` for a leftover FIFO/device occupying the path —
-    ``open()`` of a FIFO used to park the caller until a writer appeared
-    (a FIFO at data/metrics-rollup-state.json wedged the metrics sampler).
-    """
+    """Read *path*, refusing multi-MB junk that can otherwise OOM handlers."""
     cap = max(1, int(max_bytes))
     try:
         p = path if _isinst(path, Path) else Path(path)
         fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except UnicodeEncodeError as exc:
-        # Leftover ``\\ud800`` in the name is not OSError; open() used to
-        # 500 callers that only catch OSError.
+        # Malformed ``\\ud800`` in the name is not OSError; open() can
+        # otherwise trigger HTTP 500 callers that only catch OSError.
         raise OSError(errno.EINVAL, str(exc), str(path)) from exc
     except ValueError as exc:
         if _isinst(exc, UnicodeError):
             raise
-        # Leftover NUL in the name.
+        # Malformed NUL in the name.
         raise OSError(errno.EINVAL, str(exc), str(path)) from exc
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -674,10 +636,7 @@ def read_text_capped(
     return data
 
 
-#: Depth at which leftover JSON is treated as corrupt.  Python 3.14's
-#: ``json.loads`` is iterative and will build a 12k-deep tree; 3.12
-#: RecursionError'd around the C recursion limit (~1000).  256 is below
-#: that and far above any store this panel writes.
+#: Depth at which malformed JSON is treated as corrupt.
 JSON_MAX_DEPTH = 256
 
 _STR_QUOTE = '"'
@@ -750,7 +709,7 @@ def json_nesting_exceeds(raw, max_depth: int = JSON_MAX_DEPTH) -> bool:
 
 
 def safe_json_loads(s, *, loads=None, max_depth: int = JSON_MAX_DEPTH, **kwargs):
-    """``json.loads`` that RecursionError's leftover deeply-nested documents.
+    """``json.loads`` that RecursionError's deeply-nested documents.
 
     Python 3.12's decoder RecursionError's around the C recursion limit.
     Python 3.14's is iterative and returns the nest, so call sites that
@@ -760,6 +719,7 @@ def safe_json_loads(s, *, loads=None, max_depth: int = JSON_MAX_DEPTH, **kwargs)
 
     *loads* is the decoder (default ``json.loads``) so tests that patch
     ``module.json.loads`` still apply when the caller passes that name.
+    
     """
     if json_nesting_exceeds(s, max_depth):
         raise RecursionError("JSON nesting exceeds limit")
@@ -768,16 +728,7 @@ def safe_json_loads(s, *, loads=None, max_depth: int = JSON_MAX_DEPTH, **kwargs)
 
 
 def read_bytes_capped(path, max_bytes: int) -> bytes:
-    """Read *path* as bytes, refusing leftover multi-MB junk that used to OOM.
-
-    ``Path.read_bytes()`` / ``open(..., "rb").read()`` loads the whole file.
-    A leftover LaunchAgent plist that grew to megabytes used to OOM the
-    request that parsed it.  Raises ``OSError`` (including
-    ``FileNotFoundError``) like ``Path.read_bytes``, plus ``OSError(EFBIG)``
-    when the file exceeds *max_bytes* so callers reuse their existing
-    OSError fallback, plus ``OSError(EINVAL)`` for a leftover FIFO/device
-    occupying the path (a plain open of a FIFO parks until a writer appears).
-    """
+    """Read *path* as bytes, refusing multi-MB junk that can otherwise OOM."""
     cap = max(1, int(max_bytes))
     try:
         p = path if _isinst(path, Path) else Path(path)
@@ -802,11 +753,8 @@ def read_bytes_capped(path, max_bytes: int) -> bytes:
     return data
 
 
-#: Same argv timing out on every dashboard tick used to reprint the warning
-#: into ~/Library/Logs/serverhub.err.log.  `brew outdated` and
-#: `brew services list --json` each hung past their timeout for hours on this
-#: host; the panel already returns a fallback, so one line per gap is enough
-#: to see that brew is stuck without growing the launchd log.
+#: Same argv timing out on every dashboard tick can otherwise reprint the
+#: warning into ~/Library/Logs/serverhub.err.log.
 _TIMEOUT_LOG_GAP = 300.0
 _noisy_log_lock = threading.Lock()
 _noisy_log_at: dict[tuple[str, tuple[str, ...]], float] = {}
@@ -830,10 +778,7 @@ def _log_once(kind: str, cmd, message: str) -> None:
         if now - last < _TIMEOUT_LOG_GAP:
             return
         # The whole argv is the key, and argv carries identifiers: container
-        # IDs, device paths, tunnel names.  Every one that ever failed used
-        # to stay here for the life of the process.  An entry past the gap
-        # is already spent -- the next failure logs regardless -- so
-        # forgetting it costs nothing and bounds the table.
+        # IDs, device paths, tunnel names.
         if len(_noisy_log_at) > _NOISY_SWEEP_AT:
             for spent, at in list(_noisy_log_at.items()):
                 if now - at >= _TIMEOUT_LOG_GAP:
@@ -842,13 +787,7 @@ def _log_once(kind: str, cmd, message: str) -> None:
     log.warning(message, cmd)
 
 
-#: Absolute executables already reported missing.  A host without Docker used
-#: to spawn ``/usr/local/bin/docker`` on every poll (info, ps, volume ls ...):
-#: each spawn failed with ENOENT and each distinct argv logged its own line
-#: every few minutes.  An absolute path is checked with one ``stat`` before the
-#: spawn; the absence is reported once, and again only after the file has
-#: appeared and gone.  Nothing is cached across calls, so installing the tool
-#: takes effect on the next call.
+#: Absolute executables already reported missing.
 _missing_exe_lock = threading.Lock()
 _missing_exe_reported: set[str] = set()
 
@@ -967,7 +906,7 @@ def _probe_ok(cmd) -> None:
 
 
 def _exc_text(exc, cap: int = 200) -> str:
-    """Exception text that cannot RecursionError leftover ``str(e)`` or UTF-8 500."""
+    """Exception text that cannot RecursionError malformed ``str(e)`` or UTF-8 500."""
     if exc is None:
         text = "error"
     else:
@@ -1054,11 +993,7 @@ def smartctl_readable(rc) -> bool:
 
 
 def strftime_now(fmt: str, default: str = "") -> str:
-    """``time.strftime`` of the current clock.
-
-    Leftover ``time.time() = inf`` OverflowError'd ``localtime`` and 500'd
-    GET /api/status, /api/sensors, /api/health, and Settings.
-    """
+    """``time.strftime`` of the current clock."""
     try:
         return time.strftime(fmt)
     except (OverflowError, OSError, ValueError, TypeError):
@@ -1066,13 +1001,7 @@ def strftime_now(fmt: str, default: str = "") -> str:
 
 
 def utf8_env(env=None) -> dict[str, str]:
-    """Env mapping ``subprocess`` can encode.
-
-    Leftover ``\\ud800`` / NUL in a key or value UnicodeEncodeError'd
-    ``subprocess.run`` / ``Popen`` (not OSError) and 500'd compose
-    validate, brew, catalog install, and any other request that passed
-    ``os.environ``.
-    """
+    """Env mapping ``subprocess`` can encode."""
     source = os.environ if env is None else env
     try:
         items = source.items()
@@ -1114,7 +1043,7 @@ _SPAWN_TOKEN_MAX = 64
 
 
 def _spawn_tokens(cmd, *, shell: bool = False) -> list[str]:
-    """Executable + args as str tokens.  Never returns leftover non-str argv."""
+    """Executable + args as str tokens. Never returns malformed non-str argv."""
     if shell and _isinst(cmd, str):
         parts = cmd.split()
         return parts[:2] if parts else []
@@ -1451,8 +1380,9 @@ def run_capped(cmd, timeout=10, env=None, cwd=None, cap=2048):
         except FileNotFoundError:
             return -1, "not found"
         except (OSError, ValueError, TypeError, RecursionError) as exc:
-            # ValueError: leftover ``\\ud800`` cwd (UnicodeEncodeError).
-            # RecursionError: leftover ``str(e)`` on a nested exception is not ValueError.
+            # ValueError: malformed ``\\ud800`` cwd (UnicodeEncodeError).
+            # RecursionError: malformed ``str(e)`` on a nested exception is
+            # not ValueError.
             return -1, _exc_text(exc, cap)
         try:
             size = out.seek(0, 2)
@@ -1525,8 +1455,9 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
                 _log_once("missing", cmd, "command not found: %s")
                 return -1, b"", b"not found"
             except (OSError, ValueError, TypeError, RecursionError) as exc:
-                # Leftover ``\\ud800`` env UnicodeEncodeError is ValueError.
-                # RecursionError: leftover ``str(e)`` on a nested exception is not ValueError.
+                # Malformed ``\\ud800`` env UnicodeEncodeError is ValueError.
+                # RecursionError: malformed ``str(e)`` on a nested exception
+                # is not ValueError.
                 _log_once("error", cmd, "command failed: %s")
                 return -1, b"", _exc_text(exc).encode("utf-8", "replace")[:200]
 
@@ -1554,9 +1485,7 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
         return -1, b"", _exc_text(exc).encode("utf-8", "replace")[:200]
 
 
-#: Per-stream ceiling for :func:`sh`.  ``capture_output=True`` used to keep
-#: the whole pipe in RAM until exit; a chatty ``docker inspect`` / ``find``
-#: on a request thread could RSS-bomb the panel for the length of *timeout*.
+#: Per-stream ceiling for :func:`sh`.
 _SH_CAP = 1024 * 1024
 
 
@@ -1713,9 +1642,9 @@ def launchctl_timeout_text(rc, err, verb: str, timeout) -> str:
     """``launchctl kickstart timed out after 10s`` when :func:`sh` gave up, else ``""``.
 
     ``sh`` collapses a timeout into ``(-1, "", "timeout")``, a bare word that
-    names neither the command nor the wait.  Callers that show the result to a
-    person use this for the same sentence ``hub.actions`` prints.  Exact
-    ``int`` / ``str`` only: a leftover subclass must not get to run its own
+    names neither the command nor the wait. Callers that show the result to a
+    person use this for the same sentence ``hub.actions`` prints. Exact
+    ``int`` / ``str`` only: a malformed subclass must not get to run its own
     ``__eq__`` on the way to a message.
     """
     if type(rc) is int and rc == -1 and type(err) is str and err == "timeout":
@@ -1793,7 +1722,8 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
                 _log_once("missing", cmd, "command not found: %s")
                 return -1, "", "not found"
             except (OSError, ValueError, TypeError, RecursionError) as exc:
-                # RecursionError: leftover ``str(e)`` on a nested exception is not ValueError.
+                # RecursionError: malformed ``str(e)`` on a nested exception
+                # is not ValueError.
                 _log_once("error", cmd, "command failed: %s")
                 return -1, "", _exc_text(exc)
 
@@ -1812,18 +1742,17 @@ def _sh_spawn(cmd, timeout=10, shell=False, env=None):
 def port_open(port, host="localhost", timeout=0.6):
     if not port:
         return None
-    # YAML leftover ``port: .inf`` / ``.nan`` used to OverflowError /
-    # ValueError past the OSError guard.  ``fan_out`` re-raises, so one
-    # leftover took the whole /api/status batch with it.
+    # YAML malformed ``port: .inf`` / ``.nan`` can otherwise OverflowError /
+    # ValueError past the OSError guard.
     try:
         port_n = int(port)
     except (TypeError, ValueError, OverflowError):
         return False
     if not 0 < port_n <= 65535:
         # ``int()`` does not catch an *already-int* over-cap value: a YAML
-        # hex/octal leftover (``port: 0xfff…`` dodges the int(str) digit cap)
+        # malformed hex/octal (``port: 0xfff…`` dodges the int(str) digit cap)
         # reached ``create_connection``, whose digit-capped str conversion
-        # raised ValueError past the OSError guard below.  Out of range is
+        # raised ValueError past the OSError guard below. Out of range is
         # simply "not open".
         return False
     try:
@@ -1831,3 +1760,20 @@ def port_open(port, host="localhost", timeout=0.6):
             return True
     except OSError:
         return False
+
+
+def brew_env(*, ensure_path: bool = True, no_hints: bool = False) -> dict[str, str]:
+    """Return a clean environment dict for Homebrew invocations."""
+    env = dict(os.environ)
+    if ensure_path:
+        path = env.get("PATH", "")
+        parts = [p for p in path.split(":") if p]
+        for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
+            if d not in parts:
+                parts.insert(0, d)
+        env["PATH"] = ":".join(parts)
+    env.setdefault("HOMEBREW_NO_AUTO_UPDATE", "1")
+    env.setdefault("HOMEBREW_NO_ANALYTICS", "1")
+    if no_hints:
+        env.setdefault("HOMEBREW_NO_ENV_HINTS", "1")
+    return env

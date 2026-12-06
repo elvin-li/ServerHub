@@ -124,11 +124,6 @@ async def _discard_rest(receive, budget: int) -> None:
     Answering before the client has sent its body makes the server close the
     socket with unread data, which resets the connection: the browser then
     reports a network failure instead of the coded "too large" message.
-
-    Bounded in bytes and in time (RSEC2 T5): an endless or trickling body
-    used to keep the connection and this task busy forever.  Past either
-    bound the drain just stops; the answer goes out and the server closes
-    the connection over the unread rest.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _DRAIN_SECONDS
@@ -160,13 +155,6 @@ async def files_upload(request: Request):
     reads declared body parameters *before* it runs the router's
     ``require_auth`` dependency, so an anonymous client could have the whole
     upload spooled to the temp disk and only then get its 401.
-
-    The body is also bounded while it is read: Starlette spools every file
-    part whole, so an over-cap upload used to land on the temp disk in full
-    before ``files_svc.upload`` compared it with ``files.max_upload_mb``.
-    Past the cap (or with a declared length over it) the rest is read and
-    dropped, never parsed or spooled, so the browser still gets the answer;
-    that drain stops at 2 x cap body bytes or 30 s (RSEC2 T5).
     """
     max_mb, cap = files_svc.upload_body_cap()
     declared = _declared_length(request)

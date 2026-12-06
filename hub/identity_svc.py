@@ -12,9 +12,9 @@ from hub.config import cfg, update_settings
 from hub.errors import api_error
 from hub.host_address import configured_host, host_ip as effective_host_ip
 from hub.util import LazyPool, sh, ttl_memo
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 _pool = LazyPool(7, "hub-identity")
 
@@ -23,11 +23,6 @@ _pool = LazyPool(7, "hub-identity")
 SCUTIL = "/usr/sbin/scutil"
 
 #: Caps for the two free-text identity fields persisted into services.yaml.
-#: Unbounded, a multi-MB PUT /api/identity used to be refused only by the
-#: whole-file save cap — a settings.save_failed 503 that blamed the disk for
-#: oversized input — and a value just under that cap crowded every sibling
-#: writer toward it.  256 is generous for a server comment; 253 is the DNS
-#: hostname maximum, which also covers any literal address.
 MAX_COMMENT = 256
 MAX_HOST_IP = 253
 
@@ -83,8 +78,8 @@ def _scutil_missing(rc, err) -> bool:
     an authorization failure is a real scutil exit and never matches.
     """
     # _rc_int: an rc-subclass ``__eq__``/``__ne__`` bomb from a patched/odd
-    # ``sh`` used to detonate this bare probe out of PUT /api/identity.  A
-    # bomb reads as -255, which is not the spawn sentinel, so the 503 is
+    # ``sh`` can otherwise detonate this bare probe out of PUT /api/identity.
+    # A bomb reads as -255, which is not the spawn sentinel, so the 503 is
     # still only ever raised after an honest sentinel plus the disk confirm.
     if _rc_int(rc) != -1 or _as_text(err).strip() != "not found":
         return False
@@ -95,199 +90,30 @@ def _scutil_missing(rc, err) -> bool:
         return False
 
 
-def shutdown_executor() -> None:
-    _pool.shutdown()
+_isa = _safe.safe_isinstance
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property* —
-    planted as the stored server comment — detonated ``_as_text``'s bytes
-    gate itself and 500'd GET /api/identity (the dash9 host_address rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_rc_int = _safe.rc_int
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==``/``!=`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__``/``__ne__`` raises used to detonate the
-    bare ``rc == 0`` probes in ``get_identity``'s return dict — a raw 500
-    on GET /api/identity (the health9 / dash9 host_address rule).  ``-255``
-    is no honest exit status, so a bomb keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
-
-
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh``, and the bare ``rc, out, err = sh(...)`` unpack dispatched
-    into the *answer's* own iteration: a tuple/list subclass whose bound
-    ``__iter__`` bombs, a lying-``__class__`` sequence impostor, or a torn
-    two-field answer each raised straight out of :func:`get_identity`'s
-    future reads and :func:`set_identity`'s scutil spawn — raw 500s on
-    GET and PUT /api/identity that ``_rc_int`` alone never saw, because
-    the crash happened one step before any rc probe (the vms/system
-    ``_sh3`` rule).  The unbound base reads see the real C-level storage,
-    so an honest answer in a subclass wrapper survives untouched — the
-    vanished-spawn sentinel included — while junk degrades to
-    ``(-255, "", "")``: nonzero (an unusable answer is not consent to
-    claim success) and never the ``-1`` sentinel, so shape junk cannot
-    forge the vanished-scutil 503 in :func:`_scutil_missing` either.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    try:
-        if len(items) != 3:
-            return (-255, "", "")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and :func:`set_identity` called it
-    bare: a leftover runner that raises instead of answering 500'd
-    PUT /api/identity after validation had already passed, and blew the
-    fire-and-forget LocalHostName follow-up after ComputerName had already
-    been set (the vms11 runner-seam rule).  A raising runner reads as
-    ``(-255, "", "")`` — nonzero, and never the ``-1`` spawn *sentinel*,
-    so it cannot forge the vanished-scutil 503: that stays reserved for an
-    honest sentinel plus the on-disk confirm.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
-def _as_text(value) -> str:
-    """JSON-encodable scutil/sysctl field.  Leftover ``\\ud800`` used to 500 GET /api/identity."""
-    decoded = None
-    # _isa, not a bare isinstance: a ``__class__``-property bomb planted as
-    # the stored comment used to detonate this gate one step ahead of the scrub.
-    if _isa(value, (bytes, bytearray)):
-        for base in (bytes, bytearray):
-            try:
-                decoded = base.decode(value, "utf-8", "replace")
-                break
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-    if decoded is not None:
-        value = decoded
-    elif value is None:
-        return ""
-    else:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    # Unbound base encode (the modules6 rule): ``str()`` of a subclass whose
-    # ``__str__`` answers *self* skips CPython's exact-str copy, so a leftover
-    # bound ``encode`` bomb in sh output rode this line to a raw 500 on
-    # GET /api/identity.
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False)."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a leftover hash-shadowing key cannot detonate.
-
-    The laundered ``dict(raw)`` copy in :func:`get_identity` bypasses a
-    subclass's bound ``.get``, but the C-level lookup still calls the
-    *stored* key's ``__eq__`` when the probe's hash lands on its slot — a
-    leftover key carrying ``hash("server_comment")`` with a raising
-    ``__eq__`` used to 500 GET /api/identity straight out of the compare
-    (the alerts/system_settings ``_mapping_get`` rule).
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _pick(value, fallback):
-    """``value or fallback`` that a leftover ``__bool__`` bomb cannot 500."""
+    """``value or fallback`` that a malformed ``__bool__`` bomb cannot 500."""
     return value if _truthy(value) else fallback
 
 
@@ -328,16 +154,18 @@ def platform_string() -> str:
     Process-static in practice: the OS version and the interpreter do not change under
     a running panel.
     """
-    # Leftover ``\\ud800`` in ``uname`` used to 500 GET /api/diagnostics
-    # (``_diag_host`` / Tools About) under Starlette's UTF-8 encoder.
+    # Malformed ``\\ud800`` in ``uname`` can otherwise trigger HTTP 500 GET
+    # /api/diagnostics (``_diag_host`` / Tools About) under Starlette's UTF-8
+    # encoder.
     return _as_text(platform.platform())
 
 
 def get_identity() -> dict:
-    # Seven independent reads that used to run partly in series: five in a pool, and
-    # then `platform.platform()` (two spawns) and the LAN address (two more) after it,
-    # in the return dict itself -- four spawns of pure tail on a request the Settings
-    # page makes on every open. Nothing here feeds anything else, so it is one wave.
+    # Seven independent reads that can otherwise run partly in series: five in
+    # a pool, and then `platform.platform()` (two spawns) and the LAN address
+    # (two more) after it, in the return dict itself -- four spawns of pure
+    # tail on a request the Settings page makes on every open. Nothing here
+    # feeds anything else, so it is one wave.
     f_host = _pool.submit(sh, ["/bin/hostname"], timeout=3)
     f_comp = _pool.submit(sh, ["/usr/sbin/scutil", "--get", "ComputerName"], timeout=3)
     f_local = _pool.submit(sh, ["/usr/sbin/scutil", "--get", "LocalHostName"], timeout=3)
@@ -355,31 +183,27 @@ def get_identity() -> dict:
             return fallback
 
     # `.result()` re-raises; one scutil/sysctl miss must not 500 Settings.
-    # _sh3 on every triple: the futures absorb a *raising* sh, but a patched
-    # sh that *answers* junk — a torn two-field tuple, a scalar, a sequence
-    # subclass whose ``__iter__`` bombs — used to detonate these bare
-    # unpacks themselves and 500 GET /api/identity one step ahead of the
-    # _rc_int probes.
     rc, hostname, _ = _sh3(_result(f_host, (1, "", "")))
     rc2, comp, _ = _sh3(_result(f_comp, (1, "", "")))
     rc3, local, _ = _sh3(_result(f_local, (1, "", "")))
     rc4, model, _ = _sh3(_result(f_model, (1, "", "")))
-    # _pick, not ``or``: these three answers come from seams this module
-    # does not own (time_zone rides a patched sh; platform_string and
-    # effective_host_ip are patched by tests and tooling), and a leftover
-    # ``__bool__`` bomb answered into the bare ``or`` used to detonate the
-    # truth test itself — a raw 500 on GET /api/identity before _as_text
+    # _pick, not ``or``: these three answers come from seams this module does
+    # not own (time_zone rides a patched sh; platform_string and
+    # effective_host_ip are patched by tests and tooling), and a malformed
+    # ``__bool__`` bomb answered into the bare ``or`` can otherwise detonate
+    # the truth test itself — a raw 500 on GET /api/identity before _as_text
     # ever saw the value.
     tz = _pick(_result(f_tz, ""), "")
     platform_name = _pick(_result(f_platform, ""), "")
     host_ip = _pick(_result(f_ip, ""), "")
     # dict.get + a laundered copy (the config.settings_section rule): a
-    # leftover dict-*subclass* planted as the config root or the settings
-    # block passes ``isinstance`` and its bound ``.get`` bomb used to raise
-    # straight out of this read and 500 GET /api/identity.  The try around
-    # ``cfg()`` itself and ``_isa`` on the root are the same rule one step
-    # earlier: a raising config read or a ``__class__``-property bomb as
-    # the root used to 500 the route before the laundering ever ran.
+    # malformed dict-*subclass* planted as the config root or the settings
+    # block passes ``isinstance`` and its bound ``.get`` bomb can otherwise
+    # raise straight out of this read and 500 GET /api/identity. The try
+    # around ``cfg()`` itself and ``_isa`` on the root are the same rule one
+    # step earlier: a raising config read or a ``__class__``-property bomb as
+    # the root can otherwise trigger HTTP 500 the route before the laundering
+    # ever ran.
     try:
         root = cfg()
     except _CONTROL_FLOW:
@@ -403,27 +227,28 @@ def get_identity() -> dict:
             s = {}
     else:
         s = {}
-    # Fallbacks (platform.node / machine, configured_host) used to skip
-    # `_as_text`; leftover ``\ud800`` there 500'd GET /api/identity.
-    # _rc_int on every probe: an rc-subclass ``__eq__`` bomb from a
-    # patched/odd ``sh`` used to detonate the bare ``rc == 0`` reads here.
-    # configured_host() under its own try: this module does not own the
-    # host_address seam, and a raising provider ran bare inside the return
-    # dict — the one identity field whose failure still 500'd the route
-    # while its host_ip sibling (pool + _result) already degraded.
+    # Fallbacks (platform.node / machine, configured_host) can otherwise skip
+    # `_as_text`; malformed ``\ud800`` there would otherwise trigger HTTP 500
+    # on GET /api/identity. _rc_int on every probe: an rc-subclass ``__eq__``
+    # bomb from a patched/odd ``sh`` can otherwise detonate the bare ``rc ==
+    # 0`` reads here. configured_host() under its own try: this module does
+    # not own the host_address seam, and a raising provider ran bare inside
+    # the return dict — the one identity field whose failure still would
+    # otherwise trigger HTTP 500 on the route while its host_ip sibling (pool
+    # + _result) already degraded.
     try:
         host_cfg = configured_host()
     except _CONTROL_FLOW:
         raise
     except BaseException:
         host_cfg = ""
-    # platform.node()/machine() under their own try (the configured_host
-    # rule one block up): these are module-level seams tests and tooling
-    # patch, and both ran bare inside the return dict — a raising machine()
-    # 500'd GET /api/identity outright through the ``arch`` field, and a
-    # raising node() did the same the moment the hostname spawn missed and
-    # the fallback branch was actually taken.  Each now costs only its own
-    # field, like every sibling above.
+    # platform.node()/machine() under their own try (the configured_host rule
+    # one block up): these are module-level seams tests and tooling patch, and
+    # both ran bare inside the return dict — a raising machine() would
+    # otherwise trigger HTTP 500 on GET /api/identity outright through the
+    # ``arch`` field, and a raising node() did the same the moment the
+    # hostname spawn missed and the fallback branch was actually taken. Each
+    # now costs only its own field, like every sibling above.
     try:
         node_name = platform.node()
     except _CONTROL_FLOW:
@@ -445,10 +270,8 @@ def get_identity() -> dict:
         "arch": _as_text(machine),
         "host_ip": _as_text(host_ip),
         "host_ip_config": _as_text(host_cfg),
-        # _pick, not ``or``: a leftover ``__bool__``-bomb comment value used
-        # to detonate the truth test itself and 500 GET /api/identity.
-        # _mapping_get, not the laundered ``.get``: a hash-shadowing key in
-        # the stored settings raised inside the C-level compare the same way.
+        # _pick, not ``or``: a malformed ``__bool__``-bomb comment value can
+        # otherwise detonate the truth test itself and 500 GET /api/identity.
         "comment": _as_text(_pick(
             _mapping_get(s, "server_comment"),
             _pick(_mapping_get(s, "description"), ""),
@@ -475,9 +298,9 @@ def time_zone() -> str:
     because it works when /etc/localtime is a regular file, and `readlink` covers the
     symlink case. Only one of them runs on a given host.
     """
-    # _spawn + _rc_int (the get_identity seam rule): a raising or
-    # shape-junk sh answer used to blow the unpack / the bare ``rc == 0``
-    # out of this memoised probe instead of degrading to "unknown zone".
+    # _spawn + _rc_int (the get_identity seam rule): a raising or shape-junk
+    # sh answer can otherwise blow the unpack / the bare ``rc == 0`` out of
+    # this memoised probe instead of degrading to "unknown zone".
     rc, out, _ = _spawn(["/bin/ls", "-l", "/etc/localtime"], 3)
     text = _as_text(out)
     if _rc_int(rc) == 0 and "zoneinfo/" in text:
@@ -495,9 +318,9 @@ def set_identity(computer_name: str | None = None, comment: str | None = None, h
     msgs = []
     if comment is not None:
         # Scrubbed before it becomes YAML/JSON: a lone ``\ud800`` in the body
-        # used to be persisted raw into services.yaml, where every consumer
-        # had to re-scrub it forever (and the patch dict itself could never
-        # be JSON-encoded again).
+        # can otherwise be persisted raw into services.yaml, where every
+        # consumer had to re-scrub it forever (and the patch dict itself could
+        # never be JSON-encoded again).
         comment_text = _as_text(comment)
         if len(comment_text) > MAX_COMMENT:
             raise api_error("identity.value_too_long", field="comment", max=MAX_COMMENT)
@@ -510,13 +333,7 @@ def set_identity(computer_name: str | None = None, comment: str | None = None, h
     if patch:
         # The saver is a seam this module does not own (tests and tooling
         # patch it, and hub.config's own failures arrive as coded
-        # HTTPExceptions).  A leftover saver that raises a *plain* exception
-        # used to 500 PUT /api/identity raw after validation had already
-        # passed; the honest coded 503s (settings.save_failed /
-        # settings.config_unreadable) still pass through untouched, and
-        # anything else is laundered to the same coded save 503 — the save
-        # cannot be claimed either way, so "Panel settings updated" is
-        # never appended off a raise.
+        # HTTPExceptions).
         try:
             update_settings(patch)
         except HTTPException:
@@ -536,32 +353,28 @@ def set_identity(computer_name: str | None = None, comment: str | None = None, h
             or not _encodable(name)
         ):
             raise api_error("identity.bad_name")
-        # Try without sudo first.  _spawn, not bare sh: a leftover runner
-        # that raises — or answers a torn shape the unpack cannot take —
-        # used to 500 PUT /api/identity here, after the panel settings
-        # above had already been persisted.
+        # Try without sudo first.
         rc, out, err = _spawn([SCUTIL, "--set", "ComputerName", name], 5)
         # _rc_int: an rc-subclass ``__ne__`` bomb from a patched/odd ``sh``
-        # used to detonate this bare probe and 500 PUT /api/identity; a bomb
-        # reads as failure and takes the privileges-message branch.
+        # can otherwise detonate this bare probe and 500 PUT /api/identity; a
+        # bomb reads as failure and takes the privileges-message branch.
         if _rc_int(rc) != 0:
             if _scutil_missing(rc, err):
-                # A vanished scutil used to answer ok:true with a message
-                # blaming administrator privileges — the rename was silently
-                # lost.  Coded so the panel can say what actually happened.
+                # A vanished scutil can otherwise answer ok:true with a
+                # message blaming administrator privileges — the rename was
+                # silently lost.
                 raise api_error("identity.scutil_missing")
-            # Leftover ``\ud800`` in scutil stderr used to 500 PUT /api/identity.
-            # _pick, not ``or``: a ``__bool__``-bomb stderr used to raise out
-            # of the fallback chain itself before _as_text could scrub it.
+            # Malformed ``\ud800`` in scutil stderr can otherwise trigger HTTP
+            # 500 PUT /api/identity.
             msgs.append(
                 "Setting ComputerName needs administrator privileges: "
                 + _as_text(_pick(err, out))
             )
         else:
             msgs.append("ComputerName set")
-            # _spawn even though the answer is discarded: a raising runner
-            # used to 500 the request here, after ComputerName had already
-            # been renamed through the guarded spawn above.
+            # _spawn even though the answer is discarded: a raising runner can
+            # otherwise trigger HTTP 500 the request here, after ComputerName
+            # had already been renamed through the guarded spawn above.
             local_name = _local_hostname(name)
             if not local_name:
                 msgs.append("LocalHostName unchanged: the name has no letters or digits it can use")

@@ -24,78 +24,16 @@ which is what every previous copy already accepted.
 """
 from __future__ import annotations
 
-import re
 
 from hub.util import cached_snapshot, sh
-
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+from hub import _safe
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
 
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded ``ps`` needle gates — GET /api/status
-    answered HTTP 500 instead of dropping the junk cell.  Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """``ps`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used to 500 sensors/Tools JSON."""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 #: Long enough to collapse the readers inside one request, short enough that the
 #: Tools process table still looks live.  ``tools_svc`` had settled on 5s for the
@@ -146,17 +84,11 @@ invalidate_processes = _ps_table.invalidate  # type: ignore[attr-defined]
 def ps_pid_commands(force: bool = False, *, strict: bool = False):
     """``(pid, command)`` rows from the shared ``ps aux`` table.
 
-    ``sensors_svc``, ``wireguard_wstunnel`` and ``cloudflared_svc.stop`` each
-    used to spawn their own ``ps -A`` / ``ps -ax`` / ``ps axo``.  Those
-    timed out on this host (serverhub.err.log) while ``ps aux`` was already
-    cached for the same request.  The 11-column ``aux`` layout is the
-    contract: a short fixture that is only ``USER PID COMMAND`` is not a
-    process table.
-
     ``strict=True`` answers ``None`` instead of ``()`` when the table could not
     be read (a `ps aux` timeout, or the probe hold in :mod:`hub.util` after
     one).  `ps` prints a header on success, so an empty table is never a real
     reading, and a liveness reader must not take it as "nothing is running".
+    
     """
     lines = ps_lines(force=force)
     if not lines and strict:

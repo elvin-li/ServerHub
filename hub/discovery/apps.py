@@ -9,20 +9,11 @@ from hub.group_rules import configured_group_rules, resolve_yaml_entry_group
 from hub.host_address import resolve_value
 from hub.proc_names import process_argv
 from hub.util import fan_out, port_open, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
@@ -36,19 +27,7 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _entry_id(raw) -> str:
-    """Row id as text; ``""`` drops the entry (the jobs._task_id rule).
-
-    YAML numeric ids (``id: 8080``) load as int; the rows here used to emit
-    them raw while ``actions.registry()`` gated on ``_isinst(sid, str)``,
-    so the dashboard rendered start/stop buttons on a target POST /api/action
-    could never find.  A renderable int coerces through the ``str()`` probe;
-    an over-cap hex leftover (``id: 0xfff…`` loads uncapped and its ``str()``
-    raises the digit-cap ValueError ``json.dumps`` would) drops only its
-    entry instead of rendering a ghost row whose id nulls out in JSON.  bool
-    passes ``_isinst(int)`` and must not become ``"True"``.  The scrub
-    matches ``actions._as_text`` so the id a row serves is byte-for-byte the
-    registry key that can act on it.
-    """
+    """Row id as text; ``""`` drops the entry (the jobs._task_id rule)."""
     if type(raw) is bool:
         return ""
     if raw is None:
@@ -95,12 +74,9 @@ def _entry_id(raw) -> str:
 def _probe_app(entry):
     """``(running, port_state)`` for one app.  Never raises.
 
-    A probe that blows up must cost its own entry and nothing else: this runs
-    behind /api/status, where a single exception used to take the whole response
-    down rather than one row of it.
-
     *entry* is ``(process, port)``, or ``(process, port, running)`` when
     :func:`_running_batch` already settled that process name.
+    
     """
     process, port, *known = entry
     try:
@@ -203,7 +179,10 @@ def collect_apps(engine_up):
     # out of the workers avoids putting avoidable traffic through the shared
     # config lock while the probes are in flight.
     plans: list[dict] = []
-    for raw in cfg().get("apps") if _isinst(cfg().get("apps"), list) else []:
+    conf = cfg()
+    raw_apps = conf.get("apps")
+    raw_settings = conf.get("settings")
+    for raw in raw_apps if _isinst(raw_apps, list) else []:
         a = resolve_value(raw)
         if not _isinst(a, dict):
             continue
@@ -213,19 +192,17 @@ def collect_apps(engine_up):
         if a.get("container_engine") or a.get("docker_engine"):
             plans.append({"kind": "engine", "app": a, "id": sid})
             continue
-        # `process` sits in a bare positional slot, so a value starting with "-"
-        # would be read by pgrep as a flag rather than as a pattern.  A missing
-        # key used to raise KeyError here and take the whole status response with
-        # it, so an unnamed entry is now skipped instead.
+        # `process` sits in a bare positional slot, so a value starting with
+        # "-" would be read by pgrep as a flag rather than as a pattern.
         try:
             process = str(a.get("process") or "").strip()
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A hand-edited hex leftover (``process: 0xfff…`` loads uncapped
+            # A hand-edited malformed hex (``process: 0xfff…`` loads uncapped
             # through YAML) raised the int->str digit-cap ValueError here and
             # killed the whole collector — every app row silently vanished
-            # from /api/status.  Drop only the poisoned entry.
+            # from /api/status. Drop only the poisoned entry.
             continue
         if not process or not cli_args.is_safe_positional(process):
             continue
@@ -246,7 +223,6 @@ def collect_apps(engine_up):
         a = plan["app"]
         sid = plan["id"]
         if plan["kind"] == "engine":
-            raw_settings = cfg().get("settings")
             apple_eng = _isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"
             default_name = "Apple Container" if apple_eng else "OrbStack"
             items.append({"id": sid, "kind": "app-engine", "name": a.get("name", default_name),
@@ -278,7 +254,10 @@ def _probe_port(port):
 
 def collect_scripts():
     scripts = []
-    for raw in cfg().get("scripts") if _isinst(cfg().get("scripts"), list) else []:
+    conf = cfg()
+    raw_scripts = conf.get("scripts")
+    raw_settings = conf.get("settings")
+    for raw in raw_scripts if _isinst(raw_scripts, list) else []:
         s = resolve_value(raw)
         if _isinst(s, dict):
             scripts.append(s)
@@ -300,11 +279,12 @@ def collect_scripts():
                 try:
                     str(p)
                 except ValueError:
-                    # A hand-edited hex leftover (``ports: [0xfff…]`` parses
+                    # A hand-edited malformed hex (``ports: [0xfff…]`` parses
                     # uncapped) can never be listened on, and the
-                    # partially-running detail's ``str(p)`` used to raise the
-                    # int->str digit-cap ValueError and kill the whole
-                    # collector — every script row vanished from /api/status.
+                    # partially-running detail's ``str(p)`` can otherwise
+                    # raise the int->str digit-cap ValueError and kill the
+                    # whole collector — every script row vanished from
+                    # /api/status.
                     continue
             out.append(p)
         return out
@@ -312,7 +292,6 @@ def collect_scripts():
     def _skip_port_probe(s) -> bool:
         if dict.get(s, "apple_container") != "xiaomihub":
             return False
-        raw_settings = cfg().get("settings")
         if not (_isinst(raw_settings, dict) and dict.get(raw_settings, "container_engine") == "apple"):
             return False
         try:
@@ -330,9 +309,7 @@ def collect_scripts():
         for port in _ports(s)
     ]
     states = list(fan_out(_probe_port, [port for _, port in checks]))
-    # Gravity's watchdogs bounce :3001/:3010/:8765 for a few seconds.  One
-    # missed connect used to paint 需关注 until the next poll.  Retry only
-    # the misses; a port that is actually down stays down.
+    # Gravity's watchdogs bounce :3001/:3010/:8765 for a few seconds.
     missing = [port for (_, port), ok in zip(checks, states) if not ok]
     if missing:
         recovered = dict(zip(missing, fan_out(_probe_port, missing)))

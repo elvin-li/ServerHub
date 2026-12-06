@@ -80,8 +80,8 @@ const { t } = injectI18n()
 const data = ref(null)
 const busy = ref(false)
 const msg = ref('')
-// nginx config parsing walks the sites directory, so the first load is not
-// instant; the site table used to claim "no sites configured" until it returned.
+// nginx config parsing walks the sites directory; gate the empty placeholder on
+// `loaded` so initial paint shows a skeleton instead of "no sites configured".
 const loaded = ref(false)
 const loadError = ref('')
 let pageAlive = true

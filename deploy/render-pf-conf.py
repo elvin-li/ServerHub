@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """Render /etc/pf.conf with ServerHub's WireGuard NAT anchor wired in.
 
-install.sh used to append three lines to the end of /etc/pf.conf.  On a stock
-macOS pf.conf that lands a `nat-anchor` after Apple's filter `anchor`, and pf
-enforces an order on rule classes ("Rules must be in order: options,
-normalization, queueing, translation, filtering"), so the file no longer
-parsed: every pf rule on the machine became unloadable, and the failure was
-hidden because the installer discarded pfctl's output.
-
 This renders the file with the same code the panel uses to install NAT
 (hub/wireguard_net_svc.py:render_pf_conf), so both writers agree on where each
 directive belongs and re-running is idempotent.  The result is parse-checked

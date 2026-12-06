@@ -32,10 +32,8 @@
           {{ busy ? t('catalog_remote.checking') : t('catalog_remote.check_updates') }}
         </button>
       </div>
-      <!-- role=alert: the source config loads after the modal already holds
-           focus, and a failure used to leave it silently blank — neither the
-           "not configured" line nor the overrides list rendered, so a dead
-           read looked like a fresh install. -->
+      <!-- role=alert: surface config fetch errors loaded after modal focus so
+           failures are distinct from an unconfigured state. -->
       <div v-if="error" class="tpl-danger" role="alert">
         <div>{{ t('catalog_remote.load_failed') }}</div>
         <div class="sub mono" style="margin-top:4px">{{ finiteText(error) }}</div>
@@ -123,8 +121,7 @@ useDismissable(() => true, () => emit('close'), panel)
   align-items: center;
 }
 
-.app-actions button,
-.app-actions .btn {
+.app-actions button {
   font-size: 12px;
   white-space: nowrap;
   flex: 0 0 auto;
@@ -186,18 +183,6 @@ useDismissable(() => true, () => emit('close'), panel)
   box-sizing: border-box;
 }
 
-.notes {
-  font-size: 12px;
-  color: var(--txt);
-  background: color-mix(in srgb, var(--warn) 12%, var(--card));
-  border-left: 3px solid var(--warn);
-  padding: 8px 10px;
-  margin: 0 0 10px;
-  white-space: pre-wrap;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
 /* Red, not amber: elevated-access directives in a remote template deserve a
    louder tone than ordinary install notes. */
 
@@ -215,13 +200,6 @@ useDismissable(() => true, () => emit('close'), panel)
 .tpl-danger strong {
   display: block;
   margin-bottom: 2px;
-}
-
-.sub-line {
-  font-size: 11px;
-  color: var(--sub);
-  margin-top: 2px;
-  line-height: 1.35;
 }
 
 .act-btn {

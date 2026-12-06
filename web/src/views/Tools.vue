@@ -216,8 +216,7 @@
         <button :disabled="busy" @click="doPrune('volumes')">{{ t('tools.prune_volumes') }}</button>
         <button :disabled="busy" class="warn" @click="doPrune('all_unused')">{{ t('tools.prune_all') }}</button>
       </div>
-      <!-- role=status: how much a prune reclaimed is the answer to the click,
-           and it used to arrive silently for a screen reader. -->
+      <!-- role=status announces reclaimed reclaim bytes to assistive tech. -->
       <p class="hint" v-if="pruneMsg" role="status">{{ finiteText(pruneMsg) }}</p>
 
       <h2 class="section-title">{{ t('tools.container_size') }}</h2>
@@ -359,8 +358,8 @@
         </table>
         </div>
       </div>
-      <!-- This branch used to be the only thing a failed hardware read produced,
-           so the tab sat on "Loading…" forever. -->
+      <!-- LoadFailure sits ahead of the loading placeholder so failed hardware
+           reads surface a retry instead of staying on "Loading…". -->
       <LoadFailure v-if="tabError.hw" :detail="tabError.hw" :retry="reload" :busy="busy" />
       <div v-else-if="!hw" class="placeholder">{{ t('common.loading') }}</div>
     </template>
@@ -583,11 +582,12 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { asArray, asRecord, finiteN, finiteText, fmtGb, hrefText, jsonText, withUnit } from '../lib/finite'
 import { dockerStatusLabel } from '../lib/dockerStatus'
-import { jobPollDelay } from '../lib/jobPoll'
+import { createJobPoller } from '../lib/jobPoll'
+import { softErrorText } from '../lib/backendText'
 import {
   flushDns,
   generateDiagnostics,
@@ -646,10 +646,10 @@ async function runAction(fn) {
 }
 const catalog = ref({ tiles: [] })
 const catalogError = ref('')
-const diag = ref(null)
+const diag = shallowRef(null)
 const diagError = ref('')
 const diagMsg = ref('')
-const processes = ref([])
+const processes = shallowRef([])
 const procQ = ref('')
 // Which tabs have finished at least one load, keyed by tab id.
 //
@@ -660,10 +660,8 @@ const procQ = ref('')
 // The existing `v-else-if="tab!=='home' && loading"` placeholder cannot cover
 // this: it only fires when no tab template matched at all.
 const tabLoaded = ref({})
-// Failure text per tab, same keying as tabLoaded. Every loader here used to
-// swallow its rejection into a toast, which left the tab showing whatever its
-// no-data branch says — and for the hardware tab that branch is "Loading…", so a
-// failed read claimed the page was still loading indefinitely.
+// Failure text per tab, keyed like tabLoaded so failed probes show an
+// actionable banner instead of stalling on a no-data or loading branch.
 const tabError = ref({})
 
 /** Record a tab's load failure so its own panel can explain and offer a retry. */
@@ -683,23 +681,23 @@ function noteTabError(id, e) {
 function clearTabError(id) {
   if (tabError.value[id]) tabError.value = { ...tabError.value, [id]: '' }
 }
-const df = ref({})
-const sizes = ref([])
-const timers = ref([])
-const agents = ref({ agents: [] })
-const syslog = ref({ lines: [] })
+const df = shallowRef({})
+const sizes = shallowRef([])
+const timers = shallowRef([])
+const agents = shallowRef({ agents: [] })
+const syslog = shallowRef({ lines: [] })
 const syslogLevel = ref('error')
 const syslogMinutes = ref(60)
-const hw = ref(null)
-const updates = ref({})
+const hw = shallowRef(null)
+const updates = shallowRef({})
 // The backend answers `raw: 'timeout'` (ok=false, no lines) when `softwareupdate -l`
 // ran out of time; show a sentence rather than the bare token.
 const macosTimedOut = computed(() => {
   const m = updates.value?.macos
   return !!m && m.ok === false && m.raw === 'timeout' && !asArray(m.lines).length
 })
-const about = ref(null)
-const ports = ref({ ports: [] })
+const about = shallowRef(null)
+const ports = shallowRef({ ports: [] })
 const pingHost = ref('')
 const pingOut = ref('')
 const dnsName = ref('apple.com')
@@ -798,9 +796,8 @@ async function loadDiag() {
     diag.value = next
     diagError.value = ''
   } catch (e) {
-    // Latched, not just toasted. The toast is gone in four seconds, and the
-    // diagnostics tab renders nothing at all without `diag`, so a failed load
-    // used to leave a permanently blank page with no explanation and no way back.
+    // Latch failure state instead of relying solely on a transient toast so
+    // failed diagnostics loads always display an explanation and retry.
     if (generation !== reloadGeneration || !pageAlive) return
     diagError.value = finiteText(e.message || String(e), '')
     toast('❌ ' + finiteText(e.message))
@@ -956,16 +953,30 @@ const MACOS_RECHECK_MS = 4000
 const MACOS_RECHECK_MAX = 8
 let macosRecheckTimer = null
 let macosRechecks = 0
+let macosRecheckListener = null
 function stopMacosRecheck() {
   if (macosRecheckTimer) clearTimeout(macosRecheckTimer)
   macosRecheckTimer = null
+  if (macosRecheckListener && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', macosRecheckListener)
+  }
+  macosRecheckListener = null
 }
 function scheduleMacosRecheck() {
   stopMacosRecheck()
   if (!updates.value?.macos?.checking) { macosRechecks = 0; return }
   if (macosRechecks >= MACOS_RECHECK_MAX) return
-  macosRechecks += 1
   const generation = reloadGeneration
+  if (typeof document !== 'undefined' && document.hidden) {
+    macosRecheckListener = () => {
+      if (!document.hidden && pageAlive && generation === reloadGeneration && tab.value === 'updates') {
+        scheduleMacosRecheck()
+      }
+    }
+    document.addEventListener('visibilitychange', macosRecheckListener)
+    return
+  }
+  macosRechecks += 1
   macosRecheckTimer = setTimeout(async () => {
     macosRecheckTimer = null
     if (!pageAlive || generation !== reloadGeneration || tab.value !== 'updates') return
@@ -985,15 +996,13 @@ async function checkGithub() {
 
 const updateJobId = ref('')
 const updateJobLog = ref('')
-let updateJobTimer = null
+let updateJobPoller = null
 let updateJobGen = 0
 
 function stopUpdateJob() {
   updateJobGen += 1
-  if (updateJobTimer) {
-    clearTimeout(updateJobTimer)
-    updateJobTimer = null
-  }
+  updateJobPoller?.stop()
+  updateJobPoller = null
 }
 
 function watchUpdateJob(id) {
@@ -1003,33 +1012,27 @@ function watchUpdateJob(id) {
   updateJobId.value = job
   updateJobLog.value = t('common.loading')
   const generation = updateJobGen
-  let failures = 0
-  const poll = async () => {
-    updateJobTimer = null
-    if (typeof document !== 'undefined' && document.hidden) {
-      if (generation === updateJobGen && pageAlive) updateJobTimer = setTimeout(poll, 1500)
-      return
-    }
-    try {
+  updateJobPoller = createJobPoller({
+    intervalMs: 1500,
+    poll: async () => {
+      if (!pageAlive || generation !== updateJobGen) return false
       const j = await getMaintenanceLog(job)
-      if (generation !== updateJobGen || !pageAlive) return
-      failures = 0
+      if (!pageAlive || generation !== updateJobGen) return false
       updateJobLog.value = finiteText(j.log, '') + (j.running ? '\n⏳…' : '')
       if (!j.running) {
         stopUpdateJob()
         updateJobId.value = ''
         toast(j.rc === 0 ? '✅ ' + t('tools.apply_finished') : '❌ rc ' + finiteN(j.rc))
         void loadUpdates(true)
-        return
+        return false
       }
-    } catch (e) {
-      if (generation !== updateJobGen || !pageAlive) return
-      failures++
+      return true
+    },
+    onError: (e, failures) => {
+      if (!pageAlive || generation !== updateJobGen) return
       if (failures === 1) updateJobLog.value = `${updateJobLog.value || ''}\n⚠ ${finiteText(e.message || e)}`.trim()
-    }
-    if (generation === updateJobGen && pageAlive) updateJobTimer = setTimeout(poll, jobPollDelay(1500, failures))
-  }
-  void poll()
+    },
+  })
 }
 
 async function applyGithub(stash) {
@@ -1087,14 +1090,7 @@ async function loadPorts() {
   }
 }
 
-function softText(j, fallbackKey = 'common.fail') {
-  if (j?.code) {
-    const key = `err.${j.code}`
-    const translated = t(key, j.params || {})
-    if (translated !== key) return translated
-  }
-  return finiteText(j?.message, '') || t(fallbackKey)
-}
+const softText = (j, fallbackKey) => softErrorText(t, j, fallbackKey)
 
 function doPing() {
   pingOut.value = ''

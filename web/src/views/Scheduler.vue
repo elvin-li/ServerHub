@@ -240,7 +240,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import {
   createSchedulerJob,
   deleteSchedulerJob,
@@ -263,7 +263,7 @@ const { t } = injectI18n()
 const tab = ref('panel')
 
 // ── panel jobs state ─────────────────────────────────────────────────────
-const jobs = ref([])
+const jobs = shallowRef([])
 const systemJobs = ref([])
 const jobsLoaded = ref(false)
 const jobsBusy = ref(false)
@@ -271,7 +271,7 @@ const jobsError = ref('')
 const editorOpen = ref(false)
 const editing = ref(null)
 const runsFor = ref(null)
-const runs = ref([])
+const runs = shallowRef([])
 const runsLoaded = ref(false)
 const runsError = ref('')
 const formPanel = ref(null)
@@ -295,13 +295,8 @@ function fmt(ts) {
 }
 
 function ingestJobRows(payload, field) {
-  // asArray of the named field first: the listing is a mapping envelope
-  // ``{jobs, system, types}``.  A leftover mapping used to throw on
-  // ``.length`` / ``.some`` / ``v-for``.  For ``jobs`` only, a whole-payload
-  // leftover list is the listing itself.  Each row is asRecord so a leftover
-  // null cell cannot throw later.  Nested ``last`` is asRecord too (a leftover
-  // list there used to throw on ``.status``).  Do not wrap a Set as asArray —
-  // this payload is never a Set.
+  // Coerce payloads (`{jobs, system, types}` or bare list for `jobs`), rows, and
+  // nested `last` status fail-closed. Do not wrap a Set as asArray.
   const rec = asRecord(payload)
   const fromEnvelope = asArray(rec[field])
   const list = fromEnvelope.length

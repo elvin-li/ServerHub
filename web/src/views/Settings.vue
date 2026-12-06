@@ -279,6 +279,7 @@ import {
 import { injectI18n } from '../i18n'
 import { injectTheme } from '../theme'
 import LoadFailure from '../components/LoadFailure.vue'
+import { softErrorText } from '../lib/backendText'
 
 // Each of these is the whole body of one tab section, so they load when that tab
 // is first shown instead of inflating the Settings chunk for every tab.
@@ -426,10 +427,8 @@ function switchTab(id) {
   applyTab(next)
 }
 
-// Each tab loader sequences its own reads. They used to compare the counter
-// that load() (Reload, or a save that reloads) bumps, so a Reload while a
-// tab's read was in flight dropped that reply and left the tab on "Loading…"
-// until the operator switched tabs.
+// Each tab loader sequences its own reads independently so Reload does not
+// invalidate another tab's in-flight load.
 const readGenerations = Object.create(null)
 function beginRead(key) {
   readGenerations[key] = (readGenerations[key] || 0) + 1
@@ -461,14 +460,7 @@ async function loadSysBundle() {
   }
 }
 
-function softText(j, fallbackKey = 'common.fail') {
-  if (j?.code) {
-    const key = `err.${j.code}`
-    const translated = t(key, j.params || {})
-    if (translated !== key) return translated
-  }
-  return finiteText(j?.message, '') || t(fallbackKey)
-}
+const softText = (j, fallbackKey) => softErrorText(t, j, fallbackKey)
 
 async function applyPower(key) {
   const generation = beginSaving()
@@ -535,11 +527,8 @@ async function runDiagnostics() {
   }
 }
 
-// The pick* handlers apply the choice locally and then persist it. The persist
-// used to be fire-and-forget with an empty .catch, so a server-side failure was
-// invisible: the setting appeared to stick and then silently reverted on the next
-// getSettings(). Report the failure instead -- the local change is still applied,
-// so the message says it was not saved rather than that it did not work.
+// pick* handlers apply locally then persist, reporting any server save failure
+// rather than failing silently while keeping the local preview active.
 function persistUi(patch) {
   // Only leaving the page makes this failure moot; a Reload in between must
   // not hide that the appearance choice was not saved.
@@ -991,8 +980,6 @@ onUnmounted(() => {
 :deep(.form-grid) input[type=text],
 :deep(.form-grid) input[type=password],
 :deep(.form-grid) input[type=number] { width: 100%; }
-
-:deep(.hint) { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
 
 .password-card { grid-column: 1 / -1; }
 

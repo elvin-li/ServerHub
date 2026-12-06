@@ -18,6 +18,7 @@ import ssl
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
+from hub import _safe
 
 _PRIVATE_SUFFIXES = (".local", ".lan", ".internal", ".home", ".arpa")
 _BLOCKED_HOSTS = frozenset({
@@ -45,13 +46,7 @@ _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isa(value, kinds) -> bool:
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 def _aton_component_out_of_range(host: str) -> bool:
@@ -108,12 +103,7 @@ def is_numeric_host(host) -> bool:
 
 
 def _ip_from_host(host: str):
-    """Parse *host* as an IP, including integer/hex IPv4 and IPv4-mapped IPv6.
-
-    ``http://2852039166/`` is 169.254.169.254 (cloud metadata) written as a
-    decimal dword.  ``ipaddress`` rejects that spelling, so the hostname
-    branch used to treat it as a single-label LAN name and allow it.
-    """
+    """Parse *host* as an IP, including integer/hex IPv4 and IPv4-mapped IPv6."""
     if not _isa(host, str):
         return None
     try:
@@ -124,9 +114,9 @@ def _ip_from_host(host: str):
         n = None
         try:
             if host.isascii() and host.isdigit():
-                # Unicode digits pass isdigit() (``١٢٣`` → 123) and used to
-                # become 0.0.0.123, a leftover "local" origin.  Non-ASCII
-                # superscripts that pass isdigit() ValueError ``int()``.
+                # Unicode digits pass isdigit() (``١٢٣`` → 123) and can
+                # otherwise become 0.0.0.123, a malformed value "local"
+                # origin.
                 n = int(host)
             elif _HEX_HOST.match(host):
                 n = int(host, 16)
@@ -134,13 +124,10 @@ def _ip_from_host(host: str):
             n = None
         if n is None or n < 0 or n > 0xFFFFFFFF:
             # libc accepts 127.1 / 0177.0.0.1; ipaddress does not.
-            # inet_aton raises OSError for junk, ValueError for an embedded
-            # NUL, and UnicodeEncodeError (a ValueError) for a lone surrogate.
-            # Notify save used to 500 those after torn IPv6 was already caught.
             if _aton_component_out_of_range(host):
                 # macOS libc clamps an over-range number (``9`` x 5000, or
                 # 99999999999) to 255.255.255.255 instead of refusing it as
-                # glibc does, which made a digit-only leftover read as the
+                # glibc does, which made a digit-only malformed read as the
                 # (private) broadcast address and a LAN name.
                 return None
             try:
@@ -196,11 +183,11 @@ def _coerce_text(value) -> str | None:
     """*value* as an exact ``str`` for parsing, or ``None`` when it cannot be.
 
     The bare ``str(raw or "")`` these helpers used reflected into the
-    leftover itself: an over-cap YAML hex/octal int raised CPython's
+    malformed itself: an over-cap YAML hex/octal int raised CPython's
     4300-digit ``str()`` ValueError, and a subclass ``__bool__``/``__str__``
     bomb raised whatever it liked — either escaped every gate built on
-    :func:`_url_parts` / :func:`_utf8_host` instead of answering "not a
-    URL / not a hostname".
+    :func:`_url_parts` / :func:`_utf8_host` instead of answering "not a URL /
+    not a hostname".
     """
     if value is None:
         return ""
@@ -251,12 +238,7 @@ def _coerce_text(value) -> str | None:
 
 
 def _utf8_host(host: str) -> str | None:
-    """Strip brackets and reject leftovers that cannot be a hostname.
-
-    NUL was already refused; leftover ``\\ud800`` still passed the LAN-name
-    branch of :func:`local_connect_peer` / :func:`notify_connect_peer` and
-    500'd the later UTF-8 encode (or ``create_connection``).
-    """
+    """Strip brackets and reject leftovers that cannot be a hostname."""
     host = _coerce_text(host)
     if host is None:
         return None
@@ -271,11 +253,7 @@ def _utf8_host(host: str) -> str | None:
 
 
 def _url_parts(raw: str):
-    """``urlsplit`` plus hostname, or ``None`` when the leftover is not a URL.
-
-    ``urlsplit('http://[::1')`` and ``http://[]`` raise ValueError on 3.12.
-    Notify save used to 500 POST /api/alerts/channels on a torn IPv6 paste.
-    """
+    """``urlsplit`` plus hostname, or ``None`` when the malformed value is not a URL."""
     text = _coerce_text(raw)
     if text is None:
         return None
@@ -283,19 +261,19 @@ def _url_parts(raw: str):
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
-        # Leftover ``\\ud800`` in the path of an otherwise-local URL used to
-        # return an origin Starlette could not UTF-8 encode.
+        # Stale ``\\ud800`` in the path of an otherwise-local URL can
+        # otherwise return an origin Starlette could not UTF-8 encode.
         return None
     try:
         parts = urlsplit(text)
         host = (parts.hostname or "").strip("[]").lower()
-        # .port re-parses the netloc tail lazily: a nonnumeric or
-        # out-of-range port ("http://127.0.0.1:x", ":-1", ":99999") passed
-        # every gate built on this helper, so PUT /api/settings persisted an
-        # ollama.url that urllib can never dial (http.client.InvalidURL on
-        # every later probe) and whose ``urlsplit(base_url()).port`` read
-        # ValueError'd ollama health_checks() outside its try — collapsing
-        # every Ollama health row into one generic "check failed".  Same
+        # .port re-parses the netloc tail lazily: a nonnumeric or out-of-range
+        # port ("http://127.0.0.1:x", ":-1", ":99999") passed every gate built
+        # on this helper, so PUT /api/settings persisted an ollama.url that
+        # urllib can never dial (http.client.InvalidURL on every later probe)
+        # and whose ``urlsplit(base_url()).port`` read would otherwise raise
+        # ValueError on ollama health_checks() outside its try — collapsing
+        # every Ollama health row into one generic "check failed". Same
         # probe-at-validation rule as catalog_remote.validate_source_url.
         parts.port
     except (ValueError, UnicodeError):
@@ -386,8 +364,8 @@ def is_allowed_notify_host(host: str, *, resolve_required: bool = False) -> bool
     except OSError:
         infos = []
     except (UnicodeError, ValueError):
-        # Lone surrogates / illegal IDNA — not a resolver blip.  Used to
-        # 500 notify save after inet_aton was already guarded.
+        # Lone surrogates / illegal IDNA — not a resolver blip. can otherwise
+        # trigger HTTP 500 notify save after inet_aton was already guarded.
         return False
     if not infos:
         # Public hosts must not skip the check on a resolver blip (the

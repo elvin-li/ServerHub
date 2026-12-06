@@ -40,6 +40,7 @@ from typing import Any
 from hub.config import cfg, update_settings
 from hub.errors import api_error
 from hub.util import strftime_now
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -74,39 +75,20 @@ _refresh_lock = threading.Lock()
 _generation = 0
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the bare gates themselves — planted as the cfg root, the
-    ``settings`` map, the ``storage_pool`` block, the ``members`` list, a
-    member value, the ``name`` / ``policy`` scalars (through ``_text``'s
-    first rank gate), a ``list_volumes`` row, or the listing return — and
-    500'd all four pool routes at once, one line ahead of the laundering
-    built to absorb junk shapes (the system/status/usage_svc rule).  A real
-    subclass still matches through the C-level type check; only a value
-    that cannot answer what it is takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 def _sequence_rows(value) -> list:
-    """Materialised rows of a leftover list/tuple, or ``[]`` fail-closed.
+    """Materialised rows of a malformed list/tuple, or ``[]`` fail-closed.
 
     The unbound ``list.__iter__`` walk this replaces guarded against a
-    *subclass* ``__iter__`` override, but the descriptor call itself ran
-    bare: a leftover whose ``__class__`` property *lies* (answers ``list``
-    without being one — or answers once and raises on the next look) passed
-    ``_isa`` and then blew the unbound ``list.__iter__`` with a TypeError
-    one line outside every try, 500ing all four pool routes at once.  The
-    descriptor still bypasses a real subclass's override; an impostor that
-    only claims the type takes the empty branch instead of the 500.
+    *subclass* ``__iter__`` override, but the descriptor call itself ran bare:
+    a malformed whose ``__class__`` property *lies* (answers ``list`` without
+    being one — or answers once and raises on the next look) passed ``_isa``
+    and then blew the unbound ``list.__iter__`` with a TypeError one line
+    outside every try, 500ing all four pool routes at once. The descriptor
+    still bypasses a real subclass's override; an impostor that only claims
+    the type takes the empty branch instead of the 500.
     """
     for base in (list, tuple):
         if _isa(value, base):
@@ -119,44 +101,17 @@ def _sequence_rows(value) -> list:
     return []
 
 
-def _mapping_get(mapping, key):
-    """Field read that a hostile mapping *key* cannot 500.
-
-    The ``hub.ups_svc._mapping_get`` rule, which this reader's unbound
-    ``dict.get`` calls never got: the unbound builtin bypasses a subclass
-    ``.get`` override, but the hash probe still runs the *stored keys'*
-    own ``__eq__`` — a leftover str-subclass key whose hash shadows
-    ``"settings"`` / ``"storage_pool"`` / ``"members"`` / ``"name"`` /
-    ``"policy"`` and whose ``__eq__`` raises used to detonate the bare
-    ``dict.get`` and 500 all four pool routes at once.  Only the shadowed
-    field degrades to its default; the siblings keep their sane data.
-    """
-    if not _isa(mapping, dict):
-        return None
-    try:
-        return dict.get(mapping, key)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_mapping_get = _safe.mapping_get
 
 
 def _match_policy(policy):
     """The canonical ``PLACEMENT_POLICIES`` entry equal to *policy*, or ``None``.
 
-    ``policy in PLACEMENT_POLICIES`` compares each known entry against the
-    caller's value, and when that value is a leftover the reflected
-    ``__eq__`` dispatches into it first — a str-subclass ``__eq__`` bomb, or
-    a bare object whose ``__eq__`` raises, detonated the membership gate in
-    ``_validate`` with a RuntimeError *outside* every try.  The routes hand
-    over a Pydantic-exact ``str``, but ``plan_pool`` / ``save_pool`` are also
-    called in-process, and there the bomb 500'd the service where every other
-    junk policy earns the coded ``storage_pool.bad_policy`` refusal.
-
     Comparing under a per-entry try both absorbs the bomb and hands back the
     *exact* known string, so a genuine str-subclass that merely equals a
     policy is never echoed into the response or persisted into services.yaml
     wearing its own ``__eq__`` / ``encode`` overrides.
+    
     """
     for known in PLACEMENT_POLICIES:
         try:
@@ -170,21 +125,14 @@ def _match_policy(policy):
 
 
 def _wants_refresh(force) -> bool:
-    """Truthiness of the overview's refresh flag that a leftover cannot 500.
-
-    ``pool_overview`` opened with ``if not force:``, and ``not`` reflects
-    into the flag's own ``__bool__`` (or ``__len__``) — the one public
-    parameter this module never laundered after mounts / policy / name /
-    min_free_gb were sealed.  The route hands over a FastAPI-exact ``bool``,
-    but the overview is also called in-process, and a leftover flag whose
-    ``__bool__`` raises detonated the reader itself — the same reader
-    ``save_pool`` / ``clear_pool`` re-enter after their config writes.
+    """Truthiness of the overview's refresh flag that a malformed cannot 500.
 
     A flag that cannot answer whether it is truthy degrades to *refresh*:
     rebuilding from ``df`` costs one sweep and can never lie, while serving
     the cache would answer a caller whose intent is unknowable with data it
     may have been trying to bypass (the invalidate-on-doubt rule the disk
     routes already follow).
+    
     """
     if type(force) is bool:
         return force
@@ -201,22 +149,9 @@ def _pool_config() -> dict:
 
     Absent configuration is the normal state: the panel should show the
     candidate disks and let the operator decide, not invent a pool.
-
-    ``dict.get`` / ``list.__iter__``, not the bound methods (the
-    ``settings_section`` convention this reader predates): ``cfg()`` parses
-    YAML to exact types, but the nested values are whatever an in-process
-    caller last stored, and a dict-*subclass* settings map (or pool block)
-    with a bombing ``.get`` / ``__bool__`` — or a list-subclass ``members``
-    whose ``__iter__`` raises — used to detonate this reader and 500 all
-    four pool routes at once (GET /api/storage/pool, plan, save, and clear
-    *after* its config write had already landed).  The unbound builtins read
-    the C-level storage underneath the override, so only the truly hostile
-    value degrades to its default.  The ``or {}`` truth tests are gone for
-    the same reason: they only existed to turn None into ``{}``, which the
-    isinstance gates already do, and they ran a subclass ``__bool__``.
     """
-    # Guarded like settings_section: a snapshot provider that raises used to
-    # escape this reader and 500 every pool route.
+    # Guarded like settings_section: a snapshot provider that raises can
+    # otherwise escape this reader and 500 every pool route.
     try:
         data = cfg()
     except _CONTROL_FLOW:
@@ -224,13 +159,14 @@ def _pool_config() -> dict:
     except BaseException:
         data = {}
     # _mapping_get, not bare ``dict.get``-under-isinstance: a ``__class__``
-    # property bomb detonated each rank gate, and a hash-shadowing key bomb
-    # detonated each unbound ``dict.get``'s probe (see the helpers above).
+    # property bomb would fail on each rank gate, and a hash-shadowing key
+    # bomb would fail on each unbound ``dict.get``'s probe (see the helpers
+    # above).
     settings = _mapping_get(data, "settings")
     raw = _mapping_get(settings, "storage_pool")
     if not _isa(raw, dict):
         raw = {}
-    # _sequence_rows, not a bare unbound ``list.__iter__``: a leftover whose
+    # _sequence_rows, not a bare unbound ``list.__iter__``: a malformed whose
     # ``__class__`` lies as ``list`` passed the rank gate and the descriptor
     # call TypeError'd outside every try, 500ing all four pool routes.
     members = []
@@ -246,9 +182,9 @@ def _pool_config() -> dict:
     try:
         # ``except Exception``, not the (TypeError, ValueError, OverflowError)
         # tuple: ``float()`` reflects into the stored value's own
-        # ``__float__``, and the ``or 0`` runs its ``__bool__`` — a leftover
-        # subclass bomb in either used to raise past the tuple and 500 the
-        # same four routes.
+        # ``__float__``, and the ``or 0`` runs its ``__bool__`` — a malformed
+        # subclass bomb in either can otherwise raise past the tuple and 500
+        # the same four routes.
         min_free = float(_mapping_get(raw, "min_free_gb") or 0)
     except _CONTROL_FLOW:
         raise
@@ -265,47 +201,14 @@ def _pool_config() -> dict:
 
 
 def _text(raw) -> str:
-    """Volume string field as a JSON-safe string.
-
-    ``list_volumes`` leftover ``mount: inf`` / ``disk_id: bytes`` used to 500
-    GET /api/storage/pool under Starlette's ``allow_nan=False`` encoder.
-    A leftover ``\\ud800`` YAML name / mount still 500'd the UTF-8 encode.
-
-    Ints coerce via the str() probe, not an ``isinstance(str)`` gate:
-    services.yaml is hand-editable, so ``name: 2026`` arrives *already-int*
-    and used to silently read as the default "pool", and a numeric member
-    vanished from the view entirely — not even listed as missing.  Only an
-    over-cap leftover (YAML hex/octal loads uncapped; its str() is the same
-    digit-cap ValueError json.dumps would raise) still reads as "".
-
-    Unbound-base scrubs throughout (the modules5/cf7 convention): a leftover
-    *subclass* passes every isinstance gate here wearing its own protocol
-    overrides, and through ``_pool_config`` each of these used to raise out
-    of this coercer and 500 all four pool routes at once — an int-subclass
-    ``__str__`` bomb (the bare ``str()`` reflected into it and RuntimeError
-    is not the digit-cap ValueError), a float-subclass ``__eq__`` bomb (the
-    nan/inf probes ran it), a str-subclass self-``__str__`` ``encode`` bomb
-    (the bound encode dispatched into the override), a bytes-subclass
-    ``__bytes__``/``decode`` bomb, a list-subclass ``__bool__`` /
-    ``__getitem__`` bomb, a bare ``__eq__`` bomb (the old
-    ``raw in (None, False, True, "")`` tuple probe), and an ``isoformat``
-    ``__getattr__`` bomb.  ``int.__index__`` / ``str.encode`` /
-    ``bytes.decode`` / ``list.__getitem__`` read the real content underneath
-    the override, so the real text still renders and only the truly
-    unrenderable degrades to "".
-
-    ``_isa`` on every rank gate, not bare ``isinstance``: a leftover whose
-    ``__class__`` is a *raising property* detonated the very first gate here
-    — as a member value, the ``name``, or the ``policy`` — and 500'd all
-    four pool routes ahead of every scrub below (the system/status rule).
-    """
+    """Volume string field as a JSON-safe string."""
     if _isa(raw, (list, tuple)):
-        # _isa again, not the bare ``isinstance`` this line used to run: a
-        # leftover whose ``__class__`` property answers ``list`` once and
-        # raises on the next look passed the tuple gate above and detonated
-        # the base pick itself — 500ing all four pool routes through the
-        # name, the policy, or one member value.  A mispicked base for such
-        # an impostor just TypeErrors the unbound call inside the try.
+        # _isa again, not the bare ``isinstance`` this line can otherwise run:
+        # a malformed whose ``__class__`` property answers ``list`` once and
+        # raises on the next look passed the tuple gate above and would fail
+        # on the base pick itself — 500ing all four pool routes through the
+        # name, the policy, or one member value. A mispicked base for such an
+        # impostor just TypeErrors the unbound call inside the try.
         base = list if _isa(raw, list) else tuple
         try:
             raw = base.__getitem__(raw, 0) if base.__len__(raw) else ""
@@ -335,7 +238,7 @@ def _text(raw) -> str:
         try:
             # int.__index__ launders a subclass to an exact int ahead of the
             # digit-cap probe; str() of that exact int cannot reflect back
-            # into a leftover ``__str__`` override.
+            # into a malformed ``__str__`` override.
             return str(int.__index__(raw))
         except _CONTROL_FLOW:
             raise
@@ -343,9 +246,9 @@ def _text(raw) -> str:
             return ""
     if _isa(raw, float):
         # Every exact float already read as "" (nan/inf via the explicit
-        # probe, finite via the no-isoformat fall-through); stating it as
-        # one branch removes the ``!=`` / ``in`` equality probes a subclass
-        # ``__eq__`` bomb used to detonate.
+        # probe, finite via the no-isoformat fall-through); stating it as one
+        # branch removes the ``!=`` / ``in`` equality probes a subclass
+        # ``__eq__`` bomb can otherwise detonate.
         return ""
     if raw is None or _isa(raw, (dict, set, frozenset)):
         return ""
@@ -364,14 +267,14 @@ def _text(raw) -> str:
             raise
         except BaseException:
             return ""
-        # isoformat() is usually a str; a leftover that returns inf
-        # used to TypeError ``.encode`` on GET /api/storage/pool.
+        # isoformat() is usually a str; a malformed value that returns inf can
+        # otherwise TypeError ``.encode`` on GET /api/storage/pool.
         if stamped is raw:
             return ""
         try:
             return _text(stamped)
         except RecursionError:
-            # A leftover isoformat *chain* (A stamps B, B stamps A) is not
+            # A malformed isoformat *chain* (A stamps B, B stamps A) is not
             # caught by the identity probe above.
             return ""
     try:
@@ -392,18 +295,7 @@ def _text(raw) -> str:
 
 
 def _finite_float(raw) -> float:
-    """Finite exact float, degrading junk to 0.0 field-level.
-
-    ``type(raw) is bool`` and ``raw is None``, not the old
-    ``isinstance(raw, bool) or raw in (None, "")``: the isinstance ran a
-    lying/raising ``__class__`` and the tuple ``in`` ran a leftover
-    subclass ``__eq__`` — either bomb in one ``df`` field used to throw
-    the whole healthy row away through ``_candidates``' per-row try.
-    ``except Exception``: ``float()`` reflects into the value's own
-    ``__float__``.  ``float.__float__`` launders a subclass result to an
-    exact float so the nan/inf probes below cannot run a subclass
-    ``__eq__`` either.
-    """
+    """Finite exact float, degrading junk to 0.0 field-level."""
     if type(raw) is bool or raw is None:
         return 0.0
     try:
@@ -429,8 +321,10 @@ def _finite_int(raw) -> int:
 
 
 def _json_gb(raw) -> float:
-    """Finite GB total. Two leftover ``1e308`` members summed to inf and
-    ``int(round(inf/inf*100))`` OverflowError'd GET /api/storage/pool."""
+    """Finite GB total. Two malformed ``1e308`` members summed to inf and
+    ``int(round(inf/inf*100))`` would otherwise raise OverflowError on GET
+    /api/storage/pool.
+    """
     try:
         value = round(float(raw), 1)
     except (TypeError, ValueError, OverflowError):
@@ -451,13 +345,14 @@ def _candidates() -> list[dict]:
         raise
     except BaseException:
         # The pool4 guard below covered *iteration* but not the call: a
-        # list_volumes that raised outright (a seam replacement, a leftover
-        # that slips its own guards) still 500'd every pool route at once —
-        # clear *after* its config write had already landed.  Same honest
-        # degrade as the iteration bomb: no candidates, members read missing.
+        # list_volumes that raised outright (a seam replacement, a malformed
+        # value that slips its own guards) still would otherwise trigger HTTP
+        # 500 on every pool route at once — clear *after* its config write had
+        # already landed. Same honest degrade as the iteration bomb: no
+        # candidates, members read missing.
         volumes = []
     # _isa, not bare isinstance: a listing return whose ``__class__`` is a
-    # raising property detonated this gate one line past the call guard.
+    # raising property would fail on this gate one line past the call guard.
     if not _isa(volumes, list):
         volumes = []
     try:
@@ -466,25 +361,26 @@ def _candidates() -> list[dict]:
         raise
     except BaseException:
         # A volume listing that passes the isinstance gate but refuses
-        # *iteration* (odd list subclass from the seam) used to raise out of
-        # this loop and 500 every pool route at once — GET /api/storage/pool,
-        # plan, save, and clear *after* its config write had already landed —
-        # the ups_svc/storage_svc/usage_svc materialize-under-guard rule this
-        # module missed.  No candidates is the honest degrade: the overview
-        # reports members as missing, and the mutations answer their coded
-        # refusals instead of a bare 500.
+        # *iteration* (odd list subclass from the seam) can otherwise raise
+        # out of this loop and 500 every pool route at once — GET
+        # /api/storage/pool, plan, save, and clear *after* its config write
+        # had already landed — the ups_svc/storage_svc/usage_svc
+        # materialize-under-guard rule this module missed. No candidates is
+        # the honest degrade: the overview reports members as missing, and the
+        # mutations answer their coded refusals instead of a bare 500.
         volumes = []
     for vol in volumes:
-        # _isa: one row whose ``__class__`` is a raising property used to
-        # detonate this per-row gate and 500 all four pool routes, where
-        # every other junk row already drops silently.
+        # _isa: one row whose ``__class__`` is a raising property can
+        # otherwise detonate this per-row gate and 500 all four pool routes,
+        # where every other junk row already drops silently.
         if not _isa(vol, dict):
             continue
         try:
             # Per-row guard, same class as the iteration bomb above: a dict
             # *subclass* passes the isinstance gate with a ``.get`` that
-            # raises, and one such row used to cost all four pool routes.
-            # Dropping the hostile row keeps its healthy siblings rendering.
+            # raises, and one such row can otherwise cost all four pool
+            # routes. Dropping the hostile row keeps its healthy siblings
+            # rendering.
             if vol.get("kind") not in POOLABLE_KINDS:
                 continue
             mount = _text(vol.get("mount"))
@@ -522,22 +418,22 @@ def _pick_target(members: list[dict], policy: str, counter: int = 0) -> str | No
     if not usable:
         return None
     # _match_policy, not bare ``policy == ...`` compares: the string compare
-    # dispatches into the left operand's ``__eq__`` first, so a leftover
-    # policy (a str-subclass ``__eq__`` bomb) detonated the placement pick
+    # dispatches into the left operand's ``__eq__`` first, so a malformed
+    # policy (a str-subclass ``__eq__`` bomb) would fail on the placement pick
     # for a direct in-process caller — the routes reach here only through
-    # ``_build`` / ``plan_pool``, which already canonicalized.  An unknown
+    # ``_build`` / ``plan_pool``, which already canonicalized. An unknown
     # policy keeps falling through to most-free, exactly as before.
     policy = _match_policy(policy) or DEFAULT_POLICY
     if policy == "least-used-pct":
         return min(usable, key=lambda m: m["pct"])["mount"]
     if policy == "round-robin":
         # Guarded unbound ``int.__index__``: ``counter % len(usable)``
-        # reflects into the counter's own ``__mod__`` (and a plain int()
-        # would reflect into ``__int__``), so the one leftover an advancing
+        # reflects into the counter's own ``__mod__`` (and a plain int() would
+        # reflect into ``__int__``), so the one malformed an advancing
         # round-robin caller could hand this — an int-subclass whose
-        # arithmetic raises, a bool, a non-number — detonated the pick
-        # where every other junk placement input degrades.  Step 0 (the
-        # first usable member) is the same answer a fresh counter gives.
+        # arithmetic raises, a bool, a non-number — would fail on the pick
+        # where every other junk placement input degrades. Step 0 (the first
+        # usable member) is the same answer a fresh counter gives.
         try:
             step = int.__index__(counter)
         except _CONTROL_FLOW:
@@ -702,10 +598,10 @@ def _build() -> dict:
 
 def pool_overview(force: bool = False) -> dict:
     """Cached pool view.  Single-flight so a polling page cannot stack `df`."""
-    # _wants_refresh, not a bare ``not force``: the reflected ``__bool__``
-    # used to detonate the reader itself for in-process callers (see the
-    # helper).  The route's FastAPI-exact bool takes the type-is-bool fast
-    # path unchanged.
+    # _wants_refresh, not a bare ``not force``: the reflected ``__bool__`` can
+    # otherwise detonate the reader itself for in-process callers (see the
+    # helper). The route's FastAPI-exact bool takes the type-is-bool fast path
+    # unchanged.
     force = _wants_refresh(force)
     if not force:
         with _lock:
@@ -744,29 +640,29 @@ def _validate(mounts: list[str], policy: str) -> tuple[list[str], list[dict]]:
     Returns the de-duplicated mount list and the resolved member records.
     """
     # _match_policy, not a bare ``policy not in PLACEMENT_POLICIES``: the
-    # tuple membership test runs the caller value's ``__eq__``, and a leftover
-    # policy (a str-subclass ``__eq__`` bomb, or a bare object that raises from
-    # ``__eq__``) detonated it with a RuntimeError one line outside every try,
-    # 500ing plan/save for in-process callers where junk policies already earn
-    # the coded refusal.
+    # tuple membership test runs the caller value's ``__eq__``, and a
+    # malformed policy (a str-subclass ``__eq__`` bomb, or a bare object that
+    # raises from ``__eq__``) would fail on it with a RuntimeError one line
+    # outside every try, 500ing plan/save for in-process callers where junk
+    # policies already earn the coded refusal.
     if _match_policy(policy) is None:
         raise api_error("storage_pool.bad_policy", policy=policy)
 
     wanted: list[str] = []
     # Guarded unbound walk (the smart_test_svc.set_schedule rule): the routes
     # hand over Pydantic-exact lists, but the service is also called
-    # in-process, and a leftover list-subclass ``__bool__``/``__iter__`` bomb
-    # used to blow the old ``(mounts or [])`` raw out of GET-adjacent
+    # in-process, and a malformed list-subclass ``__bool__``/``__iter__`` bomb
+    # can otherwise blow the old ``(mounts or [])`` raw out of GET-adjacent
     # POST /api/storage/pool/plan and /save for those callers, where junk
-    # mounts already earn their coded refusals.  _isa for the same
-    # in-process callers: a mounts value whose ``__class__`` is a raising
-    # property detonated the bare gate itself.
-    # _sequence_rows, not bare unbound ``__iter__`` calls: a mounts value
-    # whose ``__class__`` *lies* as list/tuple passed the _isa gates and the
-    # descriptor call itself TypeError'd out of plan/save for in-process
-    # callers, where junk mounts already earn their coded refusals.
+    # mounts already earn their coded refusals. _isa for the same in-process
+    # callers: a mounts value whose ``__class__`` is a raising property would
+    # fail on the bare gate itself. _sequence_rows, not bare unbound
+    # ``__iter__`` calls: a mounts value whose ``__class__`` *lies* as
+    # list/tuple passed the _isa gates and the descriptor call itself
+    # TypeError'd out of plan/save for in-process callers, where junk mounts
+    # already earn their coded refusals.
     for raw in _sequence_rows(mounts):
-        # _text, not str(): a leftover int already past CPython's int->str
+        # _text, not str(): a malformed int already past CPython's int->str
         # digit cap made ``str(raw)`` itself ValueError out of the endpoint
         # instead of the coded refusal every other junk mount gets.
         m = _text(raw).strip()
@@ -832,8 +728,8 @@ def save_pool(mounts: list[str], policy: str = DEFAULT_POLICY, name: str = "",
     # services.yaml carrying its own ``__eq__`` / ``encode`` overrides.
     policy = _match_policy(policy) or DEFAULT_POLICY
 
-    # _text for the same reason as _validate: a leftover over-digit-cap int
-    # name made ``str()`` ValueError, and a leftover ``\ud800`` name would be
+    # _text for the same reason as _validate: a malformed over-digit-cap int
+    # name made ``str()`` ValueError, and a malformed ``\ud800`` name would be
     # persisted raw into services.yaml; scrub before writing, not after.
     clean_name = _text(name).strip() or "pool"
     # Cap after the scrub: the scrubbed text is what would be persisted, and
@@ -841,9 +737,9 @@ def save_pool(mounts: list[str], policy: str = DEFAULT_POLICY, name: str = "",
     if len(clean_name) > _NAME_CAP:
         raise api_error("storage_pool.name_too_long", max=_NAME_CAP)
     # No ``or 0`` and ``except Exception``, not the narrow tuple: the routes
-    # hand over a Pydantic-exact float, but an in-process caller's leftover
-    # subclass used to detonate the ``or``'s ``__bool__`` probe (or raise
-    # past the tuple from its own ``__float__``) out of save_pool where
+    # hand over a Pydantic-exact float, but an in-process caller's malformed
+    # subclass can otherwise detonate the ``or``'s ``__bool__`` probe (or
+    # raise past the tuple from its own ``__float__``) out of save_pool where
     # every other junk floor already degrades to no reservation.
     if min_free_gb is None:
         floor = 0.0

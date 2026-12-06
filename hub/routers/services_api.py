@@ -1,5 +1,6 @@
 """Services page management APIs."""
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -13,39 +14,10 @@ from hub.errors import api_error
 from hub.status import invalidate_status, member_service_summary
 
 
-def _isinst(value, types) -> bool:
-    """isinstance that a leftover raising ``__class__`` cannot 500 through."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as int/None/bytes; leftover ``\\ud800`` used
-    to 500 POST /api/services/bulk-action under Starlette's UTF-8 encode.
-    """
-    if _isinst(value, (bytes, bytearray)):
-        value = value.decode("utf-8", "replace")
-    elif value is None:
-        return ""
-    else:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    return value.encode("utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text
 
 
 router = APIRouter(tags=["services"])

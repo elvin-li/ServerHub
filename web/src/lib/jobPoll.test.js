@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { jobPollDelay, tabHidden } from './jobPoll.js'
+import { createJobPoller, jobPollDelay, tabHidden } from './jobPoll.js'
 
 describe('jobPollDelay', () => {
   it('is the base delay with no failures', () => {
@@ -27,5 +27,52 @@ describe('tabHidden', () => {
     expect(tabHidden()).toBe(true)
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
     expect(tabHidden()).toBe(false)
+  })
+})
+
+describe('createJobPoller', () => {
+  afterEach(() => {
+    delete document.hidden
+    vi.useRealTimers()
+  })
+
+  it('pauses when hidden, resumes on visible, and stops when poll returns false', async () => {
+    vi.useFakeTimers()
+    let hidden = true
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    let calls = 0
+    const poller = createJobPoller({
+      intervalMs: 1000,
+      poll: async () => {
+        calls += 1
+        return calls < 2
+      },
+    })
+    await Promise.resolve()
+    expect(calls).toBe(0)
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(calls).toBe(2)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(calls).toBe(2)
+    poller.stop()
+  })
+
+  it('invokes onError once per failure and stops cleanly on stop()', async () => {
+    vi.useFakeTimers()
+    const errs = []
+    const poller = createJobPoller({
+      intervalMs: 1000,
+      poll: async () => { throw new Error('boom') },
+      onError: (e, n) => errs.push([e.message, n]),
+    })
+    await Promise.resolve()
+    expect(errs).toEqual([['boom', 1]])
+    poller.stop()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(errs).toEqual([['boom', 1]])
   })
 })

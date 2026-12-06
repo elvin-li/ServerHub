@@ -9,20 +9,10 @@ from pydantic import BaseModel
 
 from hub import audit, auth, docker_info_svc, health_svc, identity_svc, system_settings_svc, users_svc
 from hub.tools_svc import launchd_timers
+from hub import _safe
 
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 router = APIRouter(tags=["unraid-parity"])
@@ -77,10 +67,10 @@ def api_docker_info():
 @router.get("/api/scheduler")
 def api_scheduler():
     """Dedicated scheduler endpoint (alias of system/scheduler with Unraid naming)."""
-    # _json_tree, not a raw passthrough: this alias used to hand the timer
-    # rows straight to Starlette while GET /api/settings/scheduler sanitized
-    # the same data — a leftover ``\ud800`` label or an over-cap plist int
-    # answered a raw 500 here and a 200 there.
+    # _json_tree, not a raw passthrough: this alias can otherwise hand the
+    # timer rows straight to Starlette while GET /api/settings/scheduler
+    # sanitized the same data — a malformed ``\ud800`` label or an over-cap
+    # plist int answered a raw 500 here and a 200 there.
     timers = system_settings_svc._json_tree(launchd_timers())
     if not _isinst(timers, list):
         timers = []
@@ -174,7 +164,8 @@ def api_diagnostics_download():
             data, ensure_ascii=False, indent=2, default=str, allow_nan=False,
         )
     except (TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested diagnostics after _json_tree is not ValueError.
+        # RecursionError: malformed nested diagnostics after _json_tree is not
+        # ValueError.
         body = "{}"
     if _isinst(body, str):
         body = body.encode("utf-8", "replace").decode("utf-8")

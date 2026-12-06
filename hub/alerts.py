@@ -7,24 +7,22 @@ import os
 import re
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from hub import secure_io
 from hub.paths import DATA_DIR
 from hub.status import full_status
 from hub.util import read_text_capped, safe_json_loads, strftime_now, tail_file_lines
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 _INF = float("inf")
 #: ``str(n)`` cannot reach the digit cap for |n| below this.
 _SMALL_INT = 10**15
 
 ALERTS_FILE = DATA_DIR / "alerts.jsonl"
 STATE_FILE = DATA_DIR / "alert_state.json"
-#: Leftover multi-MB alert_state.json used to OOM GET /api/alerts.
+#: Multi-MB alert_state.json can otherwise OOM GET /api/alerts.
 _STATE_CAP = 256 * 1024
 MAX_ALERTS = 500
 _lock = threading.Lock()
@@ -42,20 +40,7 @@ _appends_since_trim = 0
 _TRIM_EVERY = 50
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is the digit-cap *ValueError* (not
-    JSONDecodeError) for the whole document: one poisoned cooldown stamp used
-    to make :func:`_load_state` return ``{}``, so every sweep saw
-    ``prev={}`` — per-service history, cooldown maps and the pending set all
-    gone at once — and re-announced every still-bad service, disk and
-    resource condition on every pass until the file was hand-fixed.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 _state_cache_lock = threading.Lock()
@@ -65,8 +50,9 @@ _state_cache: tuple[tuple[str, int, int, int] | None, dict | None] = (None, None
 def _load_state() -> dict:
     global _state_cache
     try:
-        # Path.exists() only swallows ENOENT/ELOOP.  EIO/ESTALE on a dying
-        # mount used to raise out of GET /api/alerts and POST /api/alerts/check.
+        # Path.exists() only swallows ENOENT/ELOOP. EIO/ESTALE on a dying
+        # mount can otherwise raise out of GET /api/alerts and POST
+        # /api/alerts/check.
         st = os.stat(STATE_FILE)
     except FileNotFoundError:
         return {}
@@ -74,18 +60,19 @@ def _load_state() -> dict:
         return {}
     sig = (str(STATE_FILE), st.st_mtime_ns, st.st_size, st.st_ino)
     with _state_cache_lock:
-        if _state_cache[0] == sig and _state_cache[1] is not None:
-            return copy.deepcopy(_state_cache[1])
+        cached = _state_cache[1] if _state_cache[0] == sig else None
+    if cached is not None:
+        return copy.deepcopy(cached)
     try:
         data = safe_json_loads(
             read_text_capped(STATE_FILE, _STATE_CAP), parse_int=_capped_json_int
         )
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested alert_state.json is not ValueError.
+        # RecursionError: deeply-nested alert_state.json is not ValueError.
         return {}
-    # A list/string leftover from a torn write used to raise
-    # ``prev.get(...)`` on every sweep and silence the alerter,
-    # UPS policy, and stale-runtime kickstarts for good.
+    # A list/string remnant from a torn write can otherwise raise
+    # ``prev.get(...)`` on every sweep and silence the alerter, UPS policy,
+    # and stale-runtime kickstarts for good.
     if not _isa(data, dict):
         return {}
     # Scrub keys on load, before they become the sweep's lookup keys.
@@ -101,13 +88,7 @@ def _load_state() -> dict:
 
 
 def _save_state(st: dict):
-    """Atomically publish alert state.
-
-    A crash mid-``write_text`` used to leave an empty/partial file. The next
-    sweep then saw ``prev={}``, lost cooldown maps, and re-announced every
-    still-bad SMART/resource condition — exactly the SSD thrash + alert spam
-    the write-if-changed path exists to prevent.
-    """
+    """Atomically publish alert state."""
     STATE_FILE.parent.mkdir(exist_ok=True)
     try:
         payload = json.dumps(
@@ -115,8 +96,9 @@ def _save_state(st: dict):
             ensure_ascii=False, indent=2, allow_nan=False,
         )
     except (TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover circular state after _jsonable_alert is not
-        # ValueError; POST /api/alerts/check used to 500 before the OSError guard.
+        # RecursionError: circular state after _jsonable_alert is not
+        # ValueError; POST /api/alerts/check can otherwise trigger HTTP 500
+        # before the OSError guard.
         return
     # replace_bytes: O_EXCL|O_NOFOLLOW tmp so a planted `{name}.{pid}.tmp`
     # symlink cannot redirect the write, then atomic replace onto the live file.
@@ -124,12 +106,12 @@ def _save_state(st: dict):
     try:
         secure_io.replace_bytes(STATE_FILE, payload.encode("utf-8"), fsync=False)
     except FileExistsError:
-        # Planted tmp symlink must surface — swallowing it used to look like a
-        # quiet no-op while alert state never landed on disk.
+        # Planted tmp symlink must surface — swallowing it can otherwise look
+        # like a quiet no-op while alert state never landed on disk.
         raise
     except OSError:
-        # Leftover directory occupying alert_state.json must not 500
-        # POST /api/alerts/check.
+        # Stale directory occupying alert_state.json must not 500 POST
+        # /api/alerts/check.
         pass
 
 
@@ -147,14 +129,15 @@ def _append_alert(alert: dict):
     except (TypeError, ValueError, OverflowError, RecursionError):
         return
     # file_lock as well as _lock: two panel processes sharing data/ (packaged
-    # .app + LaunchAgent) both run this sweep, and a trim in one used to swap
-    # away an alert row the other had just appended to the pre-replace inode.
+    # .app + LaunchAgent) both run this sweep, and a trim in one can otherwise
+    # swap away an alert row the other had just appended to the pre-replace
+    # inode.
     with _lock, secure_io.file_lock(ALERTS_FILE):
-        # A leftover directory occupying alerts.jsonl IsADirectoryError'd
-        # this append out of emit_alert (500ing the scheduler/UPS caller),
-        # and a leftover FIFO parked it forever.  Drop the node so the
-        # journal self-heals; a disk that still refuses loses this row,
-        # never the request.
+        # A stale directory occupying alerts.jsonl IsADirectoryError'd this
+        # append out of emit_alert (500ing the scheduler/UPS caller), and a
+        # stale FIFO parked it forever. Drop the node so the journal
+        # self-heals; a disk that still refuses loses this row, never the
+        # request.
         secure_io.drop_leftover_nonfile(ALERTS_FILE)
         try:
             secure_io.append_text(
@@ -173,7 +156,8 @@ def _append_alert(alert: dict):
             # forever; the per-line json parse skips mangled lines instead.
             lines = tail_file_lines(ALERTS_FILE, MAX_ALERTS, max_bytes=1024 * 1024)
             if len(lines) >= MAX_ALERTS:
-                # Atomic trim: a crash mid-write_text used to empty the trail.
+                # Atomic trim: a crash mid-write_text can otherwise empty the
+                # trail.
                 payload = "\n".join(lines[-MAX_ALERTS:]) + "\n"
                 secure_io.replace_bytes(
                     ALERTS_FILE, payload.encode("utf-8"), fsync=False
@@ -183,16 +167,17 @@ def _append_alert(alert: dict):
 
 
 def _alert_ts(raw) -> int | None:
-    """Epoch for the Alerts page.  Leftover ``t: 2026-08-19`` / ``.inf``
-    used to stringify and render as Invalid Date; ``t: null`` is dropped.
+    """Epoch for the Alerts page. Malformed ``t: 2026-08-19`` / ``.inf`` can
+    otherwise stringify and render as Invalid Date; ``t: null`` is dropped.
     """
     if type(raw) is bool or raw is None:
         return None
     if _isa(raw, int):
         if type(raw) is not int:
             try:
-                # Base coercion to an exact int: an int-subclass leftover with
-                # a ``__str__``/``__eq__`` bomb must not ride into the payload.
+                # Base coercion to an exact int: an int-subclass malformed
+                # value with a ``__str__``/``__eq__`` bomb must not ride into
+                # the payload.
                 raw = int.__index__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -203,7 +188,7 @@ def _alert_ts(raw) -> int | None:
         if type(raw) is not float:
             try:
                 # Base coercion to an exact float: a subclass ``__eq__`` bomb
-                # used to blow the NaN/inf probes below.
+                # can otherwise blow the NaN/inf probes below.
                 raw = float.__float__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -230,271 +215,45 @@ def _alert_ts(raw) -> int | None:
             try:
                 return int(text)
             except (ValueError, OverflowError):
-                # ValueError: a >4300-digit leftover ``t`` (CPython's str->int
-                # cap) — and non-ASCII digits that pass isdigit() — used to
-                # 500 GET /api/alerts through list_alerts.
+                # ValueError: a >4300-digit malformed ``t`` (CPython's
+                # str->int cap) — and non-ASCII digits that pass isdigit() —
+                # can otherwise trigger HTTP 500 GET /api/alerts through
+                # list_alerts.
                 return None
         return None
     return None
 
 
-def _isa(value, kinds) -> bool:
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a dict-subclass ``.get`` bomb cannot detonate.
-
-    The ``hub.notify_channels._mapping_get`` rule, which the check feeders'
-    seams never got: ``ups_svc.ups_status()``, ``metrics.latest_sample()``,
-    ``system_settings_svc.get_thresholds()`` and
-    ``storage_svc.smart_devices()`` hand back whatever an in-process caller
-    last cached, and ``_isa(x, dict)`` passes a subclass whose bound
-    ``get`` raises.  One such wrapper used to raise out of its whole check —
-    check_once's containment turned that into a *silently dead pass* (every
-    disk unwatched, the UPS countdown unannounced) rather than a 500, which
-    is the worst failure mode an alerting system has.  ``dict.get`` reads
-    the real C-level storage underneath the override, so the sane data a
-    poisoned wrapper carries still feeds the sweep.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        try:
-            return dict.get(mapping, key, default)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return default
+_mapping_get = _safe.mapping_get
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb.
-
-    The ``hub.jobs``/``hub.notify_channels`` rule: the truth tests hidden in
-    ``bool(n.get("enabled"))`` / ``th.get("enabled", True)`` /
-    ``st.get("settings") or {}`` used to detonate a junk stored value whose
-    ``__bool__`` raises — out of :func:`emit_alert` into its callers (the
-    UPS shutdown policy had already latched ENGAGED and never reached its
-    stop sequence; the scheduler's guard swallowed the alert its failure
-    streak had earned), and out of every ``_check_*`` pass into check_once's
-    containment.  Fails closed to False — a bomb flag is junk, not consent
-    to notify (or to sweep with it).
-    """
-    if type(value) is bool:
-        return value
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _pick(value, fallback):
-    """``value or fallback`` that a leftover ``__bool__`` bomb cannot blow."""
+    """``value or fallback`` that a malformed ``__bool__`` bomb cannot blow."""
     return value if _truthy(value) else fallback
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if type(value) is str and value.isascii() and " at 0x" not in value:
-        # Exact ASCII text with no `` at 0x...>`` repr tail passes every
-        # probe below unchanged.
-        return value
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode: a bytes-subclass ``.decode`` bomb riding a
-        # poisoned check row used to raise straight out of the sanitizer
-        # and 500 POST /api/alerts/check.
-        return _decode_bytes(value)
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
-def _jsonable_alert(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Leftover YAML ``name: 2026-08-19`` / ``kind: .inf`` used to land in the
-    ``check_once`` payload and 500 POST /api/alerts/check at encode time.
-    A leftover ``\\ud800`` in alerts.jsonl still 500'd GET /api/alerts.
-
-    Probes run on the *base* types (the modules5 unbound convention): a
-    subclass ``items()`` / ``__iter__`` / ``__str__`` / ``__eq__`` /
-    ``decode`` bomb, or a raising ``isoformat`` property, riding a row one
-    of the check feeders (ups_policy.sweep, freshness_svc.check_freshness,
-    stale_runtime.remediate) handed back used to raise out of this very
-    sanitizer in ``check_once``'s final sweep — the one spot no try/except
-    covers — and 500 POST /api/alerts/check.
-    """
-    if depth > 32:
-        return None
-    if type(value) is bool or value is None:
-        return value
-    # Exact JSON scalars (what json.loads yields) answer what the guarded
-    # branches below answer for them.
-    kind = type(value)
-    if kind is str:
-        return _utf8_text(value)
-    if kind is float:
-        return value if value == value and value != _INF and value != -_INF else None
-    if kind is int and -_SMALL_INT < value < _SMALL_INT:
-        return value  # far below CPython's int->str digit cap
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, dict):
-        out = {}
-        # Unbound base view: a dict-subclass ``items()`` bomb cannot 500,
-        # and the real entries in its C-level storage still walk.
-        for k, v in dict.items(value):
-            if type(k) is not str and not _isa(k, str):
-                # str() probe, not an isinstance gate: the gate silently
-                # dropped every numeric YAML/plist key (``123: …``) from the
-                # journal and the saved state.  An over-cap hex/octal int key
-                # loads uncapped and its str() *is* the digit-cap ValueError —
-                # drop just that entry, never the dict (or the route).
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable_alert(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if _isa(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot 500 and the real elements still survive.
-                return [_jsonable_alert(v, depth + 1) for v in base.__iter__(value)]
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__`` bomb
-                # raising anything but ValueError escaped the digit-cap
-                # probe below and 500'd the route.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/alerts.
-            return _jsonable_alert(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable_alert = _safe.jsonable
 
 
 def _service_id(raw) -> str:
-    """Service id for the sweep, via the str() probe.
-
-    services.yaml is hand-editable, so ``id: 123`` arrives as an *int*.  The
-    strict ``_isa(id, str)`` gate this replaces silently dropped the
-    row from the sweep: the service could go down without ever alerting, and
-    its saved per-service history vanished from alert_state.json.  YAML hex
-    (``id: 0xFF…``) loads uncapped (``int(x, 16)`` is exempt from CPython's
-    4300-digit conversion limit), so a bare ``str()`` on it *is* the
-    digit-cap ValueError — such a row has no renderable id and is dropped,
-    not the sweep.  Lists/None/bool stay dropped: an unhashable leftover
-    ``id: [foo]`` used to TypeError ``services[sid]``.
-    """
+    """Service id for the sweep, via the str() probe."""
     if _isa(raw, str):
         if type(raw) is str:
             return raw
         try:
             # Exact-str copy: a str-subclass id whose ``__hash__``/``__eq__``
-            # raises used to detonate the ``services[sid]`` dict insert.
+            # raises can otherwise detonate the ``services[sid]`` dict insert.
             return str.__str__(raw)
         except _CONTROL_FLOW:
             raise
@@ -517,16 +276,28 @@ def _service_id(raw) -> str:
         return ""
 
 
+_ORIG_TAIL_FILE_LINES = tail_file_lines
+_alerts_list_lock = threading.Lock()
+_alerts_list_cache: tuple[tuple[str, int, int, int, int], list[dict]] | None = None
+
+
 def list_alerts(limit: int = 50) -> list:
+    global _alerts_list_cache
     try:
         n = max(1, min(int(limit), MAX_ALERTS))
     except (TypeError, ValueError, OverflowError):
         n = 50
+    sig = None
     try:
         if not ALERTS_FILE.exists():
             return []
-        # Tail rather than slurp: ``lines[-limit:]`` after a full read loaded
-        # the whole journal, and ``limit=0`` is ``[-0:]`` — the entire file.
+        if tail_file_lines is _ORIG_TAIL_FILE_LINES:
+            st = os.stat(ALERTS_FILE)
+            sig = (str(ALERTS_FILE), st.st_mtime_ns, st.st_size, st.st_ino, n)
+            with _alerts_list_lock:
+                cached = _alerts_list_cache
+            if cached is not None and cached[0] == sig:
+                return [dict(r) for r in cached[1]]
         lines = [ln for ln in tail_file_lines(ALERTS_FILE, n) if ln.strip()]
     except OSError:
         return []
@@ -535,9 +306,6 @@ def list_alerts(limit: int = 50) -> list:
         try:
             parsed = safe_json_loads(ln)
         except (ValueError, RecursionError):
-            # ValueError, not just JSONDecodeError: a leftover >4300-digit
-            # number raises CPython's str->int digit-cap ValueError out of
-            # json.loads, which used to 500 GET /api/alerts on that line.
             continue
         if _isa(parsed, dict):
             row = _jsonable_alert(parsed)
@@ -545,6 +313,9 @@ def list_alerts(limit: int = 50) -> list:
                 row["t"] = _alert_ts(row.get("t"))
                 out.append(row)
     out.reverse()
+    if sig is not None:
+        with _alerts_list_lock:
+            _alerts_list_cache = (sig, [dict(r) for r in out])
     return out
 
 
@@ -558,13 +329,13 @@ def notify_settings() -> dict:
     through unchanged.
     """
     from hub.config import settings_section
-    # Try-wrapped: settings_section's own ``isinstance`` gate runs a leftover
+    # Try-wrapped: settings_section's own ``isinstance`` gate runs a malformed
     # section's ``__class__`` property, so a bomb planted as the whole
-    # ``settings.notify`` value used to raise out of this read into every
-    # caller — emit_alert (the UPS shutdown policy and scheduler entry) and
-    # each per-check sweep's ``n = notify_settings()`` line.  A section that
-    # cannot answer what it is reads as unconfigured; when it returns at all
-    # it is already a plain dict copy.
+    # ``settings.notify`` value can otherwise raise out of this read into
+    # every caller — emit_alert (the UPS shutdown policy and scheduler entry)
+    # and each per-check sweep's ``n = notify_settings()`` line. A section
+    # that cannot answer what it is reads as unconfigured; when it returns at
+    # all it is already a plain dict copy.
     try:
         raw = settings_section("notify")
     except _CONTROL_FLOW:
@@ -630,20 +401,18 @@ def emit_alert(*, kind: str, level: str, alert_id: str, message: str,
         "id": alert_id,
         # Same shape as the sweep-loop alerts above: the Alerts page renders
         # a.name and a.event, and records missing them drew blank cells.
-        # _pick, not ``or``: a leftover title wearing a ``__bool__`` bomb
-        # used to raise before the alert was even recorded.
         "name": _pick(title, alert_id),
         "event": event,
         "message": message,
     }
     _append_alert(alert)
     n = notify_settings()
-    # _truthy/_mapping_get, not bool()/bare ``.get``: a ``__bool__`` bomb
-    # flag (or a dict-subclass ``.get`` bomb section) used to raise out of
-    # this public entry into its callers — the UPS shutdown policy had
-    # already latched ENGAGED and never reached its stop sequence, and the
-    # scheduler's containment swallowed the alert its failure streak had
-    # earned.  The journal row above always lands; junk flags fail closed.
+    # _truthy/_mapping_get, not bool()/bare ``.get``: a ``__bool__`` bomb flag
+    # (or a dict-subclass ``.get`` bomb section) can otherwise raise out of
+    # this public entry into its callers — the UPS shutdown policy had already
+    # latched ENGAGED and never reached its stop sequence, and the scheduler's
+    # containment swallowed the alert its failure streak had earned. The
+    # journal row above always lands; junk flags fail closed.
     if level == "down":
         wanted = _truthy(_mapping_get(n, "enabled"))
     elif event == "resolved":
@@ -664,13 +433,7 @@ def emit_alert(*, kind: str, level: str, alert_id: str, message: str,
 
 
 def _carry_prefixed(prev: dict, new_state: dict, prefix: str) -> None:
-    """Keep the last known ``prefix*`` states when this sweep could not read.
-
-    alert_state is rebuilt every sweep, so a check that bails on a failed
-    probe (pmset timeout, no metrics sample yet) used to forget its rows: the
-    next good read saw ``old is None`` and re-announced the same fault, or
-    never announced its recovery.
-    """
+    """Keep the last known ``prefix*`` states when this sweep could not read."""
     try:
         items = list(dict.items(prev)) if _isa(prev, dict) else []
     except _CONTROL_FLOW:
@@ -690,9 +453,9 @@ def _resource_thresholds() -> dict:
 def _check_resource_thresholds(prev: dict, new_state: dict, now: int) -> list:
     """OMV/TrueNAS-style CPU/mem/disk threshold alerts with cooldown."""
     th = _resource_thresholds()
-    # _truthy/_mapping_get, not bare ``.get``/truth tests: a leftover
-    # thresholds wrapper that is a dict subclass with a bombing ``get`` —
-    # or an ``enabled`` flag whose ``__bool__`` raises — used to raise out
+    # _truthy/_mapping_get, not bare ``.get``/truth tests: a malformed
+    # thresholds wrapper that is a dict subclass with a bombing ``get`` — or
+    # an ``enabled`` flag whose ``__bool__`` raises — can otherwise raise out
     # of this pass into check_once's containment, silently losing every
     # resource alert for the sweep.
     if not _truthy(_mapping_get(th, "enabled", True)):
@@ -713,7 +476,7 @@ def _check_resource_thresholds(prev: dict, new_state: dict, now: int) -> list:
         _carry_prefixed(prev, new_state, "resource:")
         return []
     # _mapping_get: the cached sample is whatever the metrics thread last
-    # stored, and a dict-subclass ``.get`` bomb wrapper used to kill the
+    # stored, and a dict-subclass ``.get`` bomb wrapper can otherwise kill the
     # pass while its real readings sat intact in the C-level storage.
     cpu_val = _mapping_get(latest, "cpu_used_pct")
     if cpu_val is None:
@@ -747,19 +510,19 @@ def _check_resource_thresholds(prev: dict, new_state: dict, now: int) -> list:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # Leftover ``cpu_used_pct: 10**10000`` OverflowError'd the sweep
-            # (``int too large to convert to float`` is not ValueError).
-            # Exception, not the enumerated trio: ``float()`` dispatches into
-            # a subclass value's own ``__float__``, and a bomb there raised
-            # RuntimeError past the old net — dropping every check after the
-            # poisoned one from the pass.
+            # Malformed ``cpu_used_pct: 10**10000`` would otherwise raise
+            # OverflowError on the sweep (``int too large to convert to
+            # float`` is not ValueError). Exception, not the enumerated trio:
+            # ``float()`` dispatches into a subclass value's own
+            # ``__float__``, and a bomb there raised RuntimeError past the old
+            # net — dropping every check after the poisoned one from the pass.
             continue
         if (
             val_f != val_f or limit_f != limit_f
             or val_f in (float("inf"), float("-inf"))
             or limit_f in (float("inf"), float("-inf"))
         ):
-            # ``float(inf)`` succeeds and used to emit "CPU usage inf%".
+            # ``float(inf)`` succeeds and can otherwise emit "CPU usage inf%".
             continue
         key = f"resource:{rid}"
         over = val_f >= limit_f
@@ -868,13 +631,7 @@ _SMART_ALERT_TEXT = {
 
 
 def _format_alert(template: str, **kw) -> str:
-    """Fill an alert template without letting leftover values 500 the sweep.
-
-    ``str.format`` parses only the template, so a model named ``SSD {990}`` is
-    fine as a *value*.  A numeric spec (``{v:.0f}``) applied to a non-number
-    leftover — or a template field the caller forgot — used to raise and abort
-    the whole SMART pass (the sweep catches it, so the disk just goes silent).
-    """
+    """Fill an alert template without letting malformed values 500 the sweep."""
     try:
         return _utf8_text(template.format(**kw))
     except _CONTROL_FLOW:
@@ -936,8 +693,8 @@ def _as_epoch(raw, default: int = 0) -> int:
         if type(raw) is not float:
             try:
                 # Base coercion to an exact float: a subclass ``__eq__`` bomb
-                # (a leftover patched ``time.time`` included) used to blow the
-                # NaN/inf probes below.
+                # (a malformed patched ``time.time`` included) can otherwise
+                # blow the NaN/inf probes below.
                 raw = float.__float__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -1007,9 +764,10 @@ def _smart_num(raw) -> float | None:
     if _isa(raw, (int, float)):
         if _isa(raw, int) and type(raw) is not int:
             try:
-                # Base coercion first: an int-subclass ``__float__``/``__index__``
-                # bomb riding a cached smart row used to raise out of float()
-                # and silently abort the whole SMART pass.
+                # Base coercion first: an int-subclass
+                # ``__float__``/``__index__`` bomb riding a cached smart row
+                # can otherwise raise out of float() and silently abort the
+                # whole SMART pass.
                 raw = int.__index__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -1025,15 +783,15 @@ def _smart_num(raw) -> float | None:
         try:
             val = float(raw)
         except OverflowError:
-            # Leftover ``10**400`` OverflowError'd the SMART pass (``int`` too
-            # large to convert to float is not ValueError).  Inf/NaN used to
-            # render as "media errors=inf" after ``float(inf)`` succeeded.
+            # Malformed ``10**400`` would otherwise raise OverflowError on the
+            # SMART pass (``int`` too large to convert to float is not
+            # ValueError).
             return None
         if val != val or val in (float("inf"), float("-inf")):
             return None
         return val
     # _utf8_text, not bare str(): a subclass ``__str__`` bomb (or an over-cap
-    # int hiding behind one) used to raise here and kill the SMART pass.
+    # int hiding behind one) can otherwise raise here and kill the SMART pass.
     s = _utf8_text(raw).strip()
     if not s:
         return None
@@ -1071,14 +829,15 @@ def _smart_key(dev: dict) -> str:
     """
     # _mapping_get/_pick, not bare ``.get``/``or``: a dev row (or its smart
     # dict) that is a dict subclass with a bombing ``get`` — or a field whose
-    # ``__bool__`` raises under the ``or`` — used to abort the SMART pass.
+    # ``__bool__`` raises under the ``or`` — can otherwise abort the SMART
+    # pass.
     smart = _pick(_mapping_get(dev, "smart"), {})
     if not _isa(smart, dict):
         smart = {}
-    # _utf8_text, not bare str(): a leftover over-cap plist/YAML-hex int
+    # _utf8_text, not bare str(): a malformed over-cap plist/YAML-hex int
     # serial/model/size (uncapped ``int(x, 16)`` load) made str() raise the
     # digit-cap ValueError and silently aborted the whole SMART pass — every
-    # disk went unwatched.  Unrenderable fields coerce to "" and the next
+    # disk went unwatched. Unrenderable fields coerce to "" and the next
     # fallback identity is used instead.
     serial = _utf8_text(_pick(_mapping_get(smart, "serial"), "")).strip()
     model = _utf8_text(
@@ -1109,15 +868,16 @@ def _smart_reasons(smart: dict, th: dict) -> tuple[list[tuple[str, str]], list[t
     down: list[tuple[str, str]] = []
     warn: list[tuple[str, str]] = []
 
-    # The drive's own overall verdict, and the most authoritative signal available:
-    # the firmware has already weighed its internal attributes against the vendor's
-    # failure thresholds.  Anything that is not PASSED/OK is fatal, including
-    # "WARNING" -- smartctl uses that word for a drive that has crossed a vendor
-    # threshold, which is a different thing from our own soft warn level below.
-    # _utf8_text: a leftover over-cap int verdict must not raise str()'s
-    # digit-cap ValueError out of the pass (it coerces to "" — unknown).
-    # _mapping_get/_pick: a smart dict wearing a ``.get`` bomb, or a verdict
-    # wearing a ``__bool__`` bomb, used to abort the pass the same way.
+    # The drive's own overall verdict, and the most authoritative signal
+    # available: the firmware has already weighed its internal attributes
+    # against the vendor's failure thresholds. Anything that is not PASSED/OK
+    # is fatal, including "WARNING" -- smartctl uses that word for a drive
+    # that has crossed a vendor threshold, which is a different thing from our
+    # own soft warn level below. _utf8_text: a malformed over-cap int verdict
+    # must not raise str()'s digit-cap ValueError out of the pass (it coerces
+    # to "" — unknown). _mapping_get/_pick: a smart dict wearing a ``.get``
+    # bomb, or a verdict wearing a ``__bool__`` bomb, can otherwise abort the
+    # pass the same way.
     health = _utf8_text(_pick(_mapping_get(smart, "health"), "")).strip()
     if health and health.upper().rstrip("!") not in ("PASSED", "OK"):
         down.append(_smart_reason("health", v=health))
@@ -1163,8 +923,8 @@ def _smart_reasons(smart: dict, th: dict) -> tuple[list[tuple[str, str]], list[t
         if value is None or thresh is None or thresh <= 0:
             continue
         if value <= thresh:
-            # _utf8_text: an over-cap int attribute name used to raise the
-            # digit-cap ValueError out of str() and abort the SMART pass.
+            # _utf8_text: an over-cap int attribute name can otherwise raise
+            # the digit-cap ValueError out of str() and abort the SMART pass.
             down.append(_smart_reason(
                 "prefail",
                 name=_utf8_text(
@@ -1222,12 +982,8 @@ def _check_smart_health(prev: dict, new_state: dict, now: int) -> list:
     their own.
     """
     th = _resource_thresholds()
-    # Not gated on `thresholds.enabled`: see the comment beside `smart_enabled` in
-    # system_settings_svc.DEFAULT_THRESHOLDS.  The usage alerts and the
-    # disk-is-dying alerts have very different signal-to-noise, so they get
-    # separate switches.
-    # _truthy/_mapping_get: a thresholds wrapper wearing a ``.get`` bomb, or
-    # a flag wearing a ``__bool__`` bomb, used to kill the whole SMART pass.
+    # Not gated on `thresholds.enabled`: see the comment beside
+    # `smart_enabled` in system_settings_svc.DEFAULT_THRESHOLDS.
     if not _truthy(_mapping_get(th, "smart_enabled", True)):
         return []
     try:
@@ -1259,7 +1015,8 @@ def _check_smart_health(prev: dict, new_state: dict, now: int) -> list:
             continue
         smart = _mapping_get(dev, "smart")
         # dict.__len__ / _truthy: a smart dict whose ``__bool__`` raises, or
-        # an ``error`` flag wearing one, used to abort the pass mid-loop.
+        # an ``error`` flag wearing one, can otherwise abort the pass
+        # mid-loop.
         if (not _isa(smart, dict) or not dict.__len__(smart)
                 or _truthy(_mapping_get(dev, "error"))):
             # Unknown, not broken.  macOS gives userspace no ATA/SCSI passthrough
@@ -1286,7 +1043,7 @@ def _check_smart_health(prev: dict, new_state: dict, now: int) -> list:
         new_state[sid] = level
         old = prev.get(sid)
         last_t = _as_epoch(last_fire.get(key))
-        # _utf8_text with the key as last resort: a leftover over-cap int
+        # _utf8_text with the key as last resort: a malformed over-cap int
         # model/device made bare str() raise the digit-cap ValueError and
         # silently killed the whole SMART pass (see _smart_key).
         model = _utf8_text(
@@ -1424,8 +1181,8 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
     # _mapping_get/_truthy/_pick, not bare ``.get``/``or``/bool(): the 30s
     # snapshot is whatever an in-process caller last cached, and a
     # dict-subclass ``.get`` bomb wrapper — or a ``present``/``on_battery``
-    # flag wearing a ``__bool__`` bomb — used to raise out of this pass into
-    # check_once's containment: the power-loss countdown went unannounced
+    # flag wearing a ``__bool__`` bomb — can otherwise raise out of this pass
+    # into check_once's containment: the power-loss countdown went unannounced
     # while the real readings sat intact in the C-level storage.
     if not _isa(st, dict) or not _truthy(_mapping_get(st, "present")):
         # "pmset did not report a UPS" is also what a timed-out read looks
@@ -1441,7 +1198,7 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
 
     emitted: list = []
     n = notify_settings()
-    # _utf8_text: a leftover over-cap int name made bare str() raise the
+    # _utf8_text: a malformed over-cap int name made bare str() raise the
     # digit-cap ValueError and silently disabled every UPS alert.
     name = _utf8_text(_pick(_mapping_get(st, "name"), "UPS")) or "UPS"
     pct = _mapping_get(st, "battery_percent")
@@ -1456,7 +1213,8 @@ def _check_ups(prev: dict, new_state: dict, now: int) -> list:
         pct_f = None
     if pct_f is not None:
         # _utf8_text, not a bare f-string: a pct wearing a ``__str__`` bomb
-        # used to blow the detail render after float() had already succeeded.
+        # can otherwise blow the detail render after float() had already
+        # succeeded.
         pct_text = (_utf8_text(pct).strip() or f"{pct_f:g}") + "%"
     else:
         pct_text = "unknown charge"
@@ -1559,12 +1317,14 @@ def _service_transition_alerts(
         new_state["_service_pending"] = pending
     emitted: list = []
 
+    notify_box: list[dict | None] = [None]
+
     def _fire(alert: dict, *, notify_title: str, notify_ok: bool) -> None:
         _append_alert(alert)
         emitted.append(alert)
-        n = notify_settings()
-        # _truthy/_mapping_get: a ``__bool__`` bomb enabled flag used to
-        # raise here and drop every service transition after this one.
+        if notify_box[0] is None:
+            notify_box[0] = notify_settings()
+        n = notify_box[0]
         if _truthy(_mapping_get(n, "enabled")) and notify_ok:
             extra = {"event": "resolved"} if alert["event"] == "resolved" else {}
             send_ha_notify(
@@ -1590,11 +1350,7 @@ def _service_transition_alerts(
             # down) and "unknown -> ok" no recovery.
             new_state[sid] = old
             continue
-        # The f-strings below run str() on these fields.  A leftover YAML-hex
-        # over-cap int ``name``/``detail`` (uncapped ``int(x, 16)`` load) made
-        # that str() raise the digit-cap ValueError mid-loop, silently
-        # aborting the rest of the service sweep — every service after the
-        # poisoned one lost its alert and its saved state for that pass.
+        # The f-strings below run str() on these fields.
         name_text = _utf8_text(s.get("name") or sid) or sid
         detail_text = _utf8_text(s.get("detail") or "")
         if state in ("down", "warn"):
@@ -1619,8 +1375,9 @@ def _service_transition_alerts(
             _fire(
                 alert,
                 notify_title="ServerHub alert",
-                # _truthy/_mapping_get: a bomb include_warn value used to
-                # detonate the ``or`` / the ``and`` truth test in _fire.
+                # _truthy/_mapping_get: a bomb include_warn value can
+                # otherwise detonate the ``or`` / the ``and`` truth test in
+                # _fire.
                 notify_ok=(state == "down" or _truthy(
                     _mapping_get(notify_settings(), "include_warn"))),
             )
@@ -1728,19 +1485,15 @@ def check_once(force_status: bool = False) -> list:
         if not _isa(rows, list):
             continue
         for s in rows:
-            # Status still groups a leftover ``id: [foo]`` / ``id: .inf``.
-            # Using that as a dict key TypeError'd POST /api/alerts/check,
-            # and an inf id leaked into the emitted JSON (allow_nan=False).
-            # _service_id, not an ``_isa(sid, str)`` gate: a numeric
-            # YAML ``id: 123`` was silently dropped from the sweep — the
-            # service could go down without ever alerting.
+            # Status still groups a malformed ``id: [foo]`` / ``id: .inf``.
             if not _isa(s, dict):
                 continue
             sid = _service_id(s.get("id"))
             if sid:
                 services[sid] = s
-    # ``int(time.time())`` OverflowError on leftover inf used to 500
-    # POST /api/alerts/check before any check's try/except ran.
+    # ``int(time.time())`` OverflowError on malformed inf can otherwise
+    # trigger HTTP 500 POST /api/alerts/check before any check's try/except
+    # ran.
     now = _as_epoch(time.time())
     emitted = []
     new_state = {}
@@ -1829,7 +1582,7 @@ def check_once(force_status: bool = False) -> list:
             _save_state(new_state)
         except (OSError, TypeError, ValueError):
             pass
-    # Non-dict leftovers (inf / a YAML date / !!binary / !!set) used to
+    # Non-dict leftovers (inf / a YAML date / !!binary / !!set) can otherwise
     # skip sanitization and 500 POST /api/alerts/check at encode time.
     return [_jsonable_alert(a) for a in emitted]
 

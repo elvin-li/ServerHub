@@ -1,9 +1,6 @@
 <!--
-  Capsule on/off control shared by Shares service rows and Apps autostart.
-
-  Those two surfaces used to drift: Shares already had a knob switch, Apps used
-  a green checkbox plus On/Off labels. One control keeps the macOS/iOS look
-  (accent track, no checkmark) and the same aria switch contract.
+  Capsule on/off control shared by Shares service rows and Apps autostart, keeping
+  one consistent macOS-style switch appearance and ARIA switch contract.
 -->
 <template>
   <button

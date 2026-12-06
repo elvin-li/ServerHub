@@ -31,20 +31,11 @@ from hub import terminal_svc
 from hub.errors import exc_detail
 from hub.util import safe_json_loads
 from hub.websocket_security import authenticate_websocket, session_still_valid
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
@@ -76,8 +67,9 @@ _sessions_lock = threading.Lock()
 
 
 def _bounded_int(value: str | int | None, default: int, low: int, high: int) -> int:
-    # Bool is an int, and JSON ``1e309`` is ``inf`` — ``int(inf)`` OverflowError
-    # used to kill the PTY session as ``io_error`` on a resize frame.
+    # Bool is an int, and JSON ``1e309`` is ``inf`` — ``int(inf)``
+    # OverflowError can otherwise kill the PTY session as ``io_error`` on a
+    # resize frame.
     if type(value) is bool or value is None:
         parsed = default
     else:
@@ -132,7 +124,7 @@ def _safe_container(value: str | None) -> str:
 
 
 def _json_object(text: str) -> dict | None:
-    """Control-plane JSON from the browser.  A list used to raise ``.get``."""
+    """Control-plane JSON from the browser. A list can otherwise raise ``.get``."""
     try:
         payload = safe_json_loads(text, loads=json.loads)
     except (TypeError, ValueError, RecursionError):
@@ -187,13 +179,7 @@ def _argv(target: str, container: str, shell: str) -> tuple[list[str], str | Non
 
 
 async def _write_all(fd: int, data: bytes) -> None:
-    """Write to the non-blocking PTY fd without dying on a full buffer.
-
-    A large paste fills the kernel PTY buffer faster than the shell drains it;
-    a bare ``os.write`` then raises ``BlockingIOError``, which the generic
-    handler used to turn into an ``io_error`` close — the paste killed the
-    session.  Retrying after a short yield lets the shell catch up.
-    """
+    """Write to the non-blocking PTY fd without dying on a full buffer."""
     view = memoryview(data)
     while view:
         try:
@@ -453,8 +439,9 @@ async def terminal_websocket(websocket: WebSocket) -> None:
                     continue
                 kind = payload.get("type")
                 if kind == "input":
-                    # JSON ``"\\ud800"`` is a str; strict UTF-8 used to kill the
-                    # session as ``io_error`` instead of replacing the leftover.
+                    # JSON ``"\\ud800"`` is a str; strict UTF-8 can otherwise
+                    # kill the session as ``io_error`` instead of replacing
+                    # the malformed value.
                     data = str(payload.get("data") or "").encode("utf-8", "replace")
                     input_bytes += len(data)
                     if input_bytes > MAX_INPUT_BYTES:
@@ -508,8 +495,8 @@ async def terminal_websocket(websocket: WebSocket) -> None:
     except (WebSocketDisconnect, BrokenPipeError, ConnectionResetError):
         close_reason = "disconnect"
     except (OSError, TypeError, ValueError):
-        # FileNotFoundError is OSError; cwd EIO/ESTALE and a missing PTY
-        # used to escape the FileNotFoundError-only handler as a 500.
+        # FileNotFoundError is OSError; cwd EIO/ESTALE and a missing PTY can
+        # otherwise escape the FileNotFoundError-only handler as a 500.
         close_reason = "not_found"
         try:
             await websocket.send_json({"type": "error", "code": "terminal.runtime_not_found"})

@@ -1,5 +1,6 @@
 """Host + Docker network management (macOS networksetup + docker)."""
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -87,96 +88,20 @@ DSCACHEUTIL = "/usr/bin/dscacheutil"
 DIG = "/usr/bin/dig"
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a stored value whose ``__class__`` is a
-    raising property blew straight through every bare type-gate here —
-    ``_truthy``'s bool gate, ``_as_text``'s bytes gate, ``_alias_settings``'
-    str/list ladder — before any of the earlier hardening could run: raw
-    500s on GET /api/system/network/alias/auto, GET/POST failover and
-    POST alias/auto/run (the bookmarks8/modules8 rule).  A *lying*
-    ``__class__`` (real type X, claims str/bytes/list) still reports its
-    claim here; each caller's unbound base call then degrades it in its own
-    try instead of TypeErroring out of the route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    base = bytes if _isinst(value, bytes) else bytearray
-    return base.decode(value, "utf-8", "replace")
+_decode_bytes = _safe.decode_bytes
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` so GET /api/system/network cannot UTF-8 500."""
-    if _isinst(value, (bytes, bytearray)):
-        try:
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A lying ``__class__`` (claims bytes, is not) TypeErrors the
-            # unbound base decode; junk answers "" like every other
-            # unreadable leftover instead of 500ing the caller.
-            return ""
-    if value is None:
-        return ""
-    try:
-        value = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # RecursionError: leftover ``str(e)`` on a nested exception is not ValueError.
-        return ""
-    # Unbound base encode: ``str()`` of a subclass whose ``__str__`` answers
-    # *self* skips CPython's exact-str copy, so a leftover bound ``encode``
-    # bomb rode this line into a 500 on every ``_sh`` consumer (the whole
-    # Network page inherits this scrub through ``_sh``).
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb.
-
-    The ``hub.jobs._truthy`` rule: the truth tests hidden in
-    ``bool(s.get("auto_bind", True))`` / ``settings.get("enabled", False)``
-    used to detonate a junk stored value whose ``__bool__`` raises and 500
-    GET /api/system/network/alias/auto and GET/POST failover.  Fails closed
-    to False — a bomb flag is junk, not consent to rebind interfaces or to
-    toggle the Wi-Fi radio.
-
-    Identity, not ``_isinst(value, bool)``: a ``__class__`` bomb raised
-    out of the old gate, and a *lying* ``__class__`` (claims bool, is not)
-    passed it and rode a non-bool into the response JSON — both raw 500s on
-    the same routes.  ``bool`` cannot be subclassed, so identity is exact.
-    """
-    if value is True or value is False:
-        return value
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _pick(value, fallback):
-    """``value or fallback`` that survives a leftover ``__bool__`` bomb."""
+    """``value or fallback`` that survives a malformed ``__bool__`` bomb."""
     try:
         return value if value else fallback
     except _CONTROL_FLOW:
@@ -185,45 +110,11 @@ def _pick(value, fallback):
         return fallback
 
 
-def _mapping_get(mapping, key, default=None):
-    """``dict.get`` that a leftover mapping cannot 500 through.
-
-    The row readers below (``preferred_active_device``, ``_iface_usable``,
-    ``find_ip_locations``, the settings readers…) all reach into dicts that
-    an in-process caller last populated, so the bound ``mapping.get`` used to
-    dispatch into a dict *subclass*' own bombing ``.get`` — or TypeError on a
-    lying ``__class__`` that claims dict over no mapping storage — a raw 500
-    on GET /api/system/network/alias/auto, POST alias/auto/run and the
-    failover routes (the config._settings / vms _mapping_get rule).
-
-    The unbound builtin reads the C-level storage past the override, but it
-    still runs the hash lookup, so a *hash-shadowing* leftover key (same hash
-    as ``key``, raising ``__eq__``) detonated the compare inside the C lookup
-    itself — the host10 vector the task calls out.  The try fails that closed
-    to ``default`` like every other unreadable leftover.
-    """
-    if not _isinst(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _rows(value) -> list:
-    """Exact list storage from a possibly-poisoned listing.
-
-    ``interfaces()`` / ``hardware_ports()`` / ``_network_service_order_entries``
-    normally answer plain lists of plain dicts, but the row loops iterate
-    whatever an in-process caller last stored: a list *subclass* whose bound
-    ``__iter__`` bombs — or a lying ``__class__`` claiming list over no
-    sequence storage — used to raise straight out of the loop header (the
-    ``_sh_triple`` unbound-read rule).  The unbound base slice sees the real
-    elements, so an honest listing in a subclass wrapper survives untouched
-    and junk degrades to ``[]``.
-    """
+    """Exact list storage from a possibly-poisoned listing."""
     if type(value) is list:
         return value
     if not _isinst(value, list):
@@ -237,17 +128,7 @@ def _rows(value) -> list:
 
 
 def _as_rc(value) -> int:
-    """Exact int exit status from a possibly-poisoned ``rc``.
-
-    A real spawn always answers an exact int, but ``sh`` is stubbed
-    in-process and an rc *subclass* whose ``__eq__`` bombs detonated the
-    very first ``rc == 0`` / ``_spawn_sentinel`` compare — raw 500s on
-    every route below (dhcp/manual/dns/enabled, dns-lookup, wifi…).  An
-    over-cap exact int (YAML hex leftovers skip CPython's digit cap) blew
-    the ``f"exit {rc}"`` message renders the same way.  Junk degrades to
-    ``-255``: nonzero (a poisoned rc is not consent to claim success) and
-    never ``-1`` (the vanished-spawn sentinel must stay unforgeable).
-    """
+    """Exact int exit status from a possibly-poisoned ``rc``."""
     if type(value) is not int:
         try:
             value = int(value)
@@ -264,49 +145,12 @@ def _as_rc(value) -> int:
     return value
 
 
-def _sh_triple(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but ``sh`` is stubbed
-    in-process, and the bare ``rc, out, err = sh(...)`` unpack dispatched
-    into the answer's own iteration: a tuple/list *subclass* whose bound
-    ``__iter__`` bombs — or a lying ``__class__`` that claims tuple/list
-    over no real sequence storage at all (the modules9/bookmarks9 impostor
-    class) — raised straight out of ``_sh`` before the per-slot laundering
-    below could run, a raw 500 on every spawning route in this module at
-    once (dhcp/manual/dns/enabled/order, wifi, alias add/remove,
-    dns-lookup…).  The unbound base reads see the real C-level storage, so
-    an honest answer in a subclass wrapper survives untouched — the
-    vanished-spawn sentinel included — while junk degrades to
-    ``(-255, "", "")``: nonzero (a poisoned answer is not consent to claim
-    success) and never the ``-1`` sentinel (an unusable answer cannot
-    forge the coded 503 either).
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isinst(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isinst(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh_triple = _safe.sh_triple
 
 
 def _sh(cmd, timeout=10, **kwargs):
-    # Tests stub ``sh`` with leftover None/bytes/int; parsers below assume text.
+    # Tests stub ``sh`` with malformed None/bytes/int; parsers below assume
+    # text.
     rc, out, err = _sh_triple(sh(cmd, timeout=timeout, **kwargs))
     return _as_rc(rc), _as_text(out), _as_text(err)
 
@@ -314,10 +158,11 @@ def _sh(cmd, timeout=10, **kwargs):
 def _hex_netmask_to_dotted(mask: str) -> str:
     """0xffffff00 → 255.255.255.0"""
     if type(mask) is not str:
-        # Exact-type gate, not isinstance: a str-*subclass* leftover runs its
-        # own ``startswith`` through the probe below, and a bomb there used
-        # to 500 the interface parsers.  ``_as_text`` launders it to an
-        # exact str (and still covers the bytes/None/date leftovers).
+        # Exact-type gate, not isinstance: a str-*subclass* malformed runs its
+        # own ``startswith`` through the probe below, and a bomb there can
+        # otherwise trigger HTTP 500 the interface parsers. ``_as_text``
+        # launders it to an exact str (and still covers the bytes/None/date
+        # leftovers).
         mask = _as_text(mask)
     if not mask:
         return ""
@@ -365,6 +210,18 @@ def _ifconfig_output() -> tuple:
     return rc, out
 
 
+_IFACE_HEADER_RE = re.compile(r"^([a-zA-Z0-9.\-]+):\s+flags=")
+_FLAGS_LIST_RE = re.compile(r"flags=\w+<([^>]+)>")
+_MTU_RE = re.compile(r"mtu\s+(\d+)")
+_ORDER_BLOCK_SPLIT_RE = re.compile(r"\n(?=\(\d+\))")
+_ORDER_HEAD_RE = re.compile(r"\((\d+)\)\s+(.+)")
+_ORDER_HW_RE = re.compile(r"Hardware Port:\s*([^,]+),\s*Device:\s*([^)\s]+)")
+_WIFI_PORT_RE = re.compile(r"wi-?fi|airport|无线", re.I)  # cjk-input: networksetup port names are localized
+_WIFI_OR_BRIDGE_RE = re.compile(r"wi-?fi|airport|无线|bridge", re.I)  # cjk-input: networksetup port names are localized
+_ETH_PORT_RE = re.compile(r"ethernet|lan|usb.*lan|thunderbolt.*ethernet|有线", re.I)  # cjk-input: networksetup port names are localized
+_ETH_DEVICE_RE = re.compile(r"ethernet|\blan\b|10/100|usb.*network", re.I)
+
+
 def _interfaces_uncached() -> list:
     items = []
     rc, out = _ifconfig_output()
@@ -372,17 +229,18 @@ def _interfaces_uncached() -> list:
         return items
     cur = None
     for line in out.splitlines():
-        m = re.match(r"^([a-zA-Z0-9.\-]+):\s+flags=", line)
+        m = _IFACE_HEADER_RE.match(line)
         if m:
             if cur:
                 items.append(cur)
             name = m.group(1)
-            flags = re.search(r"flags=\w+<([^>]+)>", line)
-            mtu_m = re.search(r"mtu\s+(\d+)", line)
+            flags = _FLAGS_LIST_RE.search(line)
+            mtu_m = _MTU_RE.search(line)
             try:
                 # The ``(\d+)`` capture is unbounded and CPython caps str->int
-                # at 4300 digits with ValueError; a garbled mtu column used to
-                # 500 GET /api/system/network/addresses and alias/auto.
+                # at 4300 digits with ValueError; a garbled mtu column can
+                # otherwise trigger HTTP 500 GET /api/system/network/addresses
+                # and alias/auto.
                 mtu = int(mtu_m.group(1)) if mtu_m else None
             except ValueError:
                 mtu = None
@@ -422,8 +280,7 @@ def _interfaces_uncached() -> list:
                 cur["ipv6"].append(ip)
         elif "ether " in s:
             # `ifconfig` can emit a trailing "ether" with no address (virtual
-            # interfaces, truncated output).  split()[0] on that empty token
-            # list was IndexError and 500'd /api/system/network.
+            # interfaces, truncated output).
             mac_tokens = s.split("ether", 1)[1].strip().split()
             if mac_tokens:
                 cur["mac"] = mac_tokens[0]
@@ -611,8 +468,8 @@ def _network_service_order_uncached() -> list[dict]:
     if rc != 0:
         return []
     entries = []
-    for block in re.split(r"\n(?=\(\d+\))", out):
-        match = re.search(r"\((\d+)\)\s+(.+)", block)
+    for block in _ORDER_BLOCK_SPLIT_RE.split(out):
+        match = _ORDER_HEAD_RE.search(block)
         if not match:
             continue
         try:
@@ -626,9 +483,7 @@ def _network_service_order_uncached() -> list[dict]:
         disabled = name.startswith("*")
         if disabled:
             name = name.lstrip("*").strip()
-        hardware = re.search(
-            r"Hardware Port:\s*([^,]+),\s*Device:\s*([^)\s]+)", block
-        )
+        hardware = _ORDER_HW_RE.search(block)
         entries.append({
             "order": order,
             "name": name,
@@ -852,10 +707,11 @@ def set_service_dns(service: str, servers: list[str] | None = None) -> dict:
 
 def _wifi_devices() -> list[str]:
     devices = []
-    # ``_rows`` + ``_mapping_get`` + ``_as_text``: a poisoned ``hardware_ports()``
-    # listing or a row whose stored port/device is a bomb, liar or surrogate
-    # used to raise out of this reader — a raw 500 on POST /wifi/{state} and
-    # (through ``wifi_power_status``) the failover routes.
+    # ``_rows`` + ``_mapping_get`` + ``_as_text``: a poisoned
+    # ``hardware_ports()`` listing or a row whose stored port/device is a
+    # bomb, liar or surrogate can otherwise raise out of this reader — a raw
+    # 500 on POST /wifi/{state} and (through ``wifi_power_status``) the
+    # failover routes.
     for port in _rows(hardware_ports()):
         if not _isinst(port, dict):
             continue
@@ -904,11 +760,11 @@ def set_wifi_power(on: bool) -> dict:
     if not devices:
         if not hardware_ports() and _networksetup_missing():
             # A vanished networksetup empties the hardware-port listing, so
-            # POST /wifi/{state} used to answer 200 "No Wi-Fi adapter found"
-            # — blaming the adapter for a missing host tool.  Same rule as
-            # its dhcp/manual/dns/enabled/order siblings: the disk is probed
-            # on the empty-listing failure path only, and a listing that
-            # names ports (just no Wi-Fi one) keeps the honest answer.
+            # POST /wifi/{state} can otherwise answer 200 "No Wi-Fi adapter
+            # found" — blaming the adapter for a missing host tool. Same rule
+            # as its dhcp/manual/dns/enabled/order siblings: the disk is
+            # probed on the empty-listing failure path only, and a listing
+            # that names ports (just no Wi-Fi one) keeps the honest answer.
             raise api_error("network.networksetup_missing")
         return {"ok": False, "on": None, "device": None, "message": "No Wi-Fi adapter found",
                 **message_keys("no_wifi")}
@@ -957,9 +813,10 @@ def set_service_order(services: list[str]) -> dict:
     # validate all names
     current = network_services()
     if not current and _networksetup_missing():
-        # An empty listing with the binary confirmed absent used to blame the
-        # first requested name with the 400 ``network.unknown_service``; the
-        # profile route's twin (switch_profile) already answers the coded 503.
+        # An empty listing with the binary confirmed absent can otherwise
+        # blame the first requested name with the 400
+        # ``network.unknown_service``; the profile route's twin
+        # (switch_profile) already answers the coded 503.
         raise api_error("network.networksetup_missing")
     names = [s["name"] for s in current]
     cleaned = []
@@ -1027,14 +884,7 @@ def _networksetup_missing() -> bool:
 
 
 def _ifconfig_missing() -> bool:
-    """The ``_networksetup_missing`` twin for the alias routes' ifconfig.
-
-    A vanished ``/sbin/ifconfig`` empties ``interfaces()`` the same way, so
-    POST alias/add and alias/remove used to answer the coded 404
-    ``network.device_not_found`` — "no such interface: en0" for a missing
-    host tool.  Same rule: the disk is probed on the empty-listing failure
-    path only, and only a confirmed-absent binary answers the coded 503.
-    """
+    """The ``_networksetup_missing`` twin for the alias routes' ifconfig."""
     return _cli_gone(IFCONFIG)
 
 
@@ -1077,14 +927,15 @@ def switch_profile(profile: str) -> dict:
     svcs = network_services()
     if not svcs:
         if _networksetup_missing():
-            # A vanished networksetup used to answer the services_unreadable
-            # 500 — the panel toasted a server fault for a missing host tool.
+            # A vanished networksetup can otherwise answer the
+            # services_unreadable 500 — the panel toasted a server fault for a
+            # missing host tool.
             raise api_error("network.networksetup_missing")
         raise api_error("network.services_unreadable")
 
     def is_wifi(s: dict) -> bool:
         n = " ".join(v for v in (s.get("name"), s.get("hardware_port")) if _isinst(v, str) and v)
-        return bool(re.search(r"wi-?fi|airport|无线", n, re.I))  # cjk-input: networksetup port names are localized
+        return bool(_WIFI_PORT_RE.search(n))
 
     def is_ethernet(s: dict) -> bool:
         if is_wifi(s):
@@ -1094,7 +945,7 @@ def switch_profile(profile: str) -> dict:
         if d.startswith("en") and d != "en0":
             # en0 often Wi-Fi on MacBooks; other en* often dongles
             return True
-        if re.search(r"ethernet|lan|usb.*lan|thunderbolt.*ethernet|有线", n, re.I):  # cjk-input: networksetup port names are localized
+        if _ETH_PORT_RE.search(n):
             return True
         # Thunderbolt Bridge usually not primary LAN
         if "bridge" in d or re.search(r"bridge", n, re.I):
@@ -1132,10 +983,6 @@ def switch_profile(profile: str) -> dict:
 
     def _disable_unless_stranded(labels: list[str], services: list[dict]) -> None:
         """Disable the other link only once every step bringing the kept one up worked.
-
-        The *_only profiles used to disable first and report later: a failed
-        enable (or, for wifi_only, a radio that would not power on) left the
-        Mac with no enabled link at all, this panel unreachable with it.
         """
         if any(step.get("ok") is False and step.get("critical", True) for step in steps):
             for label, service in zip(labels, services):
@@ -1236,12 +1083,6 @@ def switch_profile(profile: str) -> dict:
 
 def interface_addresses() -> list:
     """All IPv4 addresses per interface, mark primary vs alias (host netmask or secondary).
-
-    ``_rows`` / ``_mapping_get`` / ``_as_text`` throughout: a poisoned
-    ``interfaces()`` listing or a row whose stored ip / broadcast is a bomb,
-    surrogate or over-cap int used to raise out of the loop — or ride raw into
-    the JSON render of GET /api/system/network/addresses and the alias-auto
-    status page.  Each unrenderable field costs its own value, never the read.
     """
     out = []
     for iface in _rows(interfaces()):
@@ -1362,20 +1203,18 @@ def _coerce_int(value, default: int) -> int:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # YAML ``.inf`` / ``.nan``: ``int(inf)`` is OverflowError, not ValueError,
-        # and both settings readers sit on GET /api/system/network.  Broader
-        # than the (TypeError, ValueError, OverflowError) net it replaces:
-        # ``int()`` reflects into the stored value's own ``__int__`` /
-        # ``__index__`` / ``__trunc__``, and a leftover bomb there raised
-        # straight past the tuple and 500'd the same GETs.
+        # YAML ``.inf`` / ``.nan``: ``int(inf)`` is OverflowError, not
+        # ValueError, and both settings readers sit on GET
+        # /api/system/network.
         return default
     try:
         str(coerced)
     except ValueError:
         # YAML hex/octal ints skip CPython's str->int digit cap (base 16/8 are
-        # exempt), so ``interval: 0x<4300+ digits>`` parsed fine and the number
-        # then blew up ``json.dumps`` on GET /api/system/network — the encoder
-        # renders ints through the same capped int->str conversion.
+        # exempt), so ``interval: 0x<4300+ digits>`` parsed fine and the
+        # number then would fail on ``json.dumps`` on GET /api/system/network
+        # — the encoder renders ints through the same capped int->str
+        # conversion.
         return default
     return coerced
 
@@ -1386,26 +1225,23 @@ def _alias_settings() -> dict:
     s = settings_section("ip_aliases")
     # ``_pick`` / unbound base views throughout: ``settings_section`` launders
     # the *section* to an exact dict, but the nested values are whatever an
-    # in-process caller last stored, and a subclass ``__bool__`` /
-    # ``replace`` / ``__iter__`` bomb there used to raise out of this reader
-    # and 500 GET /api/system/network/alias/auto, the alias PUT/run routes
-    # and the autobind loop at once.
-    # No truth test on ``ips`` at all: the ``or []`` this replaces only
-    # existed to turn None into [], which the isinstance ladder already does
-    # — and it ran a list-subclass ``__bool__`` bomb whose real elements the
-    # unbound iteration below can still read.
-    #
-    # ``_isinst`` + the trys around the unbound base calls: a ``__class__``
-    # bomb raised out of the bare isinstance ladder, and a lying
-    # ``__class__`` (claims str/list, is neither) TypeErrored ``str.split``
-    # / ``list.__iter__`` — raw 500s on GET /api/system/network/alias/auto,
-    # PUT/POST alias/auto and the autobind loop's settings read.
-    # ``_mapping_get``, not ``s.get(...)``: ``settings_section`` hands back a
-    # shallow ``dict(raw)`` copy, so a *hash-shadowing* leftover key (same
-    # hash as "ips"/"netmask"/…, raising ``__eq__``) survives the copy and
-    # detonated the bound ``.get`` lookup here — a raw 500 on GET
-    # /api/system/network/alias/auto and the alias run/PUT routes (the
-    # host10/config rule).
+    # in-process caller last stored, and a subclass ``__bool__`` / ``replace``
+    # / ``__iter__`` bomb there can otherwise raise out of this reader and 500
+    # GET /api/system/network/alias/auto, the alias PUT/run routes and the
+    # autobind loop at once. No truth test on ``ips`` at all: the ``or []``
+    # this replaces only existed to turn None into [], which the isinstance
+    # ladder already does — and it ran a list-subclass ``__bool__`` bomb whose
+    # real elements the unbound iteration below can still read. ``_isinst`` +
+    # the trys around the unbound base calls: a ``__class__`` bomb raised out
+    # of the bare isinstance ladder, and a lying ``__class__`` (claims
+    # str/list, is neither) TypeErrored ``str.split`` / ``list.__iter__`` —
+    # raw 500s on GET /api/system/network/alias/auto, PUT/POST alias/auto and
+    # the autobind loop's settings read. ``_mapping_get``, not ``s.get(...)``:
+    # ``settings_section`` hands back a shallow ``dict(raw)`` copy, so a
+    # *hash-shadowing* malformed key (same hash as "ips"/"netmask"/…, raising
+    # ``__eq__``) survives the copy and would fail on the bound ``.get``
+    # lookup here — a raw 500 on GET /api/system/network/alias/auto and the
+    # alias run/PUT routes (the host10/config rule).
     ips = _mapping_get(s, "ips")
     if _isinst(ips, str):
         try:
@@ -1426,15 +1262,17 @@ def _alias_settings() -> dict:
     clean = []
     for ip in rows:
         # `_as_text` is the str() probe: a YAML hex/octal int past CPython's
-        # 4300-digit cap raises ValueError from bare ``str(ip)`` and used to
-        # 500 GET /api/system/network/alias/auto (and silently skip every
-        # autobind pass).  Bytes (`!!binary`) decode instead of becoming
-        # "b'…'" junk, and lone surrogates are scrubbed the same way.
+        # 4300-digit cap raises ValueError from bare ``str(ip)`` and can
+        # otherwise trigger HTTP 500 GET /api/system/network/alias/auto (and
+        # silently skip every autobind pass). Bytes (`!!binary`) decode
+        # instead of becoming "b'…'" junk, and lone surrogates are scrubbed
+        # the same way.
         text = _as_text(ip).strip()
         if _valid_ip(text):
             clean.append(text)
-    # `_valid_ip` accepts bytes, so a YAML ``!!binary`` netmask used to ride
-    # through here *as bytes* and TypeError the JSON encoder on the same GETs.
+    # `_valid_ip` accepts bytes, so a YAML ``!!binary`` netmask can otherwise
+    # ride through here *as bytes* and TypeError the JSON encoder on the same
+    # GETs.
     netmask = _as_text(_mapping_get(s, "netmask")).strip()
     if not _valid_ip(netmask):
         netmask = "255.255.255.255"
@@ -1452,8 +1290,8 @@ def _failover_settings() -> dict:
 
     settings = settings_section("network_failover")
     # Same nested-bomb rule as ``_alias_settings`` — plus ``_mapping_get`` for
-    # the hash-shadowing key: these truth tests used to 500 GET
-    # /api/system/network/failover and POST /failover/run.
+    # the hash-shadowing key: these truth tests can otherwise trigger HTTP 500
+    # GET /api/system/network/failover and POST /failover/run.
     return {
         "enabled": _truthy(_mapping_get(settings, "enabled", False)),
         "power_save_wifi": _truthy(_mapping_get(settings, "power_save_wifi", True)),
@@ -1467,8 +1305,9 @@ def _failover_settings() -> dict:
 def _iface_by_name(name: str) -> dict | None:
     # ``_rows`` + ``_mapping_get`` + ``_as_text`` compare: a poisoned
     # ``interfaces()`` listing (iter bomb / lying list) or a row whose stored
-    # name ``__eq__`` bombs used to raise out of the bare ``i.get("name") ==
-    # name`` loop that GET failover and the alias routes lean on.
+    # name ``__eq__`` bombs can otherwise raise out of the bare
+    # ``i.get("name") == name`` loop that GET failover and the alias routes
+    # lean on.
     for i in _rows(interfaces()):
         if _isinst(i, dict) and _as_text(_mapping_get(i, "name")) == name:
             return i
@@ -1527,10 +1366,10 @@ def preferred_active_device() -> dict | None:
     # ``interfaces()`` / order listing (iter bomb / lying list), a row that is
     # a dict *subclass* with a bombing ``.get`` or a lying ``__class__``, an
     # unhashable / hash-shadowing / ``__eq__``-bomb device name, and a
-    # bomb/surrogate/over-cap field all used to raise straight out of this
-    # collector — a raw 500 on GET /api/system/network/alias/auto, POST
-    # alias/auto/run and the failover routes that all read it.  Every field
-    # that reaches the response JSON is laundered so an unrenderable leftover
+    # bomb/surrogate/over-cap field all can otherwise raise straight out of
+    # this collector — a raw 500 on GET /api/system/network/alias/auto, POST
+    # alias/auto/run and the failover routes that all read it. Every field
+    # that reaches the response JSON is laundered so an unrenderable malformed
     # costs its own value, never the whole route.
     iface_map = {}
     for iface in _rows(interfaces()):
@@ -1582,12 +1421,7 @@ def preferred_active_device() -> dict | None:
 
 
 def find_ip_locations(ip: str, addresses: list | None = None) -> list[dict]:
-    """Where an IPv4 currently appears (device + alias flag).
-
-    ``addresses`` lets a caller checking several IPs read the interface table once
-    and share it: the table is the same for every IP, but this used to re-read it
-    per IP and then discard every row that did not match.
-    """
+    """Where an IPv4 currently appears (device + alias flag)."""
     found = []
     for iface in _rows(addresses if addresses is not None else interface_addresses()):
         if not _isinst(iface, dict):
@@ -1597,8 +1431,8 @@ def find_ip_locations(ip: str, addresses: list | None = None) -> list[dict]:
                 continue
             # ``_as_text`` on both sides, not ``a.get("ip") == ip``: a stored
             # ip whose ``__eq__`` bombs (or a surrogate/over-cap ip that would
-            # 500 the JSON render) used to raise out of this compare / into the
-            # locations the alias routes echo back.
+            # 500 the JSON render) can otherwise raise out of this compare /
+            # into the locations the alias routes echo back.
             if _as_text(_mapping_get(a, "ip")) == ip:
                 found.append({
                     "device": _as_text(_mapping_get(iface, "device")),
@@ -1722,12 +1556,7 @@ def _ensure_aliases_on_preferred(force: bool = False) -> dict:
         return result
     if not preferred:
         # "Check the Ethernet cable" is only honest while the listing tools
-        # exist.  A vanished /sbin/ifconfig empties interfaces() and a
-        # vanished networksetup empties the service order, and either way
-        # POST /alias/auto/run used to answer 200 with this message —
-        # blaming the cable for a missing host tool.  Both disk probes run
-        # on this no-candidate failure path only (the a11y4
-        # _validate_device/_validate_service rule).
+        # exist.
         if not interfaces() and _ifconfig_missing():
             raise api_error("network.ifconfig_missing")
         if not _network_service_order_entries() and _networksetup_missing():
@@ -1924,9 +1753,9 @@ def _wired_devices() -> list[dict]:
     """Discover physical LAN adapters; never assumes a fixed en-number."""
     devices = []
     # Same ``_rows`` / ``_mapping_get`` / ``_as_text`` laundering as
-    # ``_wifi_devices``: a poisoned hardware-port row used to 500 POST
-    # /failover/run before any probe ran, and ``{"device": device, ...}``
-    # rides into the tick result JSON.
+    # ``_wifi_devices``: a poisoned hardware-port row can otherwise trigger
+    # HTTP 500 POST /failover/run before any probe ran, and ``{"device":
+    # device, ...}`` rides into the tick result JSON.
     for port in _rows(hardware_ports()):
         if not _isinst(port, dict):
             continue
@@ -1934,17 +1763,17 @@ def _wired_devices() -> list[dict]:
         device = _as_text(_mapping_get(port, "device"))
         if not device:
             continue
-        if re.search(r"wi-?fi|airport|无线|bridge", label, re.I):  # cjk-input: networksetup port names are localized
+        if _WIFI_OR_BRIDGE_RE.search(label):
             continue
-        if re.search(r"ethernet|\blan\b|10/100|usb.*network", label, re.I):
+        if _ETH_DEVICE_RE.search(label):
             devices.append({"device": device, "port": label})
     return devices
 
 
 def _service_gateway_for_device(device: str) -> dict:
-    # ``_rows`` + ``_mapping_get`` + ``_as_text``: a poisoned order listing or a
-    # row whose stored device ``__eq__`` bombs used to raise out of the ``next``
-    # generator on the failover probe path.
+    # ``_rows`` + ``_mapping_get`` + ``_as_text``: a poisoned order listing or
+    # a row whose stored device ``__eq__`` bombs can otherwise raise out of
+    # the ``next`` generator on the failover probe path.
     entry = None
     for item in _rows(_network_service_order_entries()):
         if _isinst(item, dict) and _as_text(_mapping_get(item, "device")) == device:
@@ -2017,14 +1846,15 @@ def network_failover_tick(force: bool = False) -> dict:
         wired = _wired_devices()
         if not wired and not hardware_ports() and _networksetup_missing():
             # An empty hardware-port listing with networksetup confirmed
-            # absent is the tool gone, not a Mac without wired adapters —
-            # POST /failover/run used to answer 200 ok:false with the nested
-            # "No Wi-Fi adapter found" lie.  The background loop wraps this
+            # absent is the tool gone, not a Mac without wired adapters — POST
+            # /failover/run can otherwise answer 200 ok:false with the nested
+            # "No Wi-Fi adapter found" lie. The background loop wraps this
             # tick in its own try, so the coded raise only reaches HTTP.
             raise api_error("network.networksetup_missing")
-        # ``_rows`` + ``_mapping_get`` + ``_as_text``, not a bare comprehension:
-        # a poisoned ``interfaces()`` listing or a row whose stored name bombs /
-        # is unhashable used to 500 POST /failover/run before any probe ran.
+        # ``_rows`` + ``_mapping_get`` + ``_as_text``, not a bare
+        # comprehension: a poisoned ``interfaces()`` listing or a row whose
+        # stored name bombs / is unhashable can otherwise trigger HTTP 500
+        # POST /failover/run before any probe ran.
         iface_map = {}
         for iface in _rows(interfaces()):
             if not _isinst(iface, dict):
@@ -2187,10 +2017,10 @@ def update_alias_auto_config(
 
     # Rebuild the patch from guarded reads of the known keys rather than
     # ``dict(settings_section(...))``: the section is a shallow copy that can
-    # still carry a *hash-shadowing* leftover key (raising ``__eq__``), and
-    # copying / indexing it used to 500 the PUT write path.  ``update_settings``
-    # deep-merges onto the on-disk config, so keys we do not carry here are
-    # preserved untouched.
+    # still carry a *hash-shadowing* malformed key (raising ``__eq__``), and
+    # copying / indexing it can otherwise trigger HTTP 500 the PUT write path.
+    # ``update_settings`` deep-merges onto the on-disk config, so keys we do
+    # not carry here are preserved untouched.
     raw = settings_section("ip_aliases")
     cur: dict[str, Any] = {}
     for key in ("auto_bind", "ips", "netmask", "interval", "prefer_wired"):
@@ -2244,9 +2074,10 @@ def start_alias_autobind(interval: int | None = None) -> None:
         next_failover = 0.0
         while not _alias_stop.is_set():
             # The whole iteration is guarded, settings reads included: the
-            # config reads used to sit outside the try, so a raise there (a
-            # corrupt services.yaml, cfg() failing mid-edit) escaped the loop
-            # body and silently killed this thread until the next restart.
+            # config reads can otherwise sit outside the try, so a raise there
+            # (a corrupt services.yaml, cfg() failing mid-edit) escaped the
+            # loop body and silently killed this thread until the next
+            # restart.
             wait_for = 30.0
             try:
                 now = time.monotonic()
@@ -2315,11 +2146,7 @@ def _validate_device(device: str) -> str:
     device = (device or "").strip()
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9]*\d*$", device):
         raise api_error("network.invalid_device", device=device)
-    # must exist in ifconfig.  ``_rows`` + ``_mapping_get`` + ``_as_text``, not
-    # ``{i["name"] for i in interfaces()}``: a poisoned listing (iter bomb /
-    # lying list), a non-dict / dict-subclass-with-bombing-.get row, a missing
-    # ``name`` key or an unhashable / hash-shadowing name all used to raise out
-    # of the set comprehension — a raw 500 on POST alias/add and alias/remove.
+    # must exist in ifconfig.
     names = set()
     for i in _rows(interfaces()):
         if not _isinst(i, dict):
@@ -2349,11 +2176,11 @@ def _validate_service(service: str) -> str:
         if service not in listed:
             if not listed and _networksetup_missing():
                 # A vanished networksetup empties both listings (``sh``
-                # answers its spawn sentinel), so dhcp/manual/dns/enabled
-                # used to 404 ``service_not_found`` — blaming the caller's
-                # service name for a missing host tool.  The disk confirm
-                # runs on the empty-fallback failure path only; a listing
-                # that names other services keeps the honest 404.
+                # answers its spawn sentinel), so dhcp/manual/dns/enabled can
+                # otherwise 404 ``service_not_found`` — blaming the caller's
+                # service name for a missing host tool. The disk confirm runs
+                # on the empty-fallback failure path only; a listing that
+                # names other services keeps the honest 404.
                 raise api_error("network.networksetup_missing")
             raise api_error("network.service_not_found", service=service)
     return service
@@ -2367,21 +2194,11 @@ def _valid_ip(ip: str) -> bool:
     starting with ``-`` reach an argv positional, where ifconfig and
     networksetup read it as an option.
 
-    YAML leftover ``netmask: 2026-08-19`` used to AttributeError ``.strip``
-    on GET /api/system/network and GET /api/system/network/alias/auto.
-    Unicode digits pass ``str.isdigit()`` (``١`` / ``²``) and used to
-    ValueError ``int()`` or become a leftover "valid" octet the same way
-    non-ASCII dword hosts did in http_guard.
-
-    Unbound base decode/strip/split: a bytes-subclass ``decode`` bomb or a
-    str-subclass ``strip``/``split`` bomb from an in-process caller used to
-    raise straight out of this validator (the octet probes below already run
-    on the exact strs ``str.split`` returns).
-
     ``_isinst`` + the try around the unbound calls: a ``__class__`` bomb
     raised out of the old bare gates, and a lying ``__class__`` (claims
     str/bytes, is neither) TypeErrored the unbound base calls — junk is
     simply not a valid IP.
+    
     """
     if _isinst(ip, (bytes, bytearray)):
         try:
@@ -2513,11 +2330,11 @@ def dns_resolve(host: str) -> dict:
             and _cli_gone(DSCACHEUTIL)
             and _cli_gone(DIG)
         ):
-            # Both resolvers answered the vanished-spawn sentinel and both
-            # are confirmed off disk: the 200 ok:false "not found" body this
-            # used to return reads like the host does not resolve.  Either
-            # tool still on disk — including present-but-empty answers —
-            # keeps the honest lookup result.
+            # Both resolvers answered the vanished-spawn sentinel and both are
+            # confirmed off disk: the 200 ok:false "not found" body this can
+            # otherwise return reads like the host does not resolve. Either
+            # tool still on disk — including present-but-empty answers — keeps
+            # the honest lookup result.
             raise api_error("network.lookup_tools_missing")
         return {
             "ok": rc2 == 0 and bool(out2.strip()),
@@ -2635,8 +2452,9 @@ def docker_networks_detail() -> list:
         rc2, jout, _ = docker("network", "inspect", name, timeout=10)
         if rc2 == 0:
             try:
-                # docker inspect is a list; a dict/string leftover used to
-                # AttributeError on ``.get`` inside this page collector.
+                # docker inspect is a list; a dict/string malformed can
+                # otherwise AttributeError on ``.get`` inside this page
+                # collector.
                 n = inspect_object(jout) or {}
                 ipam_obj = n.get("IPAM") if _isinst(n.get("IPAM"), dict) else {}
                 ipam = ipam_obj.get("Config") if _isinst(ipam_obj.get("Config"), list) else []
@@ -2767,13 +2585,7 @@ def docker_update_ports(container: str, ports: list[str]) -> dict:
         "privileged": bool(host.get("Privileged")),
         "command": cfg_.get("Cmd"),
     }
-    # Run every recreate gate BEFORE the destructive stop/rm.  The gates
-    # used to live only inside create_run_container, *after* ``docker rm``:
-    # a container name past the panel's 64-char form cap (legal for docker,
-    # routine for compose-generated names) or a digest-pinned image past the
-    # 201-char cap answered the coded 400 with the container already
-    # destroyed and nothing recreated.  Validation raising here leaves the
-    # container untouched.
+    # Run every recreate gate BEFORE the destructive stop/rm.
     containers_svc.build_run_args(body)
     # stop & remove then run
     docker("stop", container, timeout=90)

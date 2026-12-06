@@ -364,9 +364,6 @@ useDismissable(() => props.service, () => emit('close'), panel, {
 
 <style scoped>
 .svc-drawer { overflow: auto; width: min(640px, 100%); }
-.drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
-.drawer-title { margin: 0; font-size: 18px; font-weight: 700; }
-.drawer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .drawer-sec { margin-bottom: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
 .drawer-sec h3 { margin: 0 0 8px; font-size: 11px; color: var(--sub); text-transform: uppercase; letter-spacing: .5px; font-weight: 700; }
 .sub-id { font-size: 10px; color: var(--sub); margin-top: 2px; }

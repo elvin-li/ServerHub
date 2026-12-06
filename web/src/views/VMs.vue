@@ -158,7 +158,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 const VncConsole = defineAsyncComponent(() => import('../components/VncConsole.vue'))
 import { createVm, getVms, vmAction } from '../api/client'
 import { startVisibleInterval } from '../lib/poll'
@@ -170,7 +170,7 @@ import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
-const data = ref(null)
+const data = shallowRef(null)
 // The empty placeholder also volunteers "UTM not installed" / "OrbStack not
 // installed", which is an alarming thing to assert before the probe has run.
 const loaded = ref(false)

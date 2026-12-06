@@ -1,20 +1,9 @@
 /**
  * Last-resort surfacing for failures nothing else caught.
  *
- * Two kinds of error used to vanish (or worse) in a long-lived tab:
- *
- *   - render-time exceptions: the old app.config.errorHandler wrote a
- *     hardcoded zh-CN string straight into the toast's DOM node, fighting the
- *     reactive binding that owns that element — the next unrelated re-render
- *     wiped it, and non-Chinese locales got Chinese;
- *   - unhandled promise rejections: nothing listened at all, so a rejected
- *     fire-and-forget call died silently in the console of a tab nobody has
- *     looked at for days.
- *
- * Both now funnel through one window event that the shell (App.vue) turns
- * into its normal localized toast, mirroring how client.js reports a lost
- * session via AUTH_LOST_EVENT. The console.error stays: the toast says
- * something broke, the console says what.
+ * Funnel uncaught render-time exceptions and unhandled promise rejections
+ * through a window event that App.vue renders as a localized toast while
+ * preserving console.error diagnostics.
  */
 import { isChunkLoadError } from './chunkRecovery'
 

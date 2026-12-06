@@ -36,12 +36,12 @@ from hub.util import (
     cached_snapshot, fan_out, read_text_capped, safe_json_loads, sh, smartctl_readable,
     strftime_now,
 )
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 HISTORY_PATH = DATA_DIR / "smart-tests.json"
-#: Leftover multi-MB smart-tests.json used to OOM GET /api/smart.
+#: Multi-MB smart-tests.json can otherwise OOM GET /api/smart.
 _HISTORY_CAP = 256 * 1024
 
 #: ``/dev/disk4`` — the only device shape accepted into any argv here.
@@ -106,15 +106,7 @@ SCHEDULE_INTERVALS = {
 
 
 def _parsed_int(text) -> int | None:
-    """int() of a regex-captured digit run, or None past CPython's str->int cap.
-
-    ``(\\d+)`` bounds the charset but not the length: ``int()`` of a >4300-digit
-    smartctl leftover is ValueError (CPython's str->int cap).  A polling time
-    past the cap used to raise out of ``_capabilities`` and 500
-    POST /api/smart/test through ``start_test``, and a self-test log row's
-    index/hours past it cost the whole disk row (``probe_failed``) on
-    GET /api/smart through ``_device_report``.
-    """
+    """int() of a regex-captured digit run, or None past CPython's str->int cap."""
     try:
         return int(text)
     except (TypeError, ValueError):
@@ -154,91 +146,14 @@ _device_type_locks_guard = threading.Lock()
 _DEVICE_WORKERS = 8
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``in`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__`` raises used to detonate ``rc == 0`` /
-    ``rc in (0, 4)`` — out of ``_device_nodes`` and
-    ``passwordless_available`` that was a raw 500 on GET /api/smart (both
-    run unguarded under ``overview``'s fan-out), and out of
-    ``_raw_smartctl`` / ``start_test``'s own spawn a raw 500 on
-    POST /api/smart/test where every junk answer already earns a coded
-    refusal.  ``-255`` is no honest smartctl exit and never the ``sh``
-    spawn sentinel, so a bomb keeps each caller's existing failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and every spawn unpacked the
-    answer bare: a tuple *subclass* whose bound ``__iter__`` bombs — or a
-    lying ``__class__`` impostor claiming tuple over no real sequence
-    storage, or a wrong-arity answer — detonated ``passwordless_available``
-    inside ``overview``'s fan-out (a raw 500 on GET /api/smart) and the
-    spawns in ``start_test`` / ``abort_test`` (raw 500s on
-    POST /api/smart/test and /api/smart/abort) one seam before the
-    ``_rc_int`` guards storage10 built (the vms11/network10 ``_sh3``
-    rule).  The unbound base reads see the real C-level storage, so an
-    honest answer in a subclass wrapper survives untouched — the
-    vanished-spawn sentinel included; junk degrades to ``(-255, "", "")``
-    — nonzero, and never ``sh``'s ``-1`` sentinel, so an unusable answer
-    cannot forge the confirmed-vanished ``smartctl_missing`` refusal in
-    :func:`_spawn_missing` either.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and a leftover runner that raises
-    instead of answering used to 500 the same three routes ``_sh3``
-    launders the answer shape for, plus the scheduler tick's own spawn in
-    ``run_due_tests`` (the vms11 runner-seam rule).  A raising runner
-    reads as ``(-255, "", "")``: nonzero — a runner that cannot answer is
-    not consent to claim a self-test started — with empty streams, so it
-    can match no vanished-CLI marker.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
 def _raw_smartctl(argv: list[str], *, timeout: int) -> tuple[int, str, str]:
@@ -307,24 +222,7 @@ def device_type(device: str) -> tuple[str, ...]:
 
 
 def _type_flags(device) -> tuple[str, ...]:
-    """The transport flags as an exact tuple of exact base strs; junk reads auto.
-
-    This module does not own :func:`device_type` at the seam (tests and
-    tooling patch it), and every consumer used the raw answer bare: a
-    provider that *raises* — or answers a lying ``__class__`` impostor
-    claiming tuple, a subclass whose bound ``__iter__`` bombs, or entries
-    that are not text — detonated the ``list(device_type(node))`` /
-    ``[*flags]`` splats in ``start_test`` / ``abort_test`` / ``_smartctl``
-    and the ``" ".join`` in ``_capabilities`` (raw 500s on
-    POST /api/smart/test and /api/smart/abort where every junk answer
-    already earns a coded refusal; the storage11 runner-seam rule one
-    provider up).  The unbound base reads see the real C-level storage, so
-    an honest answer in a subclass wrapper survives — ``str.__str__`` base
-    copies keep an honest subclass flag's text.  Anything unreadable
-    degrades to ``()``: smartctl's auto transport, the same answer an
-    unprobeable device already gets — never a torn half of a ``-d nvme``
-    pair.
-    """
+    """The transport flags as an exact tuple of exact base strs; junk reads auto."""
     try:
         raw = device_type(device)
     except _CONTROL_FLOW:
@@ -372,7 +270,7 @@ def _smartctl(args: list[str], *, timeout: int = 20) -> tuple[int, str, str]:
     """
     if args and str(args[-1]).startswith("/dev/"):
         # _type_flags, not the raw provider: a raising / wrong-shape
-        # device_type used to blow the splat below — through _caps_raw
+        # device_type can otherwise blow the splat below — through _caps_raw
         # that was a raw 500 on POST /api/smart/test.
         flags = _type_flags(args[-1])
         argv = [*args[:-1], *flags, args[-1]]
@@ -393,7 +291,7 @@ def _spawn_missing(rc: int, out, err) -> bool:
     fallback (the authorization sheet), never the tool-absent 503.
     """
     # _rc_int: this predicate takes raw ``sh`` answers, and an rc-subclass
-    # ``__eq__`` bomb used to detonate the membership probe itself.
+    # ``__eq__`` bomb can otherwise detonate the membership probe itself.
     rc = _rc_int(rc)
     if smartctl_readable(rc):
         return False
@@ -456,26 +354,9 @@ def _unknown_node_error(node: str) -> str | None:
 def _node_list() -> list[str]:
     """The device list as *exact base strs*, junk entries dropped alone.
 
-    This module does not own the provider (tests and tooling patch
-    ``_device_nodes``), and three leftover shapes used to detonate its
-    consumers:
-
-    * a *lying* ``__class__`` claiming list (or any non-iterable return)
-      raised out of ``overview()``'s probe comprehension — a raw 500 on
-      GET /api/smart before any per-disk guard ran;
-    * a ``__class__``-property bomb *entry* blew the old per-entry
-      ``isinstance`` inside ``_known_nodes`` (every healthy sibling node
-      lost), and riding into ``_device_report`` it AttributeError'd the
-      except arm's own ``node.rsplit`` — ``fan_out`` re-raised and 500'd
-      GET /api/smart;
-    * a str-*subclass* entry whose ``__eq__`` raises (the hash-shadowing
-      key class) stored fine in the membership set, then the
-      ``node in known`` probes in start_test / abort_test / set_schedule
-      ran the *stored* entry's own comparison — a raw 500 on
-      POST /api/smart/test where junk arguments earn ``bad_device``.
-
     ``str.__str__`` base copies launder the third shape; non-str entries
     can never match a validated ``/dev/diskN`` node, so they drop.
+    
     """
     try:
         raw = _device_nodes()
@@ -536,13 +417,7 @@ def _known_nodes() -> set[str]:
 
 
 def _selftest_raw(device: str) -> tuple[int, str, str]:
-    """Raw ``smartctl -l selftest`` output for *device*.
-
-    Split out because two callers need it -- :func:`_capabilities` reads its
-    wording to tell "no self-test support" apart from "no controller access", and
-    :func:`_selftest_log` parses its rows.  They used to each run the command, so
-    building the page cost two identical ~45ms subprocesses per disk.
-    """
+    """Raw ``smartctl -l selftest`` output for *device*."""
     return _smartctl(["-l", "selftest", device], timeout=15)
 
 
@@ -578,10 +453,7 @@ def _capabilities(
     log_rc, log_out, log_err = selftest if selftest is not None else _selftest_raw(device)
     log_blob = f"{_as_text(log_out)}\n{_as_text(log_err)}".lower()
 
-    # Two different failures used to collapse into one message.  "The controller
-    # will not talk to us at all" (every external enclosure on macOS) is not the
-    # same as "the drive answered and says it has no self-test" (Apple NVMe), and
-    # only the second one means the disk is fine but untestable.
+    # Two different failures can otherwise collapse into one message.
     no_access = _unsupported(out, err) or (not smartctl_readable(_rc_int(rc)) and not text)
     selftest_unsupported = (
         "self-tests not supported" in log_blob or "self-test not supported" in lowered
@@ -615,7 +487,7 @@ def _capabilities(
         "available": bool(supported),
         "supported": supported,
         "reason": reason,
-        # _type_flags: junk provider entries used to TypeError the join.
+        # _type_flags: junk provider entries can otherwise TypeError the join.
         "device_type": " ".join(_type_flags(device)) or "auto",
         "estimated_minutes": minutes or {k: v for k, v in _KIND_HINT_MINUTES.items() if k in supported},
         "detail": (err or log_err or "").strip()[:200],
@@ -781,262 +653,31 @@ def _in_progress(device: str, caps_raw: tuple[int, str, str] | None = None) -> d
 
 # ── history journal ──────────────────────────────────────────────────────────
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``history()``'s row gate 500'd
-    GET /api/smart/history, ``_schedule_cfg``'s cfg gate 500'd
-    GET /api/smart (and escaped ``schedule_due()`` inside the scheduler
-    tick), and the run_admin gates in ``start_test``/``abort_test`` blew
-    their mutations after the operator had already typed the admin
-    password.  A real subclass still matches through the C-level type
-    check; only a value that cannot answer what it is takes the
-    non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value):
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return None
+_decode_bytes = _safe.decode_bytes_or_none
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if _isa(value, (bytes, bytearray)):
-        decoded = _decode_bytes(value)
-        if decoded is not None:
-            return decoded
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as bytes/None; parsers and JSON need text."""
-    if _isa(value, (bytes, bytearray)):
-        decoded = _decode_bytes(value)
-        if decoded is not None:
-            value = decoded
-        # A bytes-liar impostor falls through to the str() probe below, so
-        # a legible impostor still renders instead of 500ing the route.
-    if value is None:
-        return ""
-    if type(value) is not str:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's ``allow_nan=False`` encoder cannot 500.
-
-    ``last_run: .inf`` in settings was already clamped; a history row with
-    ``ts: Infinity`` still 500'd GET /api/smart.  Leftover ``!!binary``,
-    a YAML date, a ``!!set``, or ``\\ud800`` still 500'd the same encoder.
-    """
-    if depth > 16:
-        return None
-    # _isa at every rank (the nas_common rule): a ``__class__``-property
-    # bomb nested in a run_admin payload or a poisoned history row used to
-    # detonate the first gate it failed and 500 the SMART routes; it now
-    # falls through to the final text probe like any other leftover.
-    if value is None:
-        return value
-    if type(value) is bool:
-        # ``bool`` is final, so a value that answers the bool gate while
-        # its real type is not bool is a *lying* ``__class__`` impostor
-        # (the modules9 rule).  The old arm returned it raw and Starlette's
-        # ``allow_nan=False`` encoder 500'd the SMART routes; only a real
-        # bool renders, the impostor drops like a lying int.
-        if type(value) is bool:
-            return value
-        return None
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int (the modules._jsonable rule):
-                # a subclass ``__str__`` bomb in a run_admin result or a
-                # patched-loader history row used to blow the digit-cap
-                # probe below and 500 the SMART routes.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        # A bytes-liar impostor decodes to None and drops (modules9 rule).
-        return _decode_bytes(value)
-    if _isa(value, dict):
-        try:
-            # Unpacking inside the same try: a subclass ``items()`` that
-            # *answers* but yields non-pairs used to raise out of the loop
-            # header below — past the guard — and 500 POST /api/smart/abort
-            # exactly like the items bomb this try already absorbed.
-            items = [(k, v) for k, v in value.items()]
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A mapping that refuses iteration (odd dict subclass in a
-            # run_admin result or a poisoned history row): nothing to
-            # salvage, but its *siblings* must survive — pre-fix this raised
-            # out of abort_test/_load_history and 500'd the SMART routes
-            # (the ups_svc/nginx_svc._jsonable rule).
-            return None
-        out = {}
-        for k, v in items:
-            try:
-                # Per-pair guard: a ``__class__``-bomb key used to detonate
-                # its own gate and cost the whole mapping — the torn pair
-                # drops alone, its sibling keys survive.
-                if _isa(k, (bytes, bytearray)):
-                    k = _decode_bytes(k)
-                    if k is None:
-                        # A bytes-liar key: drop just this entry.
-                        continue
-                elif not _isa(k, str):
-                    k = str(k)
-                out[_utf8_text(k)] = _jsonable(v, depth + 1)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        try:
-            return [_jsonable(v, depth + 1) for v in value]
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Same class as the mapping above, at sequence rank: only this
-            # field drops, never the payload or the route.
-            return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself and
-        # 500'd GET /api/smart.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/smart.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(
+        value,
+        depth,
+        max_depth=16,
+        impostor="none",
+        dict_mode="bound",
+        base_iter=False,
+    )
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is ValueError (not JSONDecodeError) for
-    the *whole* document: one poisoned row made ``_load_history`` return
-    ``[]``, GET /api/smart/history went silently empty, and the next
-    ``_append_history`` rewrote the journal with only its own record — every
-    prior self-test result silently lost.  Dropping just the number matches
-    the ``_jsonable`` rule for an int the encoder cannot render.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 def _load_history() -> list[dict]:
@@ -1051,7 +692,8 @@ def _load_history() -> list[dict]:
     try:
         # Unbound base walk in a try (the modules9 rule): a *lying*
         # ``__class__`` claiming list from a patched loader passed the gate
-        # and the loop header's TypeError 500'd GET /api/smart/history.
+        # and the loop header's TypeError would otherwise trigger HTTP 500 on
+        # GET /api/smart/history.
         rows = list(list.__iter__(data))
     except _CONTROL_FLOW:
         raise
@@ -1080,8 +722,9 @@ def _append_history(record: dict) -> None:
                 fsync=False,
             )
         except (OSError, TypeError, ValueError, RecursionError):
-            # RecursionError: leftover nested SMART history after _jsonable is
-            # not ValueError; POST /api/smart/test used to 500 the append.
+            # RecursionError: malformed nested SMART history after _jsonable
+            # is not ValueError; POST /api/smart/test can otherwise trigger
+            # HTTP 500 the append.
             pass
 
 
@@ -1089,7 +732,7 @@ def history(limit: int = 100) -> list[dict]:
     records = _load_history()
     # Base coercion first: the route hands over a Pydantic-exact int, but the
     # service is also called in-process, and an int-subclass limit whose
-    # ``__bool__``/``__int__`` raises used to blow ``limit or 100`` /
+    # ``__bool__``/``__int__`` raises can otherwise blow ``limit or 100`` /
     # ``int(limit)`` — a raw 500 on GET /api/smart/history for those callers.
     if _isa(limit, int) and not _isa(limit, bool):
         try:
@@ -1104,7 +747,7 @@ def history(limit: int = 100) -> list[dict]:
         raise
     except BaseException:
         n = 100
-    # _isa: a ``__class__``-property bomb row in the journal used to
+    # _isa: a ``__class__``-property bomb row in the journal can otherwise
     # detonate the gate itself and 500 GET /api/smart/history where every
     # other junk row already drops silently.
     return [_jsonable(row) for row in reversed(records[-n:]) if _isa(row, dict)]
@@ -1116,13 +759,13 @@ def _schedule_cfg() -> dict:
     # isinstance gate on ``settings`` itself, not just on the stored block:
     # the real cfg() normalizes ``settings: []`` at the top level, but this
     # module does not own the provider (tests and tooling patch it), and a
-    # non-mapping used to AttributeError ``.get`` here — through
-    # ``get_schedule()`` that 500'd GET /api/smart, and the same raise
-    # escaped ``schedule_due()`` inside the scheduler tick.
-    # _isa: a ``__class__``-property bomb from a patched-out cfg() used to
-    # detonate this very gate — a 500 on GET /api/smart through
-    # get_schedule(), and the same raise escaped schedule_due() inside the
-    # scheduler tick (the try/except-around-cfg() union rule).
+    # non-mapping can otherwise AttributeError ``.get`` here — through
+    # ``get_schedule()`` that would otherwise trigger HTTP 500 on GET
+    # /api/smart, and the same raise escaped ``schedule_due()`` inside the
+    # scheduler tick. _isa: a ``__class__``-property bomb from a patched-out
+    # cfg() can otherwise detonate this very gate — a 500 on GET /api/smart
+    # through get_schedule(), and the same raise escaped schedule_due() inside
+    # the scheduler tick (the try/except-around-cfg() union rule).
     try:
         data = cfg()
     except _CONTROL_FLOW:
@@ -1131,20 +774,20 @@ def _schedule_cfg() -> dict:
         return {}
     if not _isa(data, dict):
         return {}
-    # Unbound ``dict.get`` at every rank, and a plain-dict copy of the
-    # answer: a dict *subclass* whose ``.get`` or ``__bool__`` raises (the
-    # config.py cfg()-reader rule) passed every isinstance gate here, then
-    # 500'd GET /api/smart out of ``get_schedule()``'s own ``stored.get`` —
-    # and the same raise escaped ``schedule_due()`` inside the scheduler
-    # tick, silently stopping every scheduled self-test.  ``dict(...)``
-    # copies the raw storage without calling any overridden method.
-    # The whole unbound-read chain in one try: ``dict.get`` is a descriptor
-    # bound to the real dict layout, so a *lying* ``__class__`` claiming
-    # dict from a patched-out cfg() passed the ``_isa`` gate above and the
-    # TypeError raised raw — a 500 on GET /api/smart through get_schedule(),
-    # and the same raise escaped schedule_due() inside the scheduler tick
-    # (the modules9 rule, one impostor deeper than the raising-property
-    # bomb the gate already absorbs).
+    # Unbound ``dict.get`` at every rank, and a plain-dict copy of the answer:
+    # a dict *subclass* whose ``.get`` or ``__bool__`` raises (the config.py
+    # cfg()-reader rule) passed every isinstance gate here, then would
+    # otherwise trigger HTTP 500 on GET /api/smart out of ``get_schedule()``'s
+    # own ``stored.get`` — and the same raise escaped ``schedule_due()``
+    # inside the scheduler tick, silently stopping every scheduled self-test.
+    # ``dict(...)`` copies the raw storage without calling any overridden
+    # method. The whole unbound-read chain in one try: ``dict.get`` is a
+    # descriptor bound to the real dict layout, so a *lying* ``__class__``
+    # claiming dict from a patched-out cfg() passed the ``_isa`` gate above
+    # and the TypeError raised raw — a 500 on GET /api/smart through
+    # get_schedule(), and the same raise escaped schedule_due() inside the
+    # scheduler tick (the modules9 rule, one impostor deeper than the
+    # raising-property bomb the gate already absorbs).
     try:
         settings = dict.get(data, "settings")
         if not _isa(settings, dict):
@@ -1183,25 +826,15 @@ def _schedule_cfg() -> dict:
 
 
 def _schedule_text(value) -> str:
-    """str() probe for hand-edited YAML schedule fields.
-
-    ``interval: 0xFFF…`` loads as an over-cap int (``int(x, 16)`` is a
-    power-of-two base, so the 4300-digit parse cap never applied) and a bare
-    ``str()`` here ValueError'd GET /api/smart through ``overview()`` — and
-    the same raise escaped ``schedule_due()`` inside the scheduler tick,
-    silently stopping every scheduled self-test.  An unrenderable value
-    coerces to "" so the caller's own fallback ("off" / "short" / drop the
-    device entry) answers instead; a renderable int still coerces via str()
-    rather than being hidden behind an _isa(str) gate.
-    """
+    """str() probe for hand-edited YAML schedule fields."""
     if value is None:
         return ""
     if _isa(value, (bytes, bytearray)):
         # Unbound base decode: a bytes-subclass ``.decode`` bomb stored as a
-        # schedule field used to raise out of get_schedule() — a 500 on
-        # GET /api/smart, and the same raise escaped schedule_due() inside
-        # the scheduler tick.  A bytes-liar impostor decodes to None (the
-        # modules9 rule) and coerces to "" like any other unrenderable value.
+        # schedule field can otherwise raise out of get_schedule() — a 500 on
+        # GET /api/smart, and the same raise escaped schedule_due() inside the
+        # scheduler tick. A bytes-liar impostor decodes to None (the modules9
+        # rule) and coerces to "" like any other unrenderable value.
         decoded = _decode_bytes(value)
         return decoded if decoded is not None else ""
     try:
@@ -1210,15 +843,15 @@ def _schedule_text(value) -> str:
         raise
     except BaseException:
         return ""
-    # Lone surrogates (a mojibake hand-edit) must not reach Starlette's
-    # UTF-8 encode.  Unbound ``str.encode``: ``str(x)`` of a subclass whose
-    # ``__str__`` answers *self* skips CPython's exact-str copy, so a bound
-    # ``encode`` bomb here used to 500 GET /api/smart the same way.
+    # Lone surrogates (a mojibake hand-edit) must not reach Starlette's UTF-8
+    # encode.
     return str.encode(text, "utf-8", "replace").decode("utf-8")
 
 
 def _now() -> int:
-    """Finite unix timestamp. Leftover ``time.time() = inf`` OverflowError'd SMART runs."""
+    """Finite unix timestamp. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on SMART runs.
+    """
     try:
         return int(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -1226,18 +859,18 @@ def _now() -> int:
 
 
 def _schedule_epoch(raw) -> float:
-    # Leftover YAML ``last_run: true`` is a bool subclass of int;
+    # Malformed YAML ``last_run: true`` is a bool subclass of int;
     # ``float(True)`` is 1.0 and made every schedule look overdue.
     if _isa(raw, bool) or raw is None:
         return 0.0
     try:
-        # Base coercions before any dispatch (the modules._jsonable rule):
-        # an int/float subclass whose ``__bool__``/``__float__`` raises used
-        # to blow ``raw or 0`` / ``float(raw)`` — a 500 on GET /api/smart
-        # through get_schedule(), and the same raise escaped schedule_due()
-        # inside the scheduler tick, silently stopping every scheduled
-        # self-test.  Exception, not the numeric trio: these bombs raise
-        # whatever they like.
+        # Base coercions before any dispatch (the modules._jsonable rule): an
+        # int/float subclass whose ``__bool__``/``__float__`` raises can
+        # otherwise blow ``raw or 0`` / ``float(raw)`` — a 500 on GET
+        # /api/smart through get_schedule(), and the same raise escaped
+        # schedule_due() inside the scheduler tick, silently stopping every
+        # scheduled self-test. Exception, not the numeric trio: these bombs
+        # raise whatever they like.
         if _isa(raw, int):
             raw = int.__index__(raw)
         elif _isa(raw, float):
@@ -1247,9 +880,9 @@ def _schedule_epoch(raw) -> float:
         raise
     except BaseException:
         return 0.0
-    # ``last_run: .inf`` in settings used to OverflowError ``int(inf)``
-    # on GET /api/smart, and Starlette's allow_nan=False encoder 500'd
-    # the schedule payload itself.
+    # ``last_run: .inf`` in settings can otherwise OverflowError ``int(inf)``
+    # on GET /api/smart, and Starlette's allow_nan=False encoder would
+    # otherwise trigger HTTP 500 on the schedule payload itself.
     if value != value or value in (float("inf"), float("-inf")):
         return 0.0
     return value
@@ -1313,10 +946,10 @@ def get_schedule() -> dict:
     devices = stored.get("devices")
     cleaned_devices = []
     # list.__iter__ unbound (the backups/auth rule): a list-subclass
-    # ``__iter__`` bomb stored as ``devices`` used to raise out of the loop
-    # header — a 500 on GET /api/smart through get_schedule(), and the same
-    # raise escaped schedule_due() inside the scheduler tick.  The real
-    # entries still walk.  In a try (the modules9 rule): a *lying*
+    # ``__iter__`` bomb stored as ``devices`` can otherwise raise out of the
+    # loop header — a 500 on GET /api/smart through get_schedule(), and the
+    # same raise escaped schedule_due() inside the scheduler tick. The real
+    # entries still walk. In a try (the modules9 rule): a *lying*
     # ``__class__`` claiming list passed the gate and the descriptor's
     # TypeError rode the same two paths; the impostor reads as no devices.
     try:
@@ -1346,7 +979,7 @@ def get_schedule() -> dict:
 
 
 def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
-    # _schedule_text: a leftover non-str interval/kind AttributeError'd
+    # _schedule_text: a malformed non-str interval/kind AttributeError'd
     # ``.strip()`` (a 500 on PUT /api/smart/schedule for in-process callers)
     # where the coded refusal below is the contract.
     interval = (_schedule_text(interval) or "off").strip().lower()
@@ -1358,11 +991,11 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
     known = _known_nodes()
     # Same unbound walk as get_schedule(): the route hands over a
     # Pydantic-exact list, but the service is also called in-process, and a
-    # list-subclass ``__bool__``/``__iter__`` bomb used to blow the old
+    # list-subclass ``__bool__``/``__iter__`` bomb can otherwise blow the old
     # ``(devices or [])`` — a raw 500 on PUT /api/smart/schedule where junk
-    # entries already drop silently.  In a try (the modules9 rule): a
-    # list-liar impostor passed the gate and the descriptor's TypeError
-    # raised raw; it reads as no devices.
+    # entries already drop silently. In a try (the modules9 rule): a list-liar
+    # impostor passed the gate and the descriptor's TypeError raised raw; it
+    # reads as no devices.
     try:
         device_rows = list(list.__iter__(devices)) if _isa(devices, list) else []
     except _CONTROL_FLOW:
@@ -1370,10 +1003,10 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
     except BaseException:
         device_rows = []
     current = _schedule_cfg()
-    # A node already on the schedule stays when the listing does not name
-    # it: ``_device_nodes`` falls back to disk0 alone when diskutil fails,
-    # and a save that only changed the interval used to unschedule every
-    # external disk (or one briefly unplugged) while answering ok.  The run
+    # A node already on the schedule stays when the listing does not name it:
+    # ``_device_nodes`` falls back to disk0 alone when diskutil fails, and a
+    # save that only changed the interval can otherwise unschedule every
+    # external disk (or one briefly unplugged) while answering ok. The run
     # checks each node's pinned identity before testing it.
     try:
         stored_rows = current.get("devices")
@@ -1397,17 +1030,16 @@ def set_schedule(*, interval: str, kind: str, devices: list[str]) -> dict:
         ident = _media_identity(node) or previous.get(node)
         if ident:
             identities.append({"device": node, **ident})
-    # The write in its own try (the try-around-cfg() union rule at the
-    # writer seam): this module does not own update_settings (tests and
-    # tooling patch it), and a writer that raises used to unwind out of
-    # here bare — a raw 500 on PUT /api/smart/schedule.  A schedule that
-    # cannot persist is a failure, and ``failed`` rides the route's funnel
-    # into the same coded ``admin.failed`` refusal every other unusable
-    # answer earns.  HTTPException re-raises untouched: config.mutate's
-    # own coded refusal for a torn services.yaml
-    # (``settings.config_unreadable``, a 503 that keeps the file intact)
-    # is the stronger, already-pinned answer and must not be laundered
-    # down to the generic one (the health6 contract).
+    # The write in its own try (the try-around-cfg() union rule at the writer
+    # seam): this module does not own update_settings (tests and tooling patch
+    # it), and a writer that raises can otherwise unwind out of here bare — a
+    # raw 500 on PUT /api/smart/schedule. A schedule that cannot persist is a
+    # failure, and ``failed`` rides the route's funnel into the same coded
+    # ``admin.failed`` refusal every other unusable answer earns.
+    # HTTPException re-raises untouched: config.mutate's own coded refusal for
+    # a torn services.yaml (``settings.config_unreadable``, a 503 that keeps
+    # the file intact) is the stronger, already-pinned answer and must not be
+    # laundered down to the generic one (the health6 contract).
     try:
         update_settings({
             "smart_schedule": {
@@ -1493,8 +1125,8 @@ def run_due_tests() -> dict:
                 })
                 continue
         # _probe_caps / _type_flags — same wrong-shape provider notes as
-        # start_test, on the scheduler tick (a raise here used to silently
-        # kill the whole tick through the loop's catch).
+        # start_test, on the scheduler tick (a raise here can otherwise
+        # silently kill the whole tick through the loop's catch).
         caps = _probe_caps(device)
         if schedule["kind"] not in caps["supported"]:
             _append_history({
@@ -1595,14 +1227,13 @@ def _already_running(rc: int, out, err) -> bool:
 def start_test(device: str, kind: str) -> dict:
     """Begin a self-test on *device* now."""
     # _schedule_text, not str(): the route hands these over as str through
-    # Pydantic, but the service is also called in-process, and a leftover
-    # YAML/plist hex int arrives *already-int* (``int(x, 16)`` is exempt
-    # from CPython's 4300-digit parse cap) — the bare ``str()`` here raised
-    # the int->str digit-cap ValueError out of POST /api/smart/test where
-    # every other junk device earns the coded ``bad_device`` refusal, and a
-    # non-str *kind* AttributeError'd ``.strip()`` the same way.  A finite
-    # numeric keeps behaving as its string form (the raid_svc._req_text
-    # convention).
+    # Pydantic, but the service is also called in-process, and a malformed
+    # YAML/plist hex int arrives *already-int* (``int(x, 16)`` is exempt from
+    # CPython's 4300-digit parse cap) — the bare ``str()`` here raised the
+    # int->str digit-cap ValueError out of POST /api/smart/test where every
+    # other junk device earns the coded ``bad_device`` refusal, and a non-str
+    # *kind* AttributeError'd ``.strip()`` the same way. A finite numeric
+    # keeps behaving as its string form (the raid_svc._req_text convention).
     node = _schedule_text(device).strip()
     unknown = _unknown_node_error(node)
     if unknown:
@@ -1612,7 +1243,7 @@ def start_test(device: str, kind: str) -> dict:
         return {"ok": False, "error": "bad_kind"}
 
     # _probe_caps, not the raw probe: a raising / wrong-shape capabilities
-    # answer used to KeyError (or run a shadow entry's ``__eq__``) right
+    # answer can otherwise KeyError (or run a shadow entry's ``__eq__``) right
     # here — a raw 500 on POST /api/smart/test.
     caps = _probe_caps(node)
     if not caps["available"]:
@@ -1630,13 +1261,13 @@ def start_test(device: str, kind: str) -> dict:
     if test not in caps["supported"]:
         return {"ok": False, "error": "kind_unsupported", "supported": caps["supported"], "device": node}
 
-    # _type_flags: a raising / wrong-shape device_type used to blow this
+    # _type_flags: a raising / wrong-shape device_type can otherwise blow this
     # very list() — a raw 500 on POST /api/smart/test.
     flags = list(_type_flags(node))
-    # _spawn: a runner that raises — or answers a wrong shape — used to
+    # _spawn: a runner that raises — or answers a wrong shape — can otherwise
     # blow this unpack bare, a raw 500 on POST /api/smart/test.
     rc, out, err = _spawn(["/usr/bin/sudo", "-n", SMARTCTL, "-t", test, *flags, node], 60)
-    # _rc_int: an rc-subclass ``__eq__`` bomb detonated this membership
+    # _rc_int: an rc-subclass ``__eq__`` bomb would fail on this membership
     # probe — a raw 500 on POST /api/smart/test.
     rc = _rc_int(rc)
     if _already_running(rc, out, err):
@@ -1650,14 +1281,6 @@ def start_test(device: str, kind: str) -> dict:
         if _spawn_missing(rc, out, err) and not _smartctl_installed():
             return {"ok": False, "error": "smartctl_missing", "device": node}
         # No passwordless rule: ask macOS for one-shot authorization instead.
-        # The call in its own try (the storage11 runner-seam rule, one
-        # provider up): this module does not own run_admin (tests and
-        # tooling patch it), and a sheet that *raises* instead of answering
-        # used to unwind out of here bare — a raw 500 on
-        # POST /api/smart/test where a denied sheet already earns the coded
-        # ``admin.failed`` refusal through the route's funnel.  A sheet
-        # that cannot answer reads as the same denial.  A coded refusal
-        # (HTTPException) is already a rendered answer and re-raises.
         try:
             admin = run_admin([SMARTCTL, "-t", test, *flags, node], timeout=120)
         except HTTPException:
@@ -1666,17 +1289,18 @@ def start_test(device: str, kind: str) -> dict:
             raise
         except BaseException:
             admin = None
-        # Unbound ``dict.get`` and a guarded bool: this function does not
-        # own the run_admin result (tests and tooling patch it), and a dict
+        # Unbound ``dict.get`` and a guarded bool: this function does not own
+        # the run_admin result (tests and tooling patch it), and a dict
         # subclass whose ``.get``/``__bool__`` raises — or an ``ok`` value
-        # with a ``__bool__`` bomb — used to 500 POST /api/smart/test after
-        # the operator had already typed the admin password.
+        # with a ``__bool__`` bomb — can otherwise trigger HTTP 500 POST
+        # /api/smart/test after the operator had already typed the admin
+        # password.
         ok = False
         message = ""
         admin_error = ""
-        # _isa: a ``__class__``-property bomb result detonated the bare
-        # gate itself — a raw 500 on POST /api/smart/test after the
-        # operator had already typed the admin password.
+        # _isa: a ``__class__``-property bomb result would fail on the bare
+        # gate itself — a raw 500 on POST /api/smart/test after the operator
+        # had already typed the admin password.
         if _isa(admin, dict):
             # The sheet's own outcome (password_required, cancelled, …) must
             # reach the route: dropping it answered admin.failed and the SPA
@@ -1787,13 +1411,7 @@ def _device_report(node: str) -> dict:
     page already renders for external enclosures.
     """
     try:
-        # Resolve the transport flags first. Both reads below need them, and probing
-        # from inside the pair would make one of them wait on the other's probe.
-        # Deliberately the raw provider, not _type_flags: a raising probe
-        # lands in this report's own except arm and keeps its message in
-        # the guarded ``probe_failed`` row (the test_disk_storage_leftovers
-        # contract) — the launderer guards the *mutation* paths, where a
-        # raise used to be a raw 500 instead of a rendered row.
+        # Resolve the transport flags first.
         device_type(node)
         # `smartctl -l selftest` and `smartctl -c` are separate conversations with
         # the drive and neither parses the other's output.
@@ -1829,7 +1447,8 @@ def _device_report(node: str) -> dict:
                 "reason": "probe_failed",
                 "device_type": "auto",
                 "estimated_minutes": {},
-                # Leftover ``\\ud800`` in a raised message used to 500 GET /api/smart.
+                # Malformed ``\\ud800`` in a raised message can otherwise
+                # trigger HTTP 500 GET /api/smart.
                 "detail": _as_text(e)[:200],
             },
             "log": [],
@@ -1841,8 +1460,9 @@ def _device_report(node: str) -> dict:
 
 
 def _smartctl_installed() -> bool:
-    """``Path.exists()`` raises EIO/ESTALE on a dying mount; pathlib only
-    swallows ENOENT/ELOOP.  That used to 500 GET /api/smart."""
+    """``Path.exists()`` raises EIO/ESTALE on a dying mount; pathlib only swallows
+    ENOENT/ELOOP. That can otherwise trigger HTTP 500 GET /api/smart.
+    """
     try:
         return Path(SMARTCTL).exists()
     except (OSError, ValueError):
@@ -1852,10 +1472,10 @@ def _smartctl_installed() -> bool:
 @cached_snapshot(_CACHE_TTL)
 def overview() -> dict:
 
-    # _node_list, not the raw provider: a lying-list return used to raise
-    # out of the probe comprehension below, and a class-bomb entry
-    # AttributeError'd ``node.rsplit`` inside _device_report's own except
-    # arm — each a raw 500 on GET /api/smart (fan_out re-raises).
+    # _node_list, not the raw provider: a lying-list return can otherwise
+    # raise out of the probe comprehension below, and a class-bomb entry
+    # AttributeError'd ``node.rsplit`` inside _device_report's own except arm
+    # — each a raw 500 on GET /api/smart (fan_out re-raises).
     nodes = _node_list()
     # One disk's SMART reads tell you nothing about another's, but in series the page
     # cost grew with every attached disk, and each smartctl read is tens of
@@ -1888,8 +1508,9 @@ def overview() -> dict:
         "overdue": bool(period) and schedule_due(),
         "passwordless_sudo": passwordless,
         # PATH decodes with surrogateescape, so a mojibake PATH entry gave
-        # shutil.which a lone-surrogate path; echoed verbatim it 500'd
-        # Starlette's UTF-8 encode of GET /api/smart.
+        # shutil.which a lone-surrogate path; echoed verbatim it would
+        # otherwise trigger HTTP 500 on Starlette's UTF-8 encode of GET
+        # /api/smart.
         "smartctl": _as_text(SMARTCTL),
         "smartctl_installed": _smartctl_installed(),
         "history": history(30),

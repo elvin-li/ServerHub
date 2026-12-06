@@ -11,29 +11,15 @@ import time
 from hub import secure_io
 from hub.paths import DATA_DIR
 from hub.util import safe_json_loads, sh, tail_file_lines
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 _INF = float("inf")
 #: ``str(n)`` cannot reach the digit cap for |n| below this.
 _SMALL_INT = 10**15
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in the sampler / jsonl path —
-    GET /api/metrics answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 METRICS_FILE = DATA_DIR / "metrics.jsonl"
@@ -53,7 +39,10 @@ _NCPU_TTL = 600.0
 # _write_buf and stop_sampler() flushes on shutdown, so 30 min batching has no
 # visibility gap while cutting journal writes 6x.
 _write_buf: list[str] = []
+_buf_rows: list[dict] = []
 _last_flush = 0.0
+_ORIG_TAIL_FILE_LINES = tail_file_lines
+_history_file_cache: tuple[tuple[str, int, int, int], list[dict]] | None = None
 _FLUSH_EVERY_N = 12         # flush every N samples (~18-60 min)
 _FLUSH_MAX_AGE = 1800.0     # or at least every 30 min
 _ROLLUP_INTERVAL = 1800.0   # batch 5m rollups every 30 min (6 windows/write)
@@ -68,9 +57,10 @@ def _ncpu() -> int:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # Leftover planted ``n: .inf`` OverflowError'd ``int(inf)``;
-            # BaseException because ``int()`` of a leftover subclass dispatches
-            # into its own ``__int__``/``__index__`` bomb.
+            # Malformed planted ``n: .inf`` would otherwise raise
+            # OverflowError on ``int(inf)``; BaseException because ``int()``
+            # of a malformed subclass dispatches into its own
+            # ``__int__``/``__index__`` bomb.
             n = 0
         if n > 0:
             return n
@@ -90,24 +80,7 @@ def _ncpu() -> int:
 
 
 def _plain_dict(value) -> dict | None:
-    """*value* as a plain ``dict``, or None.
-
-    A leftover dict-*subclass* snapshot (usage5's row-bomb class: passes the
-    isinstance gate, then ``.get()`` / ``__bool__`` raises) used to kill the
-    sampler tick past metrics4's shape guards — the jsonl row was silently
-    lost and maybe_rollup() skipped with it.  ``dict()`` copies through the
-    C-level storage, so an overridden method cannot fire.
-    """
-    if type(value) is dict:
-        return value
-    if _isinst(value, dict):
-        try:
-            return dict(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    return None
+    return _safe.plain_dict(value, mode="copy")
 
 
 def _sensors_snapshot() -> dict | None:
@@ -119,9 +92,9 @@ def _sensors_snapshot() -> dict | None:
     """
     try:
         from hub import sensors_svc
-        # _plain_dict, not a bare isinstance: a leftover dict-subclass hit
-        # whose .get()/__bool__ raised used to pass the gate and kill the
-        # tick in _sample() one call later.
+        # _plain_dict, not a bare isinstance: a malformed dict-subclass hit
+        # whose .get()/__bool__ raised can otherwise pass the gate and kill
+        # the tick in _sample() one call later.
         hit = _plain_dict(sensors_svc.peek_sensors())
         if hit is not None:
             return hit
@@ -132,9 +105,9 @@ def _sensors_snapshot() -> dict | None:
             # A history row never records the local-model badge, so skip
             # the process-table scan behind it.
             snap = sensors_svc.collect_light(include_model=False)
-        # A leftover non-dict planted in the sensors cache used to come back
-        # verbatim, and _sample()'s snapshot.get() AttributeError killed the
-        # tick — no jsonl row and no maybe_rollup() pass until the cache
+        # A malformed non-dict planted in the sensors cache can otherwise come
+        # back verbatim, and _sample()'s snapshot.get() AttributeError killed
+        # the tick — no jsonl row and no maybe_rollup() pass until the cache
         # expired.
         return _plain_dict(snap)
     except _CONTROL_FLOW:
@@ -145,15 +118,12 @@ def _sensors_snapshot() -> dict | None:
 
 def _cpu_used_quick(sensors: dict | None = None) -> float | None:
     """Lightweight CPU used % without full top if sensors cache warm."""
-    # _plain_dict on a caller-provided snapshot: a leftover dict-subclass
+    # _plain_dict on a caller-provided snapshot: a malformed dict-subclass
     # whose .get() raised escaped the numeric-only except below.
     s = _plain_dict(sensors) if sensors is not None else _sensors_snapshot()
     try:
-        # isinstance, not truthiness: a leftover non-dict snapshot used to
-        # AttributeError .get() past the numeric-only except below.
-        # Exception, not the three usual conversion errors: ``float()`` of a
-        # leftover float-subclass field dispatches into its own ``__float__``,
-        # whose modules5 bomb killed the sampler tick past metrics5's guards.
+        # isinstance, not truthiness: a malformed non-dict snapshot can
+        # otherwise AttributeError .get() past the numeric-only except below.
         if _isinst(s, dict) and s.get("cpu_used_pct") is not None:
             return float(s["cpu_used_pct"])
     except _CONTROL_FLOW:
@@ -184,10 +154,10 @@ def _sample() -> dict:
     net_rx = net_tx = None
     sensors_hit = _isinst(s, dict) and bool(s)
     if sensors_hit:
-        # isinstance, not ``or {}``: a leftover truthy non-dict ``network`` /
-        # ``memory`` in the snapshot ("down", a list) used to AttributeError
-        # .get() here, killing the sampler tick — the jsonl row was silently
-        # lost and maybe_rollup() was skipped with it.
+        # isinstance, not ``or {}``: a malformed truthy non-dict ``network`` /
+        # ``memory`` in the snapshot ("down", a list) can otherwise
+        # AttributeError .get() here, killing the sampler tick — the jsonl row
+        # was silently lost and maybe_rollup() was skipped with it.
         net = s.get("network")
         if not _isinst(net, dict):
             net = {}
@@ -208,7 +178,7 @@ def _sample() -> dict:
             except _CONTROL_FLOW:
                 raise
             except BaseException:
-                # Exception: a leftover float-subclass ``__float__`` bomb in
+                # Exception: a malformed float-subclass ``__float__`` bomb in
                 # the snapshot is not one of the three conversion errors.
                 pass
         gpu = s.get("gpu")
@@ -223,7 +193,7 @@ def _sample() -> dict:
                 except _CONTROL_FLOW:
                     raise
                 except BaseException:
-                    # Exception: a leftover float-subclass ``__float__`` bomb
+                    # Exception: a malformed float-subclass ``__float__`` bomb
                     # is not one of the three conversion errors.
                     pass
 
@@ -269,21 +239,20 @@ def _sample() -> dict:
 
 def _flush_buf_locked(force_trim: bool = False) -> None:
     """Caller must hold _lock."""
-    global _last_flush, _last_trim, _write_buf
+    global _last_flush, _last_trim, _write_buf, _buf_rows, _history_file_cache
     if not _write_buf:
         return
     METRICS_FILE.parent.mkdir(exist_ok=True)
     chunk = "".join(_write_buf)
     _write_buf = []
+    _buf_rows = []
+    _history_file_cache = None
     # file_lock as well as _lock: both panel processes sharing data/ run a
-    # sampler, and a ring-buffer rewrite in one used to swap away samples the
-    # other had just appended to the pre-replace inode.
+    # sampler, and a ring-buffer rewrite in one can otherwise swap away
+    # samples the other had just appended to the pre-replace inode.
     with secure_io.file_lock(METRICS_FILE):
-        # A leftover FIFO occupying metrics.jsonl used to park this append
-        # forever — while holding _lock, so GET /api/metrics wedged behind
-        # it.  Drop the non-regular node (dir/FIFO/socket) so the append
-        # recreates a real journal; a disk that still refuses loses this
-        # chunk, not the sampler thread.
+        # A stale FIFO occupying metrics.jsonl can otherwise park this append
+        # forever — while holding _lock, so GET /api/metrics wedged behind it.
         secure_io.drop_leftover_nonfile(METRICS_FILE)
         try:
             secure_io.append_text(METRICS_FILE, chunk)
@@ -328,201 +297,16 @@ def flush_pending() -> None:
         _flush_buf_locked()
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return ""
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    if not _isinst(text, str):
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
-def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    JSON ``Infinity`` / ``NaN`` in a leftover metrics.jsonl row used to take
-    down ``GET /api/metrics`` at encode time.  A leftover ``\\ud800`` string
-    or key still 500'd the same encoder (``ensure_ascii=False`` then UTF-8).
-    ``t`` is handled separately by :func:`sample_ts`.
-
-    The remaining bound probes still blew on the modules5 subclass-bomb
-    classes (already neutralized in sensors_svc._jsonable, never ported
-    here): an int subclass whose ``__str__`` raises (only ValueError was
-    caught around the digit-cap probe), a float subclass whose
-    ``__eq__``/``__float__`` raises (the NaN probe and the inf
-    tuple-membership probe both call it), and a bytes/bytearray subclass
-    whose ``decode`` raises — as a value and as a mapping key.  Each used
-    to raise straight out of this sanitizer, killing the sampler tick in
-    record_sample() and escaping latest_sample()'s alert path.  Hence the
-    unbound base-type coercions below, the modules5 convention.
-    """
-    if depth > 32:
-        return None
-    if value is None or type(value) is bool:
-        return value
-    # Exact JSON types (everything json.loads produces) skip the subclass
-    # guards below; the answers are the ones those branches give.
-    kind = type(value)
-    if kind is float:
-        if value != value or value == _INF or value == -_INF:
-            return None
-        return value
-    if kind is int and -_SMALL_INT < value < _SMALL_INT:
-        return value  # far below CPython's int->str digit cap
-    if kind is str:
-        return value if value.isascii() else _utf8_text(value)
-    if kind is list:
-        return [_jsonable(v, depth + 1) for v in value]
-    if _isinst(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isinst(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isinst(value, str):
-        return _utf8_text(value)
-    if _isinst(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if _isinst(value, dict):
-        if type(value) is not dict:
-            # dict() copies through the C-level storage, ignoring overridden
-            # items()/keys()/__iter__ — a leftover subclass method bomb
-            # cannot fire (same guard as sensors_svc._jsonable).
-            try:
-                value = dict(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        out = {}
-        for k, v in value.items():
-            if type(k) is not str and not _isinst(k, (str, bytes, bytearray)):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if _isinst(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if _isinst(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot drop the real elements (``list(value)`` dispatched
-                # into the override and threw the payload away with it).
-                return [_jsonable(v, depth + 1) for v in base.__iter__(value)]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / __getattr__ raising something that is not
-        # AttributeError escapes getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/metrics.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable = _safe.jsonable
 
 
 def sample_ts(raw) -> int | None:
-    """Finite epoch seconds from a sample's ``t``, or None.
-
-    JSON allows ``Infinity`` / ``NaN``, and a leftover string timestamp used
-    to be skipped (or, on the rollup path, ``int(inf)`` OverflowError 500'd
-    ``GET /api/metrics?range=``).  Bool is rejected: ``True`` is an ``int``.
-    """
+    """Finite epoch seconds from a sample's ``t``, or None."""
     if type(raw) is bool or raw is None:
         return None
     if _isinst(raw, str):
@@ -540,7 +324,7 @@ def sample_ts(raw) -> int | None:
         return None
     # Base coercion first: ``float(raw)`` / ``int(raw)`` dispatch into a
     # subclass ``__float__`` / ``__int__`` / ``__trunc__``, whose modules5
-    # bomb is none of the errors caught below and used to escape.
+    # bomb is none of the errors caught below and can otherwise escape.
     if type(raw) not in (int, float):
         try:
             raw = int.__index__(raw) if _isinst(raw, int) else float.__float__(raw)
@@ -548,8 +332,9 @@ def sample_ts(raw) -> int | None:
             raise
         except BaseException:
             return None
-    # A leftover 400-digit ``t`` (or ``?since=`` of the same) used to
-    # OverflowError ``float(raw)`` / ``time.time() - since`` on the range path.
+    # A malformed value 400-digit ``t`` (or ``?since=`` of the same) can
+    # otherwise OverflowError ``float(raw)`` / ``time.time() - since`` on the
+    # range path.
     try:
         as_float = float(raw)
     except OverflowError:
@@ -567,7 +352,8 @@ def record_sample(sample: dict | None = None, *, immediate: bool = False) -> dic
     global _last_sample
     if sample is not None:
         # _plain_dict: a caller-provided dict-subclass whose __bool__ raised
-        # used to blow up the ``sample or`` truthiness below and lose the row.
+        # can otherwise blow up the ``sample or`` truthiness below and lose
+        # the row.
         sample = _plain_dict(sample)
     s = _jsonable(sample or _sample())
     if not _isinst(s, dict):
@@ -576,11 +362,12 @@ def record_sample(sample: dict | None = None, *, immediate: bool = False) -> dic
     try:
         line = json.dumps(s, ensure_ascii=False, allow_nan=False) + "\n"
     except (TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested sample after _jsonable is not
-        # ValueError; the sampler thread used to die before the flush.
+        # RecursionError: malformed nested sample after _jsonable is not
+        # ValueError; the sampler thread can otherwise die before the flush.
         line = '{"t":0}\n'
     with _lock:
         _write_buf.append(line)
+        _buf_rows.append(dict(s))
         now = time.time()
         should = (
             immediate
@@ -603,10 +390,10 @@ def latest_sample() -> dict | None:
     # cold start: tail last line only
     try:
         if METRICS_FILE.exists():
-            # tail_file_lines, not a bare open(): a leftover FIFO occupying
-            # metrics.jsonl used to park the open forever (alert thresholds
-            # call this on the request path).  It raises OSError instead,
-            # which the guard below already absorbs.
+            # tail_file_lines, not a bare open(): a stale FIFO occupying
+            # metrics.jsonl can otherwise park the open forever (alert
+            # thresholds call this on the request path). It raises OSError
+            # instead, which the guard below already absorbs.
             lines = [
                 ln for ln in tail_file_lines(METRICS_FILE, 64, max_bytes=4096)
                 if ln.strip()
@@ -617,7 +404,7 @@ def latest_sample() -> dict | None:
                     _last_sample = _jsonable(parsed)
                     return _last_sample
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested metrics.jsonl is not ValueError.
+        # RecursionError: deeply-nested metrics.jsonl is not ValueError.
         pass
     return None
 
@@ -643,52 +430,76 @@ def _row_older_than(line: str, cutoff: int) -> bool:
 
 
 def history(minutes: int = 60) -> list:
-    # include buffered points not yet on disk
+    global _history_file_cache
     now = sample_ts(time.time()) or 0
     try:
         span = int(minutes) * 60
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Leftover ``minutes: .inf`` / ``int(time.time())`` on inf used to
-        # OverflowError GET /api/metrics.  Exception, not the three usual
-        # conversion errors: ``int()`` of a leftover subclass dispatches
-        # into its own ``__int__``/``__index__``, whose bomb is neither.
         span = 3600
     if span < 0:
         span = 3600
     cutoff = now - span
     out = []
     try:
-        if METRICS_FILE.exists():
-            # errors="replace", matching the trim: mangled lines fail the
-            # per-line json parse below and are skipped, not raised.
-            for line in tail_file_lines(
-                METRICS_FILE, MAX_POINTS, max_bytes=4 * 1024 * 1024
+        try:
+            st = os.stat(METRICS_FILE)
+        except OSError:
+            st = None
+        if st is not None:
+            sig = (str(METRICS_FILE), st.st_mtime_ns, st.st_size, st.st_ino)
+            cached = _history_file_cache
+            if (
+                tail_file_lines is _ORIG_TAIL_FILE_LINES
+                and cached is not None
+                and cached[0] == sig
             ):
-                if not line.strip():
-                    continue
-                if _row_older_than(line, cutoff):
-                    continue
-                try:
-                    o = safe_json_loads(line)
-                except (ValueError, RecursionError):
-                    # ValueError, not just JSONDecodeError: a leftover
-                    # >4300-digit number raises CPython's str->int digit-cap
-                    # ValueError out of json.loads, which used to 500
-                    # GET /api/metrics on that line.
-                    continue
-                t = sample_ts(o.get("t") if _isinst(o, dict) else None)
-                if t is not None and t >= cutoff:
-                    o = _jsonable(o) if _isinst(o, dict) else None
-                    if not _isinst(o, dict):
+                for row in cached[1]:
+                    if row["t"] >= cutoff:
+                        out.append(dict(row))
+            else:
+                all_clean: list[dict] = []
+                can_cache = tail_file_lines is _ORIG_TAIL_FILE_LINES
+                for line in tail_file_lines(
+                    METRICS_FILE, MAX_POINTS, max_bytes=4 * 1024 * 1024
+                ):
+                    if not line.strip():
                         continue
-                    o["t"] = t
-                    out.append(o)
+                    if not can_cache and _row_older_than(line, cutoff):
+                        continue
+                    try:
+                        o = safe_json_loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    t = sample_ts(o.get("t") if _isinst(o, dict) else None)
+                    if t is None:
+                        continue
+                    if can_cache or t >= cutoff:
+                        o = _jsonable(o) if _isinst(o, dict) else None
+                        if not _isinst(o, dict):
+                            continue
+                        o["t"] = t
+                        if can_cache:
+                            all_clean.append(o)
+                        if t >= cutoff:
+                            out.append(dict(o) if can_cache else o)
+                if can_cache:
+                    _history_file_cache = (sig, all_clean)
     except OSError:
         pass
     with _lock:
-        for line in _write_buf:
+        use_rows = len(_buf_rows) == len(_write_buf)
+        buf_snap = list(_buf_rows) if use_rows else list(_write_buf)
+    if use_rows:
+        for row in buf_snap:
+            t = sample_ts(row.get("t"))
+            if t is not None and t >= cutoff:
+                item = dict(row)
+                item["t"] = t
+                out.append(item)
+    else:
+        for line in buf_snap:
             try:
                 o = safe_json_loads(line)
             except (ValueError, RecursionError):
@@ -713,9 +524,7 @@ def _loop(interval: int = 90):
             worker_health.beat("metrics-sampler")
             tick += 1
             # The first pass flushes rather than buffering, which is what
-            # start_sampler used to do on the caller's thread.  Taking it here
-            # keeps a data point on disk promptly without the startup path
-            # waiting for it.
+            # start_sampler can otherwise do on the caller's thread.
             record_sample(immediate=(tick == 1))
             # Batch 5m/1h rollups every _ROLLUP_INTERVAL (30 min) instead of
             # flushing every 5 minutes — cuts metrics + rollup + state writes

@@ -71,13 +71,13 @@ from hub import audit, secure_io
 from hub.errors import CODES, api_error
 from hub.paths import DATA_DIR
 from hub.util import read_text_capped, safe_json_loads, strftime_now
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 REMOTE_DIR = DATA_DIR / "catalog-remote"
 STATE_PATH = REMOTE_DIR / "state.json"
-#: Leftover multi-MB state used to OOM GET /api/catalog/remote.
+#: Multi-MB state can otherwise OOM GET /api/catalog/remote.
 _STATE_CAP = 256 * 1024
 
 #: One template is a compose file plus front matter; the largest shipped one is
@@ -217,9 +217,7 @@ def validate_source_url(url: str) -> str:
     try:
         # urlsplit itself raises ValueError on an unbracketable netloc
         # ("https://[boo", "https://x@["), and .hostname re-validates the
-        # bracket form.  A pasted URL or a hand-edited services.yaml used to
-        # escape as a raw 500 out of PUT /api/catalog/remote and
-        # POST /api/catalog/remote/check instead of this coded 400.
+        # bracket form.
         parts = urllib.parse.urlsplit(url)
         hostname = parts.hostname
         # .port re-parses the netloc tail: a nonnumeric or out-of-range port
@@ -257,9 +255,9 @@ def validate_source_url(url: str) -> str:
 def source_url() -> str:
     from hub.config import settings_section
 
-    # Guarded like config.settings_section guards cfg() itself: a leftover
-    # snapshot provider that raises must read as "no source configured",
-    # not 500 GET /api/catalog/remote and every POST /api/catalog/remote/check.
+    # Guarded like config.settings_section guards cfg() itself: a malformed
+    # snapshot provider that raises must read as "no source configured", not
+    # 500 GET /api/catalog/remote and every POST /api/catalog/remote/check.
     try:
         section = settings_section("catalog_remote")
     except _CONTROL_FLOW:
@@ -267,12 +265,12 @@ def source_url() -> str:
     except BaseException:
         return ""
     # Fail-closed _isinst gate + unbound dict.get in a try (the
-    # config.settings_section convention): the bare bound ``section.get``
-    # used to be four raw 500s on the same routes — a leftover dict
-    # *subclass* whose ``.get`` bombs, a section that is not a mapping at
-    # all (``catalog_remote: []`` by hand, so ``.get`` is AttributeError),
-    # a raising ``__class__`` property detonating any bare isinstance gate,
-    # and a *hash-shadowing* key (same hash as "url", raising ``__eq__``)
+    # config.settings_section convention): the bare bound ``section.get`` can
+    # otherwise be four raw 500s on the same routes — a malformed dict
+    # *subclass* whose ``.get`` bombs, a section that is not a mapping at all
+    # (``catalog_remote: []`` by hand, so ``.get`` is AttributeError), a
+    # raising ``__class__`` property detonating any bare isinstance gate, and
+    # a *hash-shadowing* key (same hash as "url", raising ``__eq__``)
     # detonating the compare inside the C-level lookup itself.
     if not _isinst(section, dict):
         return ""
@@ -285,19 +283,19 @@ def source_url() -> str:
     if type(url) is not str:
         # _as_text, not bare str(): YAML hex/octal int spellings dodge the
         # decimal digit-cap loader, so a hand-edited ``url: 0xfff…`` arrives
-        # in the config as a >4300-digit int whose ``str()`` is the
-        # digit-cap ValueError — it fired here and 500'd
+        # in the config as a >4300-digit int whose ``str()`` is the digit-cap
+        # ValueError — it fired here and would otherwise trigger HTTP 500 on
         # GET /api/catalog/remote and every POST /api/catalog/remote/check
-        # until the operator repaired services.yaml by hand.  Unrenderable
-        # junk degrades to junk text validate_source_url refuses with its
-        # coded 400 (or, empty, "no source configured").
-        # Exact-type gate, not isinstance: a lying ``__class__`` impostor
-        # answering str used to pass the old gate untouched and blow the
-        # ``.strip()`` below, and a raising ``__class__`` property detonated
-        # the gate itself.  A genuine str — the only shape YAML ever yields
-        # here — is still returned byte-for-byte untouched, so a
-        # lone-surrogate URL keeps its coded bad_url refusal instead of
-        # being laundered into a fetchable replacement-char host.
+        # until the operator repaired services.yaml by hand. Unrenderable junk
+        # degrades to junk text validate_source_url refuses with its coded 400
+        # (or, empty, "no source configured"). Exact-type gate, not
+        # isinstance: a lying ``__class__`` impostor answering str can
+        # otherwise pass the old gate untouched and blow the ``.strip()``
+        # below, and a raising ``__class__`` property would fail on the gate
+        # itself. A genuine str — the only shape YAML ever yields here — is
+        # still returned byte-for-byte untouched, so a lone-surrogate URL
+        # keeps its coded bad_url refusal instead of being laundered into a
+        # fetchable replacement-char host.
         url = _as_text(url)
     return url.strip()
 
@@ -318,225 +316,24 @@ def set_source_url(url: str, operator: str = "", client: str = "") -> dict:
 # ── state ─────────────────────────────────────────────────────────────────────
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` a leftover ``__class__``-property bomb cannot 500 through
-    (the catalog/native_catalog/docker_cli rule)."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Exception text that cannot RecursionError leftover ``str(exc)`` or UTF-8 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Drop leftover inf/NaN/``\\ud800`` so GET /api/catalog/remote cannot 500.
-
-    Base-type coercions throughout (``dict(...)`` copy, ``list(...)`` copy,
-    ``int.__index__``, ``float.__float__``, unbound ``str.encode`` /
-    ``bytes.decode``): a nested subclass whose ``items``/``__iter__``/
-    ``__eq__``/``__str__``/``encode``/``decode`` bombs used to raise out of
-    this launderer instead of costing only the poisoned value — the
-    docker_cli/jobs ``_jsonable`` convention.
-    """
-    if depth > 32:
-        return None
-    if value is None:
-        return value
-    if type(value) is bool:
-        # ``bool`` is final, so a value that answers this gate while its real
-        # type is not ``bool`` is a *lying* ``__class__`` impostor.  The old
-        # arm returned it raw, handing Starlette's ``allow_nan=False`` encoder
-        # a non-serializable object (the modules9/json9 bool-liar).  Only a
-        # genuine bool renders; the impostor drops like the numeric liars.
-        return value if type(value) is bool else None
-    if _isinst(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isinst(value, dict):
-        if type(value) is not dict:
-            # dict() copies through the C-level storage, ignoring overridden
-            # items()/keys()/__iter__ — a nested dict-subclass bomb cannot
-            # fire, and a lying ``__class__`` claiming dict rejects the copy.
-            try:
-                value = dict(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        out = {}
-        for k, v in value.items():
-            if _isinst(k, (bytes, bytearray)):
-                base = bytes if _isinst(k, bytes) else bytearray
-                try:
-                    key = base.decode(k, "utf-8", "replace")
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    # A lying-``__class__`` key claiming bytes rejects the
-                    # unbound decode — drop this entry, keep the siblings.
-                    continue
-            else:
-                try:
-                    key = k if _isinst(k, str) else str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            try:
-                key = str.encode(key, "utf-8", "replace").decode("utf-8")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            out[key] = _jsonable(v, depth + 1)
-        return out
-    if _isinst(value, (list, tuple, set, frozenset)):
-        try:
-            items = list(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Leftover nested sequence subclass whose __iter__ raises, or a
-            # lying ``__class__`` claiming a sequence it is not.
-            return None
-        return [_jsonable(v, depth + 1) for v in items]
-    if _isinst(value, str):
-        try:
-            return str.encode(value, "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A lying ``__class__`` claiming str rejects the unbound encode.
-            return None
-    if _isinst(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__`` bomb
-                # used to blow the digit-cap probe below (only ValueError
-                # was caught).
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isinst(value, (bytes, bytearray)):
-        base = bytes if _isinst(value, bytes) else bytearray
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A lying ``__class__`` claiming bytes rejects the unbound decode.
-            return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / __getattr__ raising something that is not
-        # AttributeError escapes getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/catalog/remote.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _as_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, impostor="none", base_iter=False)
 
 
-def _is_file(path: Path) -> bool:
-    try:
-        return path.is_file()
-    except OSError:
-        return False
+_is_file = _safe.safe_is_file
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
 def _ensure_dir() -> None:
@@ -552,21 +349,7 @@ def _ensure_dir() -> None:
     )
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is the digit-cap *ValueError* (not
-    JSONDecodeError) for the whole document: one poisoned ``synced`` stamp
-    used to make :func:`_load_state` return ``{}``, and the very next
-    :func:`_save_state` — any sync or set_source — rewrote state.json from
-    that empty snapshot, silently dropping the configured source URL and
-    every synced template's version/sha records.  Dropping just the number
-    keeps the file, same as the notify_channels / smart_test_svc hooks.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 #: Serialises every state.json read-modify-write (a sync, a restore).  Without
@@ -582,13 +365,13 @@ def _load_state() -> dict:
     try:
         data = safe_json_loads(
             read_text_capped(STATE_PATH, _STATE_CAP, encoding="utf-8"),
-            # A >4300-digit leftover number is ValueError for the whole
-            # document; without the hook it wiped every override's version
-            # and warnings, not just the poisoned value.
+            # A >4300-digit malformed number is ValueError for the whole
+            # document; without the hook it wiped every override's version and
+            # warnings, not just the poisoned value.
             parse_int=_capped_json_int,
         )
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested state is not ValueError.
+        # RecursionError: deeply-nested state is not ValueError.
         return {}
     data = _jsonable(data)
     return data if _isinst(data, dict) else {}
@@ -604,8 +387,9 @@ def _save_state(state: dict) -> None:
             STATE_PATH, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
         )
     except (OSError, TypeError, ValueError, RecursionError) as exc:
-        # RecursionError: leftover nested remote state after _jsonable is not
-        # ValueError; leftover ``str(exc)`` RecursionError used to 500 the write.
+        # RecursionError: stale nested remote state after _jsonable is not
+        # ValueError; malformed ``str(exc)`` RecursionError can otherwise
+        # trigger HTTP 500 the write.
         raise api_error("catalog_remote.write_failed", reason=_as_text(exc))
 
 
@@ -683,10 +467,10 @@ def status() -> dict:
         "signature_verified": False,
     }
     # Through _jsonable: an override id comes from a *filename* stem, and a
-    # leftover file named with surrogateescape bytes (or a hand-edited
+    # stale file named with surrogateescape bytes (or a hand-edited
     # services.yaml url carrying a lone ``\ud800``) kept the raw surrogate
-    # here while every synced field was clean — Starlette's UTF-8 encode
-    # then 500'd GET /api/catalog/remote.
+    # here while every synced field was clean — Starlette's UTF-8 encode then
+    # would otherwise trigger HTTP 500 on GET /api/catalog/remote.
     cleaned = _jsonable(payload)
     return cleaned if _isinst(cleaned, dict) else {"configured": False, "overrides": []}
 
@@ -718,19 +502,18 @@ def _validate_template_text(text: str, expected_id: str = "") -> str:
     except (
         yaml.YAMLError, RecursionError, TypeError, ValueError, AttributeError, KeyError,
     ) as exc:
-        # RecursionError: leftover deeply-nested front matter is not YAMLError.
-        # TypeError/ValueError/AttributeError/KeyError: leftover ``!!timestamp .inf``,
-        # ``2026-13-01``, a 5000-digit int, or ``!!bool 2`` are not YAMLError.
+        # RecursionError: deeply-nested front matter is not YAMLError.
         return "front matter is not valid YAML: " + _as_text(exc)
     if not _isinst(meta, dict):
         return "front matter is not a mapping"
     # _as_text, not bare str(): YAML's hex/octal int forms dodge CPython's
-    # decimal digit cap, so a leftover ``name: 0xfff…`` (4000 hex digits)
+    # decimal digit cap, so a malformed ``name: 0xfff…`` (4000 hex digits)
     # arrives as an int ``str()`` cannot render — the ValueError fired here,
-    # after the YAML try/except had already passed, and 500'd the whole
-    # POST /api/catalog/remote/check instead of rejecting one template.
-    # A *sane* numeric name/desc/id still renders (str() probe, not an
-    # _isinst(str) gate that would silently drop numeric YAML ids).
+    # after the YAML try/except had already passed, and would otherwise
+    # trigger HTTP 500 on the whole POST /api/catalog/remote/check instead of
+    # rejecting one template. A *sane* numeric name/desc/id still renders
+    # (str() probe, not an _isinst(str) gate that would silently drop numeric
+    # YAML ids).
     if not _as_text(meta.get("name") or "").strip():
         return "front matter lacks a name"
     if not _as_text(meta.get("desc") or "").strip():
@@ -758,9 +541,7 @@ def _validate_template_text(text: str, expected_id: str = "") -> str:
     except (
         yaml.YAMLError, RecursionError, TypeError, ValueError, AttributeError, KeyError,
     ) as exc:
-        # RecursionError: leftover deeply-nested compose body is not YAMLError.
-        # TypeError/ValueError/AttributeError/KeyError: leftover ``!!timestamp .inf``,
-        # ``2026-13-01``, a 5000-digit int, or ``!!bool 2`` are not YAMLError.
+        # RecursionError: deeply-nested compose body is not YAMLError.
         return "compose body is not valid YAML: " + _as_text(exc)
     if not _isinst(doc, dict) or not _isinst(doc.get("services"), dict) or not doc["services"]:
         return "compose body has no services mapping"
@@ -796,9 +577,7 @@ def scan_compose_directives(text: str) -> list[str]:
     except (
         yaml.YAMLError, RecursionError, TypeError, ValueError, AttributeError, KeyError,
     ):
-        # RecursionError: leftover deeply-nested compose body is not YAMLError.
-        # TypeError/ValueError/AttributeError/KeyError: leftover ``!!timestamp .inf``,
-        # ``2026-13-01``, a 5000-digit int, or ``!!bool 2`` are not YAMLError.
+        # RecursionError: deeply-nested compose body is not YAMLError.
         return []
     services = doc.get("services") if _isinst(doc, dict) else None
     if not _isinst(services, dict):
@@ -813,9 +592,9 @@ def scan_compose_directives(text: str) -> list[str]:
             hits.add(WARN_CAP_ADD)
         if service.get("devices"):
             hits.add(WARN_DEVICES)
-        # _as_text, not bare str(): a leftover hex-huge ``network_mode`` or
-        # volume entry is an over-digit-cap int whose str() is ValueError —
-        # it fired here after ingest validation had already accepted the
+        # _as_text, not bare str(): a malformed hex-huge ``network_mode`` or
+        # volume entry is an over-digit-cap int whose str() is ValueError — it
+        # fired here after ingest validation had already accepted the
         # template, 500ing POST /api/catalog/remote/check on the last step.
         if _as_text(service.get("network_mode") or "").strip().lower() == "host":
             hits.add(WARN_HOST_NETWORK)
@@ -877,9 +656,9 @@ def _entry_url(index_url: str, entry: dict) -> str:
         a, b = urllib.parse.urlsplit(resolved), urllib.parse.urlsplit(index_url)
     except ValueError:
         # A manifest entry path like ``//[boo/x.yml`` makes urljoin/urlsplit
-        # raise "Invalid IPv6 URL" — one hostile entry used to 500 the whole
-        # POST /api/catalog/remote/check instead of costing only itself as
-        # the per-entry bad_url rejection.
+        # raise "Invalid IPv6 URL" — one hostile entry can otherwise trigger
+        # HTTP 500 the whole POST /api/catalog/remote/check instead of costing
+        # only itself as the per-entry bad_url rejection.
         return ""
     if a.scheme != "https" or a.netloc != b.netloc:
         return ""
@@ -922,8 +701,8 @@ def _check_updates_locked(url: str | None, operator: str, client: str) -> dict:
 
     try:
         # parse_int hook: a >4300-digit number in *one* entry (a bogus
-        # ``size``) is ValueError for the whole document and used to fail
-        # the entire sync as bad_manifest; dropping just the number lets
+        # ``size``) is ValueError for the whole document and can otherwise
+        # fail the entire sync as bad_manifest; dropping just the number lets
         # per-entry validation reject only what deserves it.
         manifest = safe_json_loads(raw.decode("utf-8"), parse_int=_capped_json_int)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -951,14 +730,14 @@ def _check_updates_locked(url: str | None, operator: str, client: str) -> dict:
     try:
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=REMOTE_DIR))
     except OSError as exc:
-        # _ensure_dir() answered fine one call ago, but the staging mkdtemp
-        # is a *second* write into REMOTE_DIR: a remote dir that vanished in
+        # _ensure_dir() answered fine one call ago, but the staging mkdtemp is
+        # a *second* write into REMOTE_DIR: a remote dir that vanished in
         # between (a concurrent cleanup, an operator's rm -rf of data/, a
-        # dying FUSE/SMB mount answering EIO) used to raise the raw OSError
-        # out of POST /api/catalog/remote/check as an uncoded HTTP 500 —
-        # while every neighbouring write in this module (_ensure_dir,
-        # _save_state, the per-template replace) already degrades to the
-        # coded 503 that names the dependency instead of blaming the server.
+        # dying FUSE/SMB mount answering EIO) can otherwise raise the raw
+        # OSError out of POST /api/catalog/remote/check as an uncoded HTTP 500
+        # — while every neighbouring write in this module (_ensure_dir,
+        # _save_state, the per-template replace) already degrades to the coded
+        # 503 that names the dependency instead of blaming the server.
         raise api_error("catalog_remote.write_failed", reason=_as_text(exc))
     try:
         for entry in entries:
@@ -1019,8 +798,6 @@ def _check_updates_locked(url: str | None, operator: str, client: str) -> dict:
 
             # replace_secret_text is 0600 from the first byte and does not
             # O_TRUNC the published template if the process dies mid-write.
-            # A leftover directory named <id>.yml used to raise IsADirectoryError
-            # / PermissionError and 500 the whole sync.
             try:
                 secure_io.replace_secret_text(final, text)
             except OSError as exc:
@@ -1070,8 +847,9 @@ def _check_updates_locked(url: str | None, operator: str, client: str) -> dict:
         unchanged=len(unchanged),
         rejected=len(rejected),
     )
-    # Leftover JSON ``\ud800`` in a rejected manifest id used to UnicodeEncodeError
-    # POST /api/catalog/remote/check (Starlette allow_nan=False + UTF-8).
+    # Malformed JSON ``\ud800`` in a rejected manifest id can otherwise
+    # UnicodeEncodeError POST /api/catalog/remote/check (Starlette
+    # allow_nan=False + UTF-8).
     cleaned = _jsonable(summary)
     return cleaned if _isinst(cleaned, dict) else {"ok": False, "rejected": []}
 
@@ -1100,8 +878,9 @@ def _restore_locked(tid: str, operator: str, client: str) -> None:
     except FileNotFoundError:
         raise api_error("catalog_remote.not_remote", id=tid)
     except OSError:
-        # A leftover directory named <id>.yml is not an override file; macOS
-        # raises EPERM here rather than EISDIR, which used to 500 restore.
+        # A stale directory named <id>.yml is not an override file; macOS
+        # raises EPERM here rather than EISDIR, which can otherwise trigger
+        # HTTP 500 restore.
         raise api_error("catalog_remote.not_remote", id=tid)
     state = _load_state()
     templates = state.get("templates")
@@ -1113,5 +892,6 @@ def _restore_locked(tid: str, operator: str, client: str) -> None:
 
 
 def _now() -> str:
-    # Leftover inf clock OverflowError'd POST /api/catalog/remote/check timestamps.
+    # Malformed inf clock would otherwise raise OverflowError on POST
+    # /api/catalog/remote/check timestamps.
     return strftime_now("%Y-%m-%dT%H:%M:%S%z")

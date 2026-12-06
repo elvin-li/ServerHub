@@ -24,8 +24,7 @@ export const LOCALES = [
 
 const STORAGE_KEY = 'serverhub.locale'
 
-//: Used when the browser asks for a language we do not ship.  English, not
-//: zh-CN: a German or French customer previously booted into a Chinese UI.
+//: Default fallback when the browser asks for an unsupported locale.
 export const FALLBACK_LOCALE = 'en'
 
 function isSupportedLocale(id) {
@@ -106,9 +105,7 @@ let localeRequest = 0
 export function t(key, params) {
   const loc = locale.value
   let val = getByPath(MESSAGES[loc], key)
-  // English is the only fallback.  Falling through to zh-CN (as this used to)
-  // meant a single missing key rendered Chinese inside an otherwise English
-  // page — the exact mixed-language symptom we are trying to eliminate.
+  // English is the sole fallback so missing keys never render mixed languages.
   if (val == null && loc !== 'en') val = getByPath(MESSAGES.en, key)
   if (val == null) return key
   return format(val, params)
@@ -152,25 +149,13 @@ export async function setLocale(id) {
 }
 
 export async function initializeI18n() {
-  // Two dictionaries gate the first render: the selected one, so the page never
-  // flashes untranslated keys, and English, so t()'s synchronous missing-key
-  // fallback holds from the very first paint — the contract that let en.js be
-  // split out of the entry chunk. Both fetches start immediately and run
-  // concurrently with the landing-chunk warm-up and the router's auth probe
-  // (see main.js), so neither adds a serial round trip before mount.
-  //
-  // A failed English fetch is deliberately non-fatal when the selected locale
-  // did load: the page still renders fully translated, and the key-alignment
-  // tests in i18n.test.js keep the fallback path unreachable in practice. If
-  // neither dictionary loaded (typically a stale hashed chunk after a
-  // redeploy), main.js calls recoverFromStaleChunk() and reloads the shell
-  // once before showing the bilingual failure notice.
-  const fallbackReady = loadMessages(FALLBACK_LOCALE).catch(() => null)
+  // Load only the selected locale for first paint so non-English clients do not
+  // block mount on fetching en.js; i18n.test.js enforces key parity across
+  // locales, and English remains the fallback if the selected dictionary fails.
   const requested = locale.value
-  const selectedOk = await setLocale(requested)
-  await fallbackReady
-  if (selectedOk) return true
-  return setLocale(FALLBACK_LOCALE)
+  if (await setLocale(requested)) return true
+  if (requested !== FALLBACK_LOCALE) return setLocale(FALLBACK_LOCALE)
+  return false
 }
 
 function useI18n() {

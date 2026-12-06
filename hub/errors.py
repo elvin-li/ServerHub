@@ -17,14 +17,15 @@ from __future__ import annotations
 import re
 
 from fastapi import HTTPException
+from hub import _safe
 
-#: Real control flow must keep propagating even through the bomb guards
-#: (the modules12/logs12 convention): swallowing a Ctrl-C or an interpreter
+#: Real control flow must keep propagating even through the bomb guards (the
+#: modules12/logs12 convention): swallowing a Ctrl-C or an interpreter
 #: shutdown to save one error body would turn the sanitizer into a hang.
-#: Everything else BaseException-shaped that a leftover raises out of its
-#: own hooks is a bomb like any other — and this module is the *last*
-#: sanitizer between a coded error and Starlette's encoder, so a raise out
-#: of any guard here is a raw HTTP 500 for the coded body by definition.
+#: Everything else BaseException-shaped that a malformed raises out of its own
+#: hooks is a bomb like any other — and this module is the *last* sanitizer
+#: between a coded error and Starlette's encoder, so a raise out of any guard
+#: here is a raw HTTP 500 for the coded body by definition.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 # code -> (http status, English fallback).  ``{name}`` placeholders are filled
@@ -139,11 +140,8 @@ CODES: dict[str, tuple[int, str]] = {
     "files.bad_upload_form": (400, "the upload could not be read"),
     "files.upload_would_overwrite": (409, "a file named {name} already exists"),
     "files.bad_filename": (400, "invalid file name"),
-    # The disk write itself failed mid-upload (ENOSPC on a full volume, EIO
-    # on a dying FUSE/SMB mount).  503 like compose.save_failed /
-    # settings.save_failed: a disk that cannot be written is a dependency
-    # state, not a defect in the upload — the raw OSError used to escape as
-    # an uncoded HTTP 500 after validation had already passed.
+    # The disk write itself failed mid-upload (ENOSPC on a full volume, EIO on
+    # a dying FUSE/SMB mount).
     "files.upload_write_failed": (503, "the uploaded file could not be written: {error}"),
     # ── service uninstall ───────────────────────────────────────────────────
     "services.uninstall_unknown": (404, "no launch agent named {id}"),
@@ -352,9 +350,9 @@ CODES: dict[str, tuple[int, str]] = {
         409, "peer {pubkey} has no stored private key, so its config cannot be regenerated",
     ),
     "wg.sync_failed": (500, "the running interface could not be reloaded"),
-    # A leftover non-empty directory occupying wg0.conf or a data/ staging
-    # file: nothing was written, so removing the occupant and retrying is
-    # the whole repair — a dependency problem, not an input one, hence 503.
+    # A stale non-empty directory occupying wg0.conf or a data/ staging file:
+    # nothing was written, so removing the occupant and retrying is the whole
+    # repair — a dependency problem, not an input one, hence 503.
     "wg.write_failed": (503, "could not write {path}; remove whatever occupies that path and retry"),
     "wg.confirm_required": (400, "revoking a peer requires confirm=true"),
     # NAT remediation refusals: nothing privileged ran, so these are not
@@ -385,8 +383,9 @@ CODES: dict[str, tuple[int, str]] = {
     "container.not_found": (404, "container not found"),
     "container.empty_command": (400, "command is empty"),
     "container.list_failed": (500, "could not list {kind}"),
-    # Apple container / XiaomiHub routes (hub/routers/containers.py).  These used
-    # to raise bare English HTTPException strings the SPA could not translate.
+    # Apple container / XiaomiHub routes (hub/routers/containers.py). These
+    # can otherwise raise bare English HTTPException strings the SPA could not
+    # translate.
     "container.apple_unavailable": (503, "Apple container is unavailable"),
     "container.apple_action_failed": (409, "Apple container operation failed"),
     "container.apple_logs_unavailable": (404, "Container logs are unavailable"),
@@ -398,10 +397,7 @@ CODES: dict[str, tuple[int, str]] = {
     "compose.path_forbidden": (403, "compose path must be under ~/Services"),
     "compose.invalid": (400, "compose file is invalid: {detail}"),
     # The live compose write itself failed (disk full, read-only or dying
-    # mount, permissions lost mid-request).  503 like settings.save_failed:
-    # a disk that cannot be written is a dependency state, not a defect in
-    # the operator's YAML — the raw OSError used to escape as HTTP 500
-    # *after* validation had already passed.
+    # mount, permissions lost mid-request).
     "compose.save_failed": (503, "the compose file could not be saved: {detail}"),
     "compose.exists": (409, "stack already exists: {path}"),
     "compose.file_missing": (404, "compose file not found: {path}"),
@@ -498,10 +494,7 @@ CODES: dict[str, tuple[int, str]] = {
     "disk_power.identity_changed": (
         409, "{disk} is no longer the disk the page showed; refresh and try again",
     ),
-    # A diskutil confirmed vanished by a fresh disk probe on the failure
-    # path.  503 like disk.diskutil_missing: the pre-fix answers — a bare
-    # "not found" body, or the 404 "disk not found" when the vanished binary
-    # emptied the listing — both misdirected the operator at the disk.
+    # A diskutil confirmed vanished by a fresh disk probe on the failure path.
     "disk_power.diskutil_missing": (503, "diskutil is missing on this host"),
     # Same as disk.reread_failed, for sleep/eject.
     "disk_power.reread_failed": (503, "could not re-read {disk} to confirm it is the disk the page showed; try again"),
@@ -540,12 +533,7 @@ CODES: dict[str, tuple[int, str]] = {
     # ``sudo pmset`` by hand, blaming privileges for a binary that is gone.
     "power.pmset_missing": (503, "pmset is missing on this host"),
     "identity.bad_name": (400, "computer name is invalid"),
-    # comment / host_ip are persisted into services.yaml.  Unbounded, a
-    # multi-MB value used to be refused only by the whole-file save cap as a
-    # settings.save_failed 503 — blaming the disk for oversized input (and a
-    # value just under the cap crowded every sibling writer toward it).  400
-    # like the other persisted-value caps (vms.name_too_long,
-    # notify.value_too_long).
+    # comment / host_ip are persisted into services.yaml.
     "identity.value_too_long": (400, "{field} is too long (max {max} characters)"),
     # scutil vanished from disk between boot and the rename (confirmed by a
     # fresh on-disk probe on the failure path).  503 like the other
@@ -621,9 +609,10 @@ CODES: dict[str, tuple[int, str]] = {
     "notify.no_match": (404, "no notification channel matched"),
     "notify.type_immutable": (400, "the type of channel {id} cannot be changed; delete it and create a new one"),
     "notify.secret_control_chars": (400, "{field} contains control characters (a pasted newline or tab?)"),
-    # Unbounded channel values used to grow services.yaml (config fields) or
-    # notify-credentials.json (secrets) past their read caps — after which
-    # every read answered {} and the next write wiped every sibling row.
+    # Unbounded channel values can otherwise grow services.yaml (config
+    # fields) or notify-credentials.json (secrets) past their read caps —
+    # after which every read answered {} and the next write wiped every
+    # sibling row.
     "notify.value_too_long": (400, "{field} is too long (max {max} characters)"),
     "notify.list_too_long": (400, "{field} has too many entries (max {max})"),
     "notify.too_many": (400, "too many notification channels — remove unused channels first"),
@@ -687,54 +676,10 @@ CODES: dict[str, tuple[int, str]] = {
 }
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that never escapes a raising ``__class__`` property.
-
-    ``isinstance`` reads ``value.__class__`` when the concrete type is not an
-    exact/subtype match, so a leftover whose ``__class__`` is a *property that
-    raises* (the account8 class) blew the unguarded type dispatch below
-    straight out of the sanitizer — a raw HTTP 500 while building a coded
-    error's own body.  Treat such an object as "none of these types" and let
-    it fall through to the guarded ``str(value)`` tail, which launders it to a
-    renderable string or drops it — the code/message beside it still answer.
-
-    ``except BaseException``: the json8 guard stopped at ``Exception``, so a
-    leftover whose ``__class__`` property raises a *BaseException* subclass
-    (the watchdog/timeout shape the modules12/logs12 sweeps sealed on their
-    own surfaces) sailed past this catch — and past every sibling guard in
-    this module, because each one stopped at ``Exception`` too — straight
-    out of the sanitizer while it was building a coded error's own body: a
-    raw HTTP 500 riding the very machinery that exists to prevent one.
-    Only genuine control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage layout is this type.
-
-    ``type(value)`` reads the C-level type slot, which a lying ``__class__``
-    property cannot swap, so this is the probe for the recover-the-real-
-    storage fall-throughs below (the maint14/account14 rule): ``isinstance``
-    consults ``value.__class__`` only after the real-MRO check misses, so a
-    lying claim steered a leftover param into the arm of its claim, the
-    unbound descriptor there refused the real layout, and the old early
-    ``return None`` threw honest renderable storage away at the wrong rank.
-    After a claimed arm rejects the operand, only the arm the *real* layout
-    matches may pick the value up — the lie must not steer the walk a second
-    time.  Fail-closed like ``_isinst``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_real = _safe.safe_real
 
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>`` and the function /
@@ -745,16 +690,7 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _default_repr(value) -> bool:
-    """True when rendering *value* can only answer ``object.__repr__``.
-
-    ``str()`` of a type that never overrode ``__str__``/``__repr__`` is the
-    default angle repr — ``<X object at 0x7f...>``, a raw heap address —
-    which the ``str(value)`` tail used to serve verbatim inside a coded
-    error's params (and ``str(k)`` as a JSON *key*).  The probe reads the
-    slots off the real ``type(value)``, which a flickering ``__class__``
-    property cannot swap.  Fail-closed: an unreadable slot is treated as
-    the leaking shape.
-    """
+    """True when rendering *value* can only answer ``object.__repr__``."""
     try:
         cls = type(value)
         return cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__
@@ -764,295 +700,21 @@ def _default_repr(value) -> bool:
         return True
 
 
-def _key_text(k):
-    """One mapping key as text, or ``None`` to drop just its entry.
-
-    Real-layout reads come first (the maint14 ``_key_text`` rule): a genuine
-    str key — even behind a lying ``__class__`` claiming bytes — keeps its
-    text through the unbound encode, and a genuine bytes/bytearray key —
-    even one claiming str — keeps its decode, instead of the old wrong-rank
-    entry drop.  A *total* lying impostor claiming str/bytes keeps the
-    established json9 drop.  Every other key is a coercion: the old path ran
-    bare ``str(k)``, and for a type that never overrode
-    ``__str__``/``__repr__`` the answer is the default ``object.__repr__`` —
-    ``<X object at 0x7f...>``, a raw heap address served verbatim as a JSON
-    key in the coded error's own body.  Slot probe + address belt drop just
-    that entry; an honestly-rendering key (an int, a date) keeps its text.
-    """
-    if _real(k, str):
-        try:
-            return str.encode(k, "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _real(k, (bytes, bytearray)):
-        for base in (bytes, bytearray):
-            try:
-                return base.decode(k, "utf-8", "replace")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-        return None
-    if _isinst(k, (str, bytes, bytearray)):
-        # A lying claim with no text storage underneath: filing its value
-        # under whatever the impostor renders would launder junk into a
-        # real-looking key — keep the json9 entry drop.
-        return None
-    if _default_repr(k):
-        return None
-    try:
-        text = str(k)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    if not _isinst(text, str):
-        return None
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return None if _ADDR_REPR_RE.search(text) else text
+_key_text = _safe.key_text
 
 
 def _jsonable_param(value, depth: int = 0):
-    """Coerce leftover params so Starlette's allow_nan=False encoder cannot 500.
-
-    A coded 409 whose ``port`` was YAML ``.inf`` used to become HTTP 500 while
-    encoding the error body.  ``bytes`` / dates / ``!!set`` in params did the
-    same via TypeError.
-
-    json14 (the maint14/account14 shape): ``isinstance`` consults
-    ``value.__class__`` only after the real-MRO check misses, so a lying
-    ``__class__`` steered a param into the arm of its *claim*, the unbound
-    base operation there rejected the real layout, and the old early return
-    threw honest renderable storage away at the wrong rank — a genuine str
-    claiming int wiped to ``None``, a genuine int claiming bool dropped, a
-    genuine bytes name claiming str went dark.  The rejected arms now fall
-    through to the arm the *real* storage matches, probed via ``_real`` so
-    the lie cannot steer the walk twice; a total impostor — a claim with no
-    usable layout underneath — keeps its established json9 ``None`` drop.
-    The dict walk copies through the C-level storage and snapshots
-    ``list(dict.items(...))`` first (a real subclass's ``items()`` bomb used
-    to vaporise perfectly walkable entries, and a nested value mutating the
-    mapping mid-walk must never blow the iteration), keys go through
-    ``_key_text`` (a plain-object key used to serve its default
-    ``object.__repr__`` — a raw heap address — as a JSON key), the sequence
-    arm iterates through the unbound bases so a real subclass's ``__iter__``
-    bomb cannot vaporise its storage, and the ``str(value)`` tail carries
-    the slot probe + address belt so a leftover with no honest text cannot
-    leak a heap address into the response body.
-    """
-    if depth > 8:
-        return None
-    # ``type(value) is bool``, not isinstance: bool is final, so the exact
-    # check is complete and never reads a leftover's ``__class__``.  A liar
-    # whose ``__class__`` merely *answers* bool (the modules9 bool-liar, which
-    # the old arm dropped) falls to the int arm's unbound coercion — a
-    # genuine int claiming bool now renders its number instead of vanishing.
-    if value is None or type(value) is bool:
-        return value
-    if _isinst(value, int):
-        num = value if type(value) is int else None
-        if num is None:
-            try:
-                # Base coercion to an exact int first: an int *subclass* whose
-                # ``__index__``/``__str__`` bombs (the settings8/modules5
-                # class) used to raise past the ValueError-only digit-cap
-                # catch and turn the coded 4xx into a raw 500 while building
-                # its own error body.
-                num = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            try:
-                str(num)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                # Past CPython's int->str digit cap the encoder cannot render
-                # the number at all — ``json.dumps`` raises the same
-                # ValueError.  A str param is parse-capped before it can
-                # become an int, but YAML/plist hex text loads uncapped
-                # (``int(x, 16)`` is a power-of-two base), so an already-int
-                # leftover reached Starlette untouched.
-                return None
-            return num
-        if not _real(value, (float, str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming int/bool keeps the json9 None drop.
-            return None
-        # The descriptor refused the operand, so the claimed int/bool was a
-        # lie — but the real storage matches a later arm: fall through.
-    if _isinst(value, float):
-        num = value if type(value) is float else None
-        if num is None:
-            try:
-                # Base coercion to an exact float: a subclass
-                # ``__eq__``/``__ne__`` bomb used to blow the NaN/inf probes
-                # below (the modules5 rule).
-                num = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            if num != num or num in (float("inf"), float("-inf")):
-                return None
-            return num
-        if not _real(value, (str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming float keeps the json9 None drop.
-            return None
-    if _isinst(value, str):
-        # Unbound str.encode, not the bound ``.encode``: ``str(x)`` of a str
-        # *subclass* whose ``__str__`` returns itself keeps the subclass, so a
-        # bound ``.encode`` dispatched into a leftover override — the json6
-        # self-``__str__`` encode bomb — and raised out of the error body.
-        # The unbound descriptor is bound to the real str layout, so a raise
-        # means "not really a str": a genuine bytes/container behind the
-        # lying claim falls through to the arm its real storage matches, and
-        # a total impostor keeps the json9 ``None`` drop.
-        try:
-            return str.encode(value, "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-        if not _real(value, (bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            return None
-    if _isinst(value, (bytes, bytearray)):
-        # Unbound base decode, both bases first-come (the jobs13/nas13 rule):
-        # the old ``bytes(value)`` copy accepted *any* iterable of ints, so a
-        # genuine list claiming bytes rendered as garbage text instead of its
-        # own elements, while a total impostor's TypeError already dropped it.
-        # The unbound descriptors read the real byte storage — a subclass
-        # ``decode`` bomb cannot fire — and reject every foreign layout, so
-        # genuine container storage falls through to its own arm.
-        for base in (bytes, bytearray):
-            try:
-                return base.decode(value, "utf-8", "replace")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-        if not _real(value, (dict, list, tuple, set, frozenset)):
-            # A total impostor claiming bytes keeps the json9 None drop.
-            return None
-    if _isinst(value, dict):
-        plain = value if type(value) is dict else None
-        if plain is None:
-            # dict() copies through the C-level storage, ignoring overridden
-            # items()/keys(): a real subclass whose ``items()`` bombs used to
-            # vaporise its perfectly walkable entries to ``None`` even though
-            # the raise was absorbed (the json7 drop, recovered the maint14
-            # way), and one yielding non-pairs used to lose every entry.
-            try:
-                plain = dict(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                plain = None
-        if plain is not None:
-            # Materialized (``list(...)``) before the walk: a nested value
-            # whose guarded hook mutates this mapping mid-walk must
-            # RuntimeError a live view iteration, never the snapshot.
-            try:
-                items = list(dict.items(plain))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-            out = {}
-            for k, v in items:
-                key = _key_text(k)
-                if key is None:
-                    # A key that cannot render (raising ``__str__``, a total
-                    # lying impostor, a default-repr heap address) drops just
-                    # this entry, keeps the rest of the mapping.
-                    continue
-                out[key] = _jsonable_param(v, depth + 1)
-            return out
-        if not _real(value, (list, tuple, set, frozenset)):
-            # A total impostor claiming dict keeps the json9 None drop.
-            return None
-        # Genuine sequence storage behind a lying-dict ``__class__`` falls
-        # through: its elements render below instead of vanishing whole.
-    if _isinst(value, (list, tuple, set, frozenset)):
-        # Unbound base iteration, real layout first-come (the jobs13/nas13
-        # decode rule at sequence rank): the bound ``list(value)`` dispatched
-        # a real subclass's overridden ``__iter__``, so an iter-bomb whose
-        # C-level storage was perfectly walkable vaporised to ``None`` even
-        # though the raise was absorbed.  Materialized inside the try: an
-        # element whose hook mutates the container mid-walk cannot blow the
-        # comprehension below.  A total impostor (every base descriptor
-        # refuses it) keeps the json9 None drop.
-        for base in (list, tuple, set, frozenset):
-            try:
-                seq = list(base.__iter__(value))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            return [_jsonable_param(v, depth + 1) for v in seq]
-        return None
-    try:
-        # getattr, not attribute access: a leftover whose ``isoformat`` is a
-        # *property that raises* (not a method) blew this lookup out of the
-        # sanitizer before ``callable`` ever ran — a raw 500 for the coded
-        # body.  A raising descriptor is not AttributeError, so the getattr
-        # default does not catch it; the try does.
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 a coded error body.
-            return _jsonable_param(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    # The free-text tail is a *coercion*: a type that never overrode
-    # ``__str__``/``__repr__`` can only answer the default ``object.__repr__``
-    # — ``<X object at 0x7f...>``, a raw heap address — which used to serve
-    # verbatim inside the coded error's params.  The slot probe reads the
-    # real ``type(value)`` (a flickering ``__class__`` property cannot swap
-    # it) and the address belt drops a rendered heap address the probe cannot
-    # see (function / bound-method C-level reprs, a custom ``__repr__``
-    # embedding one).  Real str storage never reaches here — the str arm
-    # already returned it — so data quoting a repr stays verbatim.
-    if _default_repr(value):
-        return None
-    try:
-        text = str(value)
-    except RecursionError:
-        # Type name used to leak into params as ``"Recursing"`` and look like a
-        # real stack id; drop the value instead.
-        return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    if not _isinst(text, str):
-        return None
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return None if _ADDR_REPR_RE.search(text) else text
+    """Coerce parameter values into JSON-safe native primitives."""
+    return _safe.jsonable(
+        value,
+        depth,
+        max_depth=8,
+        unknown="text_or_none",
+        recursion_as_none=True,
+        impostor="none",
+        iso_fallback=True,
+        drop_liar_keys=True,
+    )
 
 
 def jsonable_error_detail(value):
@@ -1068,31 +730,10 @@ def jsonable_error_detail(value):
 def _clean_code(code) -> str:
     """Launder *code* to an exact, UTF-8-renderable str before it is used.
 
-    The code a caller hands ``error_payload`` used to reach the ``CODES``
-    lookup and the response body *raw*, so a leftover riding the code slot
-    500'd the error path four different ways:
-
-    * a str subclass whose ``__hash__`` raises blew ``CODES.get`` itself;
-    * a str subclass that hash-shadows a real code's slot and raises from
-      ``__eq__`` blew the same lookup during the collision probe (the dict
-      compares the *stored* exact key against the query, and the reflected
-      comparison dispatches into the subclass first);
-    * a lying-``__class__`` impostor claiming str skipped the str() coercion
-      and blew the unbound ``str.encode(message, ...)`` outside any try;
-    * a non-str object (or an exact str carrying a lone surrogate) rode into
-      ``detail["code"]`` untouched and 500'd Starlette's own render —
-      ``TypeError: not JSON serializable`` / ``UnicodeEncodeError``.
-
     A genuine str subclass keeps its text (a hash-bomb wrapper around a real
     code still answers that code's status), an impostor degrades through
-    ``str()``, and an unrenderable leftover drops to a stable placeholder —
+    ``str()``, and an unrenderable malformed drops to a stable placeholder —
     the unknown-code 500 contract, but as valid JSON instead of a crash.
-
-    The ``str()`` degrade is a *coercion*, so it carries the json14 slot
-    probe + address belt (the account14 rule): a plain-object code used to
-    render its default ``object.__repr__`` — ``<X object at 0x7f...>``, a
-    raw heap address — verbatim into *both* the ``code`` and ``message``
-    slots of the built 500 body.  Real str storage stays data.
     """
     if _isinst(code, str):
         try:
@@ -1117,25 +758,7 @@ def _clean_code(code) -> str:
 
 
 class _FmtParam:
-    """One raw param, wrapped for ``str.format``'s eyes only.
-
-    ``error_payload`` formats the message template with *raw* params — the
-    clean loop runs after, and pre-coercing every value would change the
-    formatted text for healthy params (a datetime's ``__format__`` is not
-    its ``isoformat``).  But the format step is a *coercion* of every
-    non-str param it touches, and it used to run unbelted: a plain-object
-    param referenced by a ``{placeholder}`` rendered its default
-    ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap address —
-    straight into the coded error's ``message`` (json14, the account14
-    convention).  The proxy keeps healthy formatting byte-identical: real
-    str storage passes verbatim (data — an address-shaped substring in a
-    genuine str param stays), every other rendered text takes the slot
-    probe + address belt, and an unrenderable param raises so the caller's
-    existing net falls the message back to the raw template — exactly the
-    ``__format__``-bomb degrade the json7/json13 pins already fix.  Hook
-    raises (including BaseException bombs) propagate to that same net;
-    control flow keeps propagating out of it.
-    """
+    """One raw param, wrapped for ``str.format``'s eyes only."""
 
     __slots__ = ("_value",)
 
@@ -1188,15 +811,15 @@ def error_payload(code: str, /, **params) -> tuple[int, dict]:
     rejections translatable instead of falling back to hardcoded prose.
     """
     # Launder first: CODES keys are exact strs, so once the code is one too
-    # the lookup below cannot dispatch into a leftover __hash__/__eq__.
+    # the lookup below cannot dispatch into a malformed __hash__/__eq__.
     code = _clean_code(code)
     status, template = CODES.get(code, (500, code))
     try:
         # ``_FmtParam`` wrappers: the format step coerces every referenced
-        # non-str param, and used to serve a default ``object.__repr__``
-        # heap address verbatim in the message (json14).  Unreferenced
-        # params stay dormant, exactly as before — ``str.format`` only
-        # renders the fields the template names.
+        # non-str param, and can otherwise serve a default ``object.__repr__``
+        # heap address verbatim in the message (json14). Unreferenced params
+        # stay dormant, exactly as before — ``str.format`` only renders the
+        # fields the template names.
         if params:
             message = template.format(
                 **{k: _FmtParam(v) for k, v in params.items()})
@@ -1205,19 +828,12 @@ def error_payload(code: str, /, **params) -> tuple[int, dict]:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # RecursionError: leftover recursive ``__format__``/``__str__`` is not
-        # ValueError; OverflowError: leftover inf width/precision.  A leftover
-        # param referenced by a ``{placeholder}`` is formatted *raw*, before
-        # the clean loop below sees it, so a subclass ``__format__``/``__str__``
-        # bomb (RuntimeError, not one of the arithmetic errors) used to raise
-        # straight out here — a raw 500 for the coded error's own body.
-        # ``except BaseException``: the json9 guard stopped at ``Exception``,
-        # so the same bomb raising a *BaseException* subclass kept 500'ing
-        # every coded route that formatted the poisoned param — the format
-        # step runs before ``_jsonable_param`` can drop the value.
+        # RecursionError: malformed recursive ``__format__``/``__str__`` is
+        # not ValueError; OverflowError: malformed inf width/precision.
         message = template
-    # Leftover ``\\ud800`` in a formatted param used to 500 the error body
-    # under Starlette's UTF-8 encode even after params themselves were cleaned.
+    # Malformed ``\\ud800`` in a formatted param can otherwise trigger HTTP
+    # 500 the error body under Starlette's UTF-8 encode even after params
+    # themselves were cleaned.
     if not _isinst(message, str):
         try:
             message = str(message)
@@ -1227,7 +843,7 @@ def error_payload(code: str, /, **params) -> tuple[int, dict]:
             message = template if _isinst(template, str) else code
     # Unbound str.encode: ``str.format`` yields an exact str, but the
     # ``str(message)`` fallback above keeps a str *subclass* whose ``__str__``
-    # returns itself, so a bound ``.encode`` could dispatch into a leftover
+    # returns itself, so a bound ``.encode`` could dispatch into a malformed
     # override — the json6 self-``__str__`` encode bomb.
     message = str.encode(message, "utf-8", "replace").decode("utf-8")
     detail: dict = {"code": code, "message": message}
@@ -1263,11 +879,7 @@ def soft_fail(code: str, **params) -> dict:
 
 
 def exc_detail(exc, cap: int = 200) -> str:
-    """Safe exception text for coded errors.
-
-    RecursionError on ``str(e)`` is not ValueError; leftover ``\\ud800`` in
-    the message used to 500 Starlette's UTF-8 encode of GET /api/photoshub.
-    """
+    """Safe exception text for coded errors."""
     # ``str(HTTPException)`` is ``"404: {'code': 'nginx.conf_missing',
     # 'message': 'nginx.conf is missing'}"`` -- a Python dict repr, which the
     # health page rendered verbatim when nginx_overview() raised through
@@ -1275,9 +887,10 @@ def exc_detail(exc, cap: int = 200) -> str:
     # a params-bearing error keeps the already-formatted English message
     # because errText() would only surface its unfilled {placeholders}.
     try:
-        # One read, inside a try: a leftover HTTPException subclass whose
-        # ``detail`` is a *raising property* used to blow the unwrap itself
-        # (and ``isinstance`` reads a raising ``__class__`` — the json8 rule).
+        # One read, inside a try: a malformed HTTPException subclass whose
+        # ``detail`` is a *raising property* can otherwise blow the unwrap
+        # itself (and ``isinstance`` reads a raising ``__class__`` — the json8
+        # rule).
         detail = exc.detail if _isinst(exc, HTTPException) else None
     except _CONTROL_FLOW:
         raise
@@ -1288,9 +901,9 @@ def exc_detail(exc, cap: int = 200) -> str:
         # *subclass* whose bound ``.get`` is overridden to raise, and a stored
         # key that hash-shadows "params"/"message"/"code" with a raising
         # ``__eq__`` (the dict compares the *stored* key against the query)
-        # each used to raise straight out of the coded-error path.  Per-field
-        # guards keep the healthy siblings answering instead of dropping the
-        # whole unwrap to the repr tail.
+        # each can otherwise raise straight out of the coded-error path.
+        # Per-field guards keep the healthy siblings answering instead of
+        # dropping the whole unwrap to the repr tail.
         try:
             params = dict.get(detail, "params")
         except _CONTROL_FLOW:
@@ -1330,8 +943,8 @@ def exc_detail(exc, cap: int = 200) -> str:
                 # A lying-``__class__`` impostor claiming str rejects the
                 # unbound encode — fall through to the guarded str(exc) tail.
                 text = ""
-            # Truthiness on the laundered *exact* str: ``and picked`` used to
-            # dispatch into a str-subclass ``__bool__`` bomb.
+            # Truthiness on the laundered *exact* str: ``and picked`` can
+            # otherwise dispatch into a str-subclass ``__bool__`` bomb.
             if text:
                 return text[: max(0, cap)]
     try:
@@ -1349,19 +962,18 @@ def exc_detail(exc, cap: int = 200) -> str:
             return "error"
     # Unbound base encode: ``str(exc)`` hands back the exception's *message
     # object* when it is already a str — a str-subclass ``encode`` bomb riding
-    # an exception message used to raise out of the coded-error path itself
-    # and turn the coded response into an uncoded 500.
+    # an exception message can otherwise raise out of the coded-error path
+    # itself and turn the coded response into an uncoded 500.
     text = str.encode(text, "utf-8", "replace").decode("utf-8")
     if _ADDR_REPR_RE.search(text):
-        # ``str(exc)`` renders the exception's *message objects*, so a
-        # leftover raising with a junk arg answered the default
-        # ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap
-        # address — verbatim inside a coded error's own params (json14; the
-        # belt belongs at the seam where the exception is coerced).  Degrade
-        # to the same ``"error"`` token every other unreadable-message arm
-        # answers — the bookmarks14 ``_error_text`` seam builds on exactly
-        # that token.  Real str storage picked from a coded ``detail`` dict
-        # returned above, untouched.
+        # ``str(exc)`` renders the exception's *message objects*, so a stale
+        # raising with a junk arg answered the default ``object.__repr__`` —
+        # ``<X object at 0x7f...>``, a raw heap address — verbatim inside a
+        # coded error's own params (json14; the belt belongs at the seam where
+        # the exception is coerced). Degrade to the same ``"error"`` token
+        # every other unreadable-message arm answers — the bookmarks14
+        # ``_error_text`` seam builds on exactly that token. Real str storage
+        # picked from a coded ``detail`` dict returned above, untouched.
         return "error"
     return text[: max(0, cap)]
 
@@ -1381,9 +993,9 @@ def api_error_from(exc) -> HTTPException:
 
     Routers translate typed service errors (WireGuardError, NfsConfigError,
     RaidError, ShareValidationError, ShareAclError) into coded HTTP errors
-    inside their ``except`` clauses.  The old shape read ``exc.code`` bare and
+    inside their ``except`` clauses. The old shape read ``exc.code`` bare and
     unpacked ``**exc.params`` *at the call site* — one step ahead of every
-    guard ``error_payload`` carries — so a leftover subclass riding the
+    guard ``error_payload`` carries — so a malformed subclass riding the
     typed-error seam turned the coded 4xx into a raw HTTP 500 four ways:
 
     * ``code`` as a *raising property* blew the attribute read itself;
@@ -1402,13 +1014,6 @@ def api_error_from(exc) -> HTTPException:
     exact str and each unusable entry dropped alone.  Values stay raw here:
     ``error_payload`` already launders them, and pre-coercing would change
     the formatted message for healthy params.
-
-    ``except BaseException`` on every guard (the modules12/logs12 rule): the
-    json12 seam stopped at ``Exception``, so the *same four shapes* raising a
-    BaseException subclass out of their hooks sailed past every catch above
-    and 500'd the same converted routes all over again — the property read,
-    the items rebuild and the key laundering each re-opened one step of the
-    seam they had just sealed.  Only genuine control flow keeps propagating.
     """
     try:
         code = getattr(exc, "code", None)

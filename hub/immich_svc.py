@@ -22,6 +22,7 @@ taken and no secret is read (the DB password lives in the accelerator config and
 is deliberately not touched — reachability is probed at the socket level).
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -46,7 +47,7 @@ _TTL = 30.0
 
 
 def _home_dir() -> Path:
-    """Best-effort HOME.  ``Path.home()`` leftover must not 500 import."""
+    """Best-effort HOME. ``Path.home()`` stale must not 500 import."""
     return user_home() or Path("/var/empty/serverhub-immich")
 
 
@@ -54,7 +55,7 @@ _HOME = _home_dir()
 BASE = _HOME / "Services" / "immich"
 ACCEL = _HOME / ".immich-accelerator"
 WORKER_PID = ACCEL / "pids" / "worker.pid"
-#: Leftover multi-MB start-worker-native.sh used to OOM GET /api/health.
+#: Multi-MB start-worker-native.sh can otherwise OOM GET /api/health.
 _SCRIPT_CAP = 256 * 1024
 #: Explicit quarantine marker written by ops/keepalive when the media volume
 #: shows write faults; keep-immich-alive.sh refuses to start the worker while
@@ -70,156 +71,21 @@ REDIS_PORT = 6379
 PG_PORT = 5433
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    base = bytes if isinstance(value, bytes) else bytearray
-    return base.decode(value, "utf-8", "replace")
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500.
-
-    Unbound ``str.encode`` (the ``_decode_bytes`` convention): a str-subclass
-    ``encode`` bomb from the sh seam used to raise through the *bound* encode
-    here, out of ``run_checks``, and collapse the whole Immich block of GET
-    /api/health/checks into one "check failed" row.  A str instance also
-    skips ``str()`` entirely, so a subclass ``__str__`` bomb keeps its real
-    text instead of degrading to "".
-    """
-    if isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if not isinstance(value, str):
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_utf8_text = _safe.as_text
 
 
-def _as_text(value) -> str:
-    """docker ps / ping leftovers: bytes used to TypeError ``partition`` / ``in``.
-
-    Unbound decode: a bytes-*subclass* ``decode`` bomb from the same sh seam
-    used to raise out of ``run_checks`` — collapsing the whole Immich block of
-    GET /api/health/checks into one "check failed" row, wiping the sane
-    sibling checks with the poisoned one.
-    """
-    if isinstance(value, (bytes, bytearray)):
-        value = _decode_bytes(value)
-    elif not isinstance(value, str):
-        return ""
-    # Unbound base encode: a str-subclass ``encode`` bomb cannot 500.
-    return str.encode(value, "utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text_strict
 
 
-def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Inf in a leftover ping body was already dropped; a leftover ``\\ud800`` in
-    docker ps / ping text still 500'd GET /api/health at UTF-8 encode time.
-
-    Probes are unbound base-type calls (``int.__index__``, ``float.__float__``,
-    ``bytes``/``bytearray.decode``, ``dict.items``, ``base.__iter__``, guarded
-    getattr — the modules5 convention): the *bound* probes this carried before
-    blew on the subclass-bomb classes, and a raise out of here wiped the whole
-    Immich section of GET /api/health/checks to one collapsed row.
-    """
-    if depth > 32:
-        return None
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — ``json.dumps`` raises the same ValueError
-            # this guard eats (hex/octal text loads uncapped, so a leftover
-            # dodges the int(str) parse limit) — same drop as backups/jobs.
-            return None
-        return value
-    if isinstance(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if isinstance(value, str):
-        return _utf8_text(value)
-    if isinstance(value, (bytes, bytearray)):
-        return _decode_bytes(value)
-    if isinstance(value, dict):
-        out = {}
-        # Unbound base view: a dict subclass whose ``items()`` raises or
-        # yields non-pairs cannot 500 and the real entries still survive.
-        for k, v in dict.items(value):
-            if isinstance(k, (bytes, bytearray)):
-                k = _decode_bytes(k)
-            elif not isinstance(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if isinstance(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if isinstance(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot drop the real elements.
-                return [_jsonable(v, depth + 1) for v in base.__iter__(value)]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / ``__getattr__`` raising non-AttributeError past
-        # getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable = _safe.jsonable
 
 
 def _path_is_file(path: Path) -> bool:
-    """``is_file()`` EIO on a dying volume used to 500 GET /api/health."""
+    """``is_file()`` EIO on a dying volume can otherwise trigger HTTP 500 GET
+    /api/health.
+    """
     try:
         return path.is_file()
     except OSError:
@@ -284,14 +150,9 @@ def worker_pid() -> int | None:
     a future version stops renaming itself).
     """
     try:
-        # Line 1 is the pid; start-worker-native.sh writes the process' `lstart`
-        # on line 2 so a recycled pid can be told apart from the real worker.
-        # read_text_capped, not a bare ``open()``: a leftover FIFO occupying
-        # the pidfile used to park ``open()`` until a writer appeared —
-        # wedging GET /api/health forever instead of raising the OSError this
-        # handler already eats.  The cap also refuses a leftover multi-MB
-        # pidfile (EFBIG lands in the same OSError arm) that ``read_text()``
-        # used to load whole.
+        # Line 1 is the pid; start-worker-native.sh writes the process'
+        # `lstart` on line 2 so a recycled pid can be told apart from the real
+        # worker.
         raw = read_text_capped(WORKER_PID, 256, encoding="utf-8", errors="replace")
         # Cap leaves a str; index lines, not characters — raw[1] was the digit
         # after the first pid char and always failed the lstart match.
@@ -393,13 +254,10 @@ def _worker_check(pid: int | None, quarantined: bool, *, uptime: str | None = No
     error level was the whole problem: it made the panel look like it had an
     ordinary failure that a restart would clear.
 
-    And a worker running *despite* the marker is the dangerous state rather than
-    the healthy one, so it is the loudest of the four -- that case previously came
-    back "ok" simply because a pid existed.
-
     Detail and fix are error codes, not prose: the SPA resolves them through its
     ``err.*`` keys, so hub/ does not grow hardcoded user-facing text.  Pure, so the
     four branches are testable without probing the host.
+    
     """
     if pid and not quarantined:
         return _check(
@@ -587,7 +445,7 @@ def run_checks(force: bool = False) -> dict:
     shim_js = BASE / "hooks" / "ml_url_shim.js"
     wired = False
     try:
-        # Leftover multi-MB start-worker-native.sh used to OOM GET /api/health.
+        # Multi-MB start-worker-native.sh can otherwise OOM GET /api/health.
         wired = "ml_url_shim" in read_text_capped(
             BASE / "start-worker-native.sh", _SCRIPT_CAP,
             encoding="utf-8", errors="replace",
@@ -604,13 +462,8 @@ def run_checks(force: bool = False) -> dict:
     ))
 
     # --- keepalive agent ---
-    # "Loaded", not "running": this is a KeepAlive watchdog agent, and launchd holds
-    # it with no pid between its 120s wakeups.  Asking whether it has a pid right now
-    # would report a perfectly healthy watchdog as absent.
-    #
-    # The listing is shared (hub/launchd_cache.py).  This ran its own, in the same
-    # fan-out wave as health_svc's -- both reading the same session listing, which is
-    # two of the three that /api/health/checks used to spawn.
+    # "Loaded", not "running": this is a KeepAlive watchdog agent, and launchd
+    # holds it with no pid between its 120s wakeups.
     ka = "local.immich-keepalive" in loaded_labels()
     checks.append(_check(
         "immich_keepalive", "Worker keepalive LaunchAgent", "warn", ka,

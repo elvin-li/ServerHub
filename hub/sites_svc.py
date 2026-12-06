@@ -622,7 +622,7 @@ def parse_cloudflared_config(path: Path) -> list[dict]:
         if up_port is None:
             site["_probe"] = None
             kind = service.strip().lower()
-            if kind.startswith("unix:") or kind.startswith("unix+tls:"):
+            if kind.startswith(("unix:", "unix+tls:")):
                 # A unix-socket origin: whether the socket exists is what this
                 # host can tell without speaking the origin's protocol.
                 sock = service.strip().split(":", 1)[1]

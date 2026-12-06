@@ -1,11 +1,5 @@
 """Generalized service recognition for adaptive discovery.
 
-Orphan listeners used to surface as ``proc :port`` with a port-number
-heuristic deciding whether they got a clickable URL.  This module gives the
-scan an actual signature library: well-known daemons matched by process name
-(strong) or default port (weak hint), each carrying a display name, a
-category, and whether the thing serves a web UI at all.
-
 The library is deliberately small and curated — it exists to make the common
 homelab daemons recognisable, not to fingerprint arbitrary software.  Process
 matches beat port matches because ports get reused; a port-only match is
@@ -17,26 +11,12 @@ import re
 from pathlib import Path
 
 from hub import cli_args
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded signature-library gates — GET
-    /api/status answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 #: Dictionary key of each category name the library ships.  The English name
@@ -67,16 +47,6 @@ def category_key(category) -> str | None:
 
 
 #: One signature per known service.
-#:   procs: lowercase process-name tokens.  Matched exact or by prefix in
-#:          either direction, because `lsof` truncates COMMAND (e.g. a
-#:          "postgres_real" binary reports as "postgres_r").
-#:   ports: default listen ports, used only as a hint.
-#:   http:  True  → serves a browser UI, link it even off the webish list;
-#:          False → never HTTP (linking it only makes the daemon log attacks);
-#:          None  → unknown, fall back to the port heuristics.
-#:   brew:  Homebrew formula name when it is unambiguous (used to infer
-#:          start/stop as ``brew services …``).  Versioned formulae such as
-#:          postgresql@17 are left unset and recovered from the binary path.
 _SIGNATURES: list[dict] = [
     # Databases
     {"slug": "postgres", "name": "PostgreSQL", "category": "Databases",
@@ -232,54 +202,7 @@ _RUNTIMES = {
     "java": "Java", "ruby": "Ruby", "php": "PHP",
 }
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if value is None:
-        return ""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
 #: lsof/ps encode a space in COMMAND as ``\x20`` (hex) or ``\040`` (octal)
@@ -455,16 +378,18 @@ def parse_signature(raw) -> dict | None:
         return None
     # _utf8_text (a str() probe), not bare str(): a hand-edited hex slug
     # (``slug: 0xfff…`` loads uncapped through YAML) raised the int->str
-    # digit-cap ValueError here, which 500'd GET/PUT/DELETE
-    # /api/services/signatures and silently wiped every discovery row that
-    # reads configured_signatures().  A numeric YAML slug (``slug: 123``)
-    # still coerces; the over-cap leftover drops only its own row.
-    slug = re.sub(r"[^a-z0-9]+", "-", _utf8_text(raw.get("slug") or "").lower()).strip("-")
+    # digit-cap ValueError here, which would otherwise trigger HTTP 500 on
+    # GET/PUT/DELETE /api/services/signatures and silently wiped every
+    # discovery row that reads configured_signatures(). A numeric YAML slug
+    # (``slug: 123``) still coerces; the over-cap malformed drops only its own
+    # row.
+    slug = _clean_slug(raw.get("slug"))
     if not slug:
         return None
     raw_procs = raw.get("procs")
-    # _utf8_text: a JSON ``"\ud800"`` proc/name/category used to reach the
-    # stored row and 500 PUT /api/services/signatures on the response encode.
+    # _utf8_text: a JSON ``"\ud800"`` proc/name/category can otherwise reach
+    # the stored row and 500 PUT /api/services/signatures on the response
+    # encode.
     procs = tuple(
         p
         for p in (
@@ -489,7 +414,7 @@ def parse_signature(raw) -> dict | None:
     http = raw.get("http")
     if http not in (True, False, None):
         http = None
-    # Same str() probe: an over-cap ``brew:`` leftover drops the field, not
+    # Same str() probe: an over-cap ``brew:`` malformed drops the field, not
     # the row (and never the whole signatures listing).
     brew = _utf8_text(raw.get("brew") or "").strip()
     if brew and not cli_args.is_safe_positional(brew):
@@ -507,16 +432,28 @@ def parse_signature(raw) -> dict | None:
 
 def configured_signatures() -> list[dict]:
     """Operator-defined signatures from services.yaml, already normalised."""
+    global _SIG_CACHE
     try:
         from hub.config import cfg
 
-        raw = cfg().get("service_signatures") or []
+        conf = cfg()
+        raw = conf.get("service_signatures") or []
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return []
     if not _isinst(raw, list):
         return []
+    cache = _SIG_CACHE
+    if (
+        type(conf) is dict
+        and type(raw) is list
+        and cache is not None
+        and cache[0] is conf
+        and cache[1] is raw
+        and cache[2] == len(raw)
+    ):
+        return list(cache[3])
     out: list[dict] = []
     seen: set[str] = set()
     for item in raw:
@@ -525,10 +462,20 @@ def configured_signatures() -> list[dict]:
             continue
         seen.add(sig["slug"])
         out.append(sig)
-    return out
+    if type(conf) is dict and type(raw) is list:
+        _SIG_CACHE = (conf, raw, len(raw), out)
+    return list(out)
 
 
 #: Homebrew cellar / opt layout: …/opt/redis/bin/… or …/Cellar/postgresql@17/…
+_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
+_SIG_CACHE: tuple | None = None
+
+
+def _clean_slug(raw) -> str:
+    return _SLUG_CLEAN_RE.sub("-", _utf8_text(raw or "").lower()).strip("-")
+
+
 _BREW_PATH = re.compile(
     r"(?:/opt/homebrew|/usr/local)/(?:opt|Cellar)/([^/]+)"
 )
@@ -585,7 +532,7 @@ def suggest_id(*candidates: str, taken: set[str] | None = None) -> str:
     taken = taken or set()
     base = ""
     for cand in candidates:
-        slug = re.sub(r"[^a-z0-9]+", "-", str(cand or "").lower()).strip("-")
+        slug = _SLUG_CLEAN_RE.sub("-", str(cand or "").lower()).strip("-")
         if slug:
             base = slug
             break
@@ -645,7 +592,7 @@ def remember_into(data: dict, sig: dict) -> dict:
 
 def remove_from(data: dict, slug: str) -> dict | None:
     """Drop the operator rule with *slug*. Returns the removed row, or None."""
-    slug = re.sub(r"[^a-z0-9]+", "-", str(slug or "").lower()).strip("-")
+    slug = _SLUG_CLEAN_RE.sub("-", str(slug or "").lower()).strip("-")
     if not slug:
         return None
     rows = data.get("service_signatures")

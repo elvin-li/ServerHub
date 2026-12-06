@@ -30,14 +30,9 @@ function isConsoleSurface(el) {
 }
 
 /**
- * Dialogs stack: the global admin-password prompt opens on top of whatever
- * modal triggered the privileged call.  Every instance used to run its own
- * document-level keydown handler, and stopPropagation() does not silence
- * other listeners on the same target, so one Escape closed the prompt AND
- * the dialog under it, while the lower dialog's Tab trap yanked Shift+Tab
- * focus behind the prompt.  The shared stack gives Escape and Tab to the
- * topmost open dialog only, and keeps the body scroll lock until the last
- * one closes instead of releasing it under a still-open modal.
+ * Dialogs stack via one shared document keydown handler so Escape and Tab
+ * only target the topmost open dialog and the body scroll lock remains active
+ * until every dialog closes.
  */
 const openStack = []
 

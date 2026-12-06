@@ -284,6 +284,7 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { clearStoragePool, getStoragePool, planStoragePool, saveStoragePool } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, asTrimmed, barPct, finiteN, finiteText, fmtGb, recGet, withUnit } from '../lib/finite'
+import { barClass } from '../lib/formatHelpers'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -334,12 +335,6 @@ const availableCandidates = computed(() => {
 const shownSummary = computed(() => asRecord(preview.value?.summary || view.value?.summary))
 const shownTarget = computed(() => preview.value?.next_write_target ?? view.value?.next_write_target)
 const shownFaults = computed(() => asArray(recGet(preview.value, 'fault_model') || recGet(view.value, 'fault_model')).map((row) => asRecord(row)))
-
-function barClass(pct) {
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warn'
-  return ''
-}
 
 function policyLabel(p) {
   const keys = {

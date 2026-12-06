@@ -27,44 +27,18 @@ from hub.errors import api_error
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import AGENTS_DIR, DATA_DIR, UID, user_home
 from hub.util import launchctl_timeout_text, read_bytes_capped, sh, strftime_now
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
-def _isinst(value, types) -> bool:
-    """isinstance that a leftover raising ``__class__`` cannot 500 through."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as bytes/None; leftover ``str(exc)`` RecursionError must not 500 uninstall."""
-    if _isinst(value, (bytes, bytearray)):
-        value = value.decode("utf-8", "replace")
-    elif value is None:
-        return ""
-    else:
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    return value.encode("utf-8", "replace").decode("utf-8")
+_as_text = _safe.as_text
 
 def _default_services_root() -> Path:
-    """Services tree under ``~/Services``.  ``Path.home()`` leftover must not 500 import."""
+    """Services tree under ``~/Services``. ``Path.home()`` stale must not 500 import."""
     home = user_home()
     return (home / "Services") if home is not None else Path("/var/empty/serverhub-services")
 
@@ -77,7 +51,7 @@ SERVICES_ROOT = _default_services_root()
 
 #: Backups live in private mutable state so a removed plist is recoverable.
 BACKUP_DIR = DATA_DIR / "uninstalled-agents"
-#: Leftover multi-MB LaunchAgent plist used to OOM uninstall preview.
+#: Multi-MB LaunchAgent plist can otherwise OOM uninstall preview.
 _PLIST_CAP = 256 * 1024
 
 #: Labels the panel must never bootout.  Removing the panel or menu bar kills the
@@ -113,11 +87,12 @@ _LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _safe_resolve(path) -> Path | None:
-    """Resolve *path*, or None on a leftover the kernel will not follow.
+    """Resolve *path*, or None on a stale the kernel will not follow.
 
     Python 3.12 ``Path.resolve()`` raises RuntimeError on a symlink loop.
     Python 3.14's non-strict resolve returns the looping path; ``stat`` still
     ELOOP's.
+    
     """
     try:
         p = Path(path).expanduser().resolve()
@@ -134,7 +109,9 @@ def _safe_resolve(path) -> Path | None:
 
 
 def _tree_present(path: Path) -> bool:
-    """``Path.exists()`` re-raises EIO/ESTALE; that used to 500 uninstall preview."""
+    """``Path.exists()`` re-raises EIO/ESTALE; that can otherwise trigger HTTP 500
+    uninstall preview.
+    """
     try:
         return path.exists()
     except (OSError, ValueError, TypeError):
@@ -203,9 +180,10 @@ def _agent_paths(path: Path) -> tuple[str, str, str]:
         args = []
     # _as_text, not str(): a hex plist ``<integer>`` (base 16 dodges the
     # int(str) parse cap) in Label / ProgramArguments / WorkingDirectory
-    # raised the int->str digit-cap ValueError here and 500'd uninstall
-    # preview — and, via _other_agents_in, the preview of every *other*
-    # agent too, because this parses each sibling plist in AGENTS_DIR.
+    # raised the int->str digit-cap ValueError here and would otherwise
+    # trigger HTTP 500 on uninstall preview — and, via _other_agents_in, the
+    # preview of every *other* agent too, because this parses each sibling
+    # plist in AGENTS_DIR.
     program = _as_text(args[0]) if args else _as_text(data.get("Program") or "")
     return (
         _as_text(data.get("Label") or path.stem) or path.stem,
@@ -289,8 +267,8 @@ def _plist_path(label: str) -> Path:
                 return resolved
     except OSError:
         pass
-    # A leftover ``<label>.plist`` whose Label is some other job must not
-    # be archived under this name.
+    # A malformed ``<label>.plist`` whose Label is some other job must not be
+    # archived under this name.
     try:
         leftover = candidate is not None and candidate.is_file()
     except OSError:
@@ -323,15 +301,16 @@ def preview(label: str) -> dict[str, Any]:
     try:
         present = path.is_file()
     except OSError as exc:
-        # leftover ``str(exc)`` RecursionError used to 500 GET uninstall preview.
+        # malformed ``str(exc)`` RecursionError can otherwise trigger HTTP 500
+        # GET uninstall preview.
         raise api_error("services.uninstall_failed", id=label, error=_as_text(exc))
     if not present:
         # Distinct from "not supported": the caller named a plausible agent that
         # simply is not installed here, which the UI reports differently.
         raise api_error("services.uninstall_unknown", id=label)
 
-    # An unreadable or leftover multi-MB plist can still be booted out;
-    # the preview simply has less to show.
+    # An unreadable or multi-MB plist can still be booted out; the preview
+    # simply has less to show.
     _, program, workdir = _agent_paths(path)
 
     tree = _removable_tree(program, workdir)
@@ -365,8 +344,9 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
     info = preview(label)
     path = Path(info["plist"])
 
-    # Create the backup dir *before* bootout.  mkdir after unload used to
-    # 500 on a read-only data dir while the agent was already gone.
+    # Create the backup dir *before* bootout. mkdir after unload can otherwise
+    # trigger HTTP 500 on a read-only data dir while the agent was already
+    # gone.
     try:
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         try:
@@ -374,8 +354,9 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
         except OSError:
             pass
     except OSError as exc:
-        # leftover ``str(exc)`` RecursionError used to 500 POST uninstall mkdir.
-        # 503: the data dir the archive lives in is unwritable, not the panel.
+        # malformed ``str(exc)`` RecursionError can otherwise trigger HTTP 500
+        # POST uninstall mkdir. 503: the data dir the archive lives in is
+        # unwritable, not the panel.
         raise api_error("services.uninstall_archive_failed", id=label, error=_as_text(exc))
 
     # bootout is best-effort: an agent that is already unloaded returns non-zero
@@ -409,7 +390,8 @@ def uninstall(label: str, *, remove_data: bool = False) -> dict[str, Any]:
         if booted_out:
             sh(["/bin/launchctl", "bootstrap", f"gui/{UID}", str(path)], timeout=20)
             invalidate_launchd()
-        # leftover ``str(exc)`` RecursionError used to 500 POST uninstall archive.
+        # malformed ``str(exc)`` RecursionError can otherwise trigger HTTP 500
+        # POST uninstall archive.
         raise api_error("services.uninstall_archive_failed", id=label, error=_as_text(exc))
     try:
         backup.chmod(0o600)

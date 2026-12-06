@@ -23,6 +23,7 @@ from pathlib import Path
 
 from hub.macos_admin import run_admin
 from hub.util import cached_snapshot, fan_out, sh, strftime_now
+from hub import _safe
 
 DISKUTIL = "/usr/sbin/diskutil"
 
@@ -43,13 +44,13 @@ _CACHE_TTL = 15.0
 #: constant in disk_manage_svc; kept local so neither module reaches into the other.
 _INFO_WORKERS = 8
 
-#: Real control flow must keep propagating even through the bomb guards
-#: (the modules12/logs12/json13 convention): swallowing a Ctrl-C or an
-#: interpreter shutdown to save one plist field would turn the sanitizer
-#: into a hang.  Everything else BaseException-shaped that a leftover
-#: raises out of its own hooks is a bomb like any other — the nas12
-#: guards all stopped at ``except Exception``, so one such leftover
-#: sailed past every catch in the module at once.
+#: Real control flow must keep propagating even through the bomb guards (the
+#: modules12/logs12/json13 convention): swallowing a Ctrl-C or an interpreter
+#: shutdown to save one plist field would turn the sanitizer into a hang.
+#: Everything else BaseException-shaped that a malformed raises out of its own
+#: hooks is a bomb like any other — the nas12 guards all stopped at ``except
+#: Exception``, so one such malformed sailed past every catch in the module at
+#: once.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
@@ -63,54 +64,13 @@ class RaidError(ValueError):
 
 
 def _rc_int(rc) -> int:
-    """Exact exit status for the ``!=`` probe; junk reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it — the
-    health9 / shares_svc ``_rc_int`` rule), and ``_plist`` compared the
-    *rc* slot raw: an rc-subclass whose ``__ne__`` raises detonated
-    ``rc != 0`` — a raw 500 on every POST /api/raid/* mutation through
-    ``list_sets`` / ``disk_topology`` / ``candidate_devices`` (the read
-    page catches it in ``_listing``, the mutation resolvers do not).
-    ``int.__index__`` reads the real value underneath a subclass override;
-    a *lying* ``__class__`` impostor TypeErrors on the unbound read and
-    drops with the junk.  ``-255`` is no honest exit status, so a bomb
-    keeps the empty-plist branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        value = int.__index__(rc) if _isa(rc, int) else int(rc)
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+    return _safe.rc_int(rc, strict=True)
 
 
 def _sh_triple(argv, *, timeout: int) -> tuple:
-    """The ``sh`` seam laundered to an exact ``(rc, out, err)`` shape.
-
-    nas11's ``_rc_int`` laundered the rc *value*, but the answer's *shape*
-    stayed bare: ``rc, out, _ = sh(...)`` iterates whatever the seam handed
-    back, and this module does not own ``sh`` (tests and tooling patch it).
-    A leftover sequence subclass whose ``__iter__`` raises, a torn
-    two-field answer, or a patched ``sh`` that raises outright each used to
-    blow the unpack inside ``_plist`` — the read page catches it in
-    ``_listing``, but ``list_sets`` / ``disk_topology`` /
-    ``candidate_devices`` on the mutation path (``_resolve_set`` /
-    ``_check_devices``) do not, a raw 500 on every POST /api/raid/* — one
-    step ahead of the ``_rc_int`` guard on the field itself (the
-    ups/vms/storage ``_sh3`` rule).  An unreadable answer reads as spawn
-    failure: ``-255`` is nonzero and never ``sh``'s ``-1`` sentinel.
-    """
-    try:
-        rc, out, err = sh(argv, timeout=timeout)
-        return rc, out, err
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255, "", ""
+    return _safe.safe_sh_call(
+        sh, argv, timeout, bound_unpack=True, coerce_rc=True, strict_rc=True
+    )
 
 
 def _plist(argv: list[str], *, timeout: int = 15) -> dict:
@@ -152,11 +112,11 @@ def _plist(argv: list[str], *, timeout: int = 15) -> dict:
         except BaseException:
             return {}
     # Exact-str copy before any probe: the old bare ``not out`` asked a
-    # leftover str-subclass ``__bool__`` bomb for truth, and the bound
+    # malformed str-subclass ``__bool__`` bomb for truth, and the bound
     # ``out.find`` ran a subclass override — each a raw raise on the same
-    # mutation paths.  The unbound base pair answers an exact str (and
-    # scrubs lone surrogates); a str-liar impostor TypeErrors here and
-    # reads as the empty document.
+    # mutation paths. The unbound base pair answers an exact str (and scrubs
+    # lone surrogates); a str-liar impostor TypeErrors here and reads as the
+    # empty document.
     try:
         out = bytes.decode(str.encode(out, "utf-8", "replace"), "utf-8")
     except _CONTROL_FLOW:
@@ -173,9 +133,9 @@ def _plist(argv: list[str], *, timeout: int = 15) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Torn XML (``sh`` cap, diagnostics ahead of a truncated plist)
-        # raises xml.parsers.expat.ExpatError, which is not ValueError —
-        # that used to 500 /api/raid.
+        # Torn XML (``sh`` cap, diagnostics ahead of a truncated plist) raises
+        # xml.parsers.expat.ExpatError, which is not ValueError — that can
+        # otherwise trigger HTTP 500 /api/raid.
         return {}
     return parsed if _isa(parsed, dict) else {}
 
@@ -187,71 +147,12 @@ def _disk_info(device: str) -> dict:
     return _plist([DISKUTIL, "info", "-plist", device], timeout=10)
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``_admin_result``'s dict gate — and
-    ``_jsonable``'s rank gates under it — 500'd every POST /api/raid/*
-    mutation one line ahead of the laundering built to absorb junk shapes,
-    and ``_listing``'s list gate blew GET /api/raid outside its own try.
-    A real subclass still matches through the C-level type check; only a
-    value that cannot answer what it is takes the non-matching branch.
-
-    ``except BaseException``: the nas9 guard stopped at ``Exception``, so a
-    leftover whose ``__class__`` property raises a *BaseException* subclass
-    (the watchdog/timeout shape the modules12/logs12/json13 sweeps sealed
-    on their own surfaces) sailed past this catch — and past every sibling
-    guard in this module, because each one stopped at ``Exception`` too —
-    a raw 500 on GET /api/raid and every POST /api/raid/* mutation.  Only
-    genuine control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage layout is one of *types*.
-
-    ``type(value)`` reads the C-level type slot, which a lying ``__class__``
-    property cannot swap, so this is the probe for the recover-the-real-
-    storage fall-throughs (the maint14/nas14 rule): ``isinstance`` consults
-    ``value.__class__`` only after the real-MRO check misses, so a lying
-    claim steered a leftover into the arm of its *claim*, the unbound
-    descriptor there refused the real layout, and the old early return
-    threw honest renderable storage away at the wrong rank.  Fail-closed
-    like ``_isa``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_real = _safe.safe_real
 
 
-def _str_text(value):
-    """Exact text of *really-str* storage, or ``None`` for an impostor.
-
-    ``str.__str__`` is a descriptor bound to the real str layout: any real
-    str (or subclass) answers its character data without dispatching an
-    override, while a *lying* ``__class__`` that only claims str rejects
-    the operand — ``None`` lets the caller fall through to the arm the
-    real storage matches instead of wiping honest non-str storage to ``""``
-    at the wrong rank (the maint14/nas14 rule).  The encode-replace pass
-    scrubs lone surrogates like every other text probe in this module.
-    """
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
 
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>``) — a raw heap
@@ -261,17 +162,11 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _ident(value) -> str:
-    """Plist device / mount field as text.
-
-    ``DeviceIdentifier`` / ``APFSPhysicalStore`` / ``SnapshotMountPoint`` are
-    strings in a healthy diskutil plist.  Leftover ``bytes`` used to stringify
-    as ``b'disk0s2'`` and drop the APFS physical store from the boot-disk
-    union; array-shaped leftovers used to skip the store the same way.
-    """
+    """Plist device / mount field as text."""
     if _isa(value, (list, tuple)):
         try:
-            # A leftover subclass ``__bool__``/``__getitem__`` bomb must
-            # cost this field, never the page.
+            # A malformed subclass ``__bool__``/``__getitem__`` bomb must cost
+            # this field, never the page.
             value = value[0] if value else ""
         except _CONTROL_FLOW:
             raise
@@ -301,17 +196,14 @@ def _ident(value) -> str:
         if decoded is not None:
             value = decoded
         # A lying-bytes claim over no byte storage falls through: a genuine
-        # str device id whose ``__class__`` lied bytes used to wipe to ""
-        # here — the store silently dropped from the boot-disk union at the
-        # wrong rank (the nas14 recovery rule); a total impostor still
-        # fails the str gate below and reads as an empty ident.
+        # str device id whose ``__class__`` lied bytes can otherwise wipe to
+        # "" here — the store silently dropped from the boot-disk union at the
+        # wrong rank (the nas14 recovery rule); a total impostor still fails
+        # the str gate below and reads as an empty ident.
     if not _isa(value, str):
         return ""
-    # Leftover ``\\ud800`` in a plist Name used to 500 GET /api/raid.
-    # Unbound ``str.encode`` in a try: a str-liar impostor passes the gate
-    # above with no ``.encode`` at all, and a subclass whose ``__str__``
-    # answers *self* carries a bound encode bomb — either raise used to
-    # escape this line raw.
+    # Malformed ``\\ud800`` in a plist Name can otherwise trigger HTTP 500 GET
+    # /api/raid.
     try:
         return bytes.decode(str.encode(value, "utf-8", "replace"), "utf-8")
     except _CONTROL_FLOW:
@@ -320,286 +212,39 @@ def _ident(value) -> str:
         return ""
 
 
-def _key_text(k):
-    """One mapping key as text, or ``None`` to drop just its entry.
-
-    The old key path ran bare ``str(k)`` on any non-str/bytes key, and for
-    a type that never overrode ``__str__``/``__repr__`` the answer is the
-    default ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap
-    address — which a junk key nested in a run_admin payload carried
-    verbatim as a JSON *key* on every POST /api/raid/* body (the
-    maint14/nas14 ``_key_text`` rule).  Real str/bytes key storage —
-    behind a lying ``__class__`` too — keeps its scrubbed text.
-    """
-    if _isa(k, (bytes, bytearray)):
-        for base in (bytes, bytearray):
-            try:
-                return base.decode(k, "utf-8", "replace")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-        # A lying-bytes claim: real str storage recovers just below.
-    if _isa(k, str) or _real(k, str):
-        text = _str_text(k)
-        if text is not None:
-            return text
-        # A lying-str claim: coerce off whatever the real storage renders.
-    try:
-        cls = type(k)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    try:
-        text = str(k)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A raising ``__str__`` key keeps dropping its entry, like before.
-        return None
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return None if _ADDR_REPR_RE.search(text) else text
+_key_text = _safe.key_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's ``allow_nan=False`` encoder cannot 500.
-
-    Plist names were already scrubbed; leftover ``\\ud800`` / ``Infinity`` in
-    a ``run_admin`` message still 500'd POST /api/raid.
-
-    nas14 (the maint14/jobs14 shape): a *lying* ``__class__`` steered a
-    leftover into the arm of its claim, the unbound descriptor there
-    rejected the real layout, and an early return threw honest renderable
-    storage away at the wrong rank — a genuine str message claiming int
-    wiped to None, a genuine tuple claiming list vanished whole.  The
-    rejected arms now fall through to the arm the *real* storage matches
-    (``_real``); a total impostor keeps its established None drop (the
-    nas9 pins).  The dict walk snapshots its items first: a nested cell
-    whose guarded hook mutates the mapping mid-walk used to RuntimeError
-    the live-view iteration at the ``for`` header — outside every net,
-    outside ``_admin_result``'s laundering — a raw 500 on every
-    POST /api/raid/* mutation.  Keys go through ``_key_text`` (a
-    plain-object key used to serve its default ``object.__repr__`` — a raw
-    heap address — as a JSON key), and the free-text fallback no longer
-    renders that same default repr as a *value*: the slot probe + address
-    belt drop it while a legible ``__str__`` still answers.
-    """
-    if depth > 16:
-        return None
-    # ``type(value) is bool``, not the old _isa arm: bool is final, so the
-    # exact check is complete and never reads a bombing ``__class__``; a
-    # bool-liar impostor falls to the int arm's unbound coercion and from
-    # there to its real rank — or the established None drop.
-    if value is None or type(value) is bool:
-        return value
-    if _isa(value, int):
-        num = value if type(value) is int else None
-        if num is None:
-            try:
-                # Base coercion first (the snapshots/smart rule): an int
-                # subclass ``__str__`` bomb raised a non-ValueError past the
-                # digit-cap probe below.
-                num = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            try:
-                str(num)
-            except ValueError:
-                # Past CPython's int->str digit cap the encoder cannot
-                # render the number at all — same drop as its inf float
-                # sibling.
-                return None
-            return num
-        if not _real(value, (float, str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming int/bool keeps the old None drop.
-            return None
-        # A lying-int claim over honest storage falls through to its rank.
-    if _isa(value, float):
-        num = value if type(value) is float else None
-        if num is None:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                num = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            if num != num or num in (float("inf"), float("-inf")):
-                return None
-            return num
-        if not _real(value, (str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            return None
-        # Genuine text / container behind a lying-float claim falls through.
-    if _isa(value, str):
-        # Real str storage (any subclass) keeps its scrubbed text; a
-        # lying-str claim over genuine bytes / container storage falls
-        # through instead of the old ""-through-_ident wipe.
-        text = _str_text(value)
-        if text is not None:
-            return text
-        if not _real(value, (bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming str keeps the empty-ident drop.
-            return _ident(value)
-    if _isa(value, (bytes, bytearray)):
-        # Unbound base decode in a try (the modules9 rule): a bytes-liar
-        # impostor rejects both the old ``bytes(value)`` copy and the
-        # descriptor — it drops instead of 500ing the mutation.
-        # Both bases, real layout first-come (the modules12/logs12 rule):
-        # a genuine bytearray lying ``bytes`` used to fail the claimed
-        # base's descriptor and drop its decodable message to null.
-        for base in (bytes, bytearray):
-            try:
-                return base.decode(value, "utf-8", "replace")
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-        if not _real(value, (dict, list, tuple, set, frozenset)):
-            # A total impostor claiming bytes keeps the old None drop.
-            return None
-        # Genuine container storage behind a lying-bytes claim falls
-        # through to the arm that reads its real layout.
-    if _isa(value, dict):
-        # Unbound base view (the nas_common rule): ``dict.items`` reads the
-        # real C-level storage, so a subclass ``items()`` bomb cannot fire.
-        # Materialized (``list(...)``), not the live view: a nested cell
-        # whose guarded hook mutates this mapping mid-walk used to
-        # RuntimeError the ``for`` header itself — a raw 500 on every
-        # POST /api/raid/* mutation one step past ``_admin_result``.
-        try:
-            items = list(dict.items(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            if not _real(value, (list, tuple, set, frozenset)):
-                # A total impostor claiming dict keeps the old None drop.
-                return None
-            items = None
-        if items is not None:
-            out = {}
-            for k, v in items:
-                try:
-                    # Per-pair guard: a bomb key/value drops alone; its
-                    # sibling keys survive.
-                    key = _key_text(k)
-                    if key is None:
-                        continue
-                    out[key] = _jsonable(v, depth + 1)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            return out
-        # Genuine sequence storage behind a lying-dict claim falls through.
-    if _isa(value, (list, tuple, set, frozenset)):
-        # Unbound base iteration, real layout first-come (the nas13 decode
-        # rule at sequence rank): the old bound comprehension dispatched a
-        # real subclass's overridden ``__iter__``, so an iter-bomb whose
-        # C-level storage was perfectly walkable vaporised to None even
-        # though the raise was absorbed — and a total list-liar impostor
-        # keeps that None drop.
-        for base in (list, tuple, set, frozenset):
-            try:
-                rows = list(base.__iter__(value))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            return [_jsonable(v, depth + 1) for v in rows]
-        return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a leftover whose
-        # ``isoformat`` is a *raising property* (or a ``__getattr__`` bomb)
-        # still raised out of the probe itself and 500'd POST /api/raid/*
-        # — the guard nas_common._jsonable already carries.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/raid.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    text = _ident(value)
-    if text:
-        return text
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            # The dispatching str() below could only answer the default
-            # object repr — ``<X object at 0x7f...>``, a raw heap address —
-            # which a junk run_admin cell used to carry verbatim into the
-            # mutation body (the maint14/nas14 rule).  Junk it is: drop.
-            return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    try:
-        text = str(value).encode("utf-8", "replace").decode("utf-8")
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    # The address belt: a custom ``__repr__`` embedding a heap address the
-    # slot probe cannot see must not render either.
-    return None if _ADDR_REPR_RE.search(text) else text
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, max_depth=16, unknown="text_or_none", impostor="none")
 
 
 def _req_text(raw) -> str:
     """Mutation argument as text via the str() probe (never the digit-cap raise).
 
     Arguments arrive as str through Pydantic, but the service is also called
-    in-process, and a leftover YAML/plist hex int is *already-int* —
-    ``int(x, 16)`` is exempt from CPython's 4300-digit parse cap — so the bare
+    in-process, and a malformed YAML/plist hex int is *already-int* — ``int(x,
+    16)`` is exempt from CPython's 4300-digit parse cap — so the bare
     ``str()`` these call sites used raised the int->str digit-cap ValueError
     (a 500 on POST /api/raid/sets, /delete, /repair and /members/*) where
-    every other junk value gets the coded refusal.  A str() probe, not an
-    ``_isa(str)`` gate: a finite numeric leftover must keep behaving as
-    its string form and earn the same coded refusal path.  Lone surrogates
-    are scrubbed so a refusal's own params cannot 500 the error body.
+    every other junk value gets the coded refusal. A str() probe, not an
+    ``_isa(str)`` gate: a finite numeric malformed must keep behaving as its
+    string form and earn the same coded refusal path. Lone surrogates are
+    scrubbed so a refusal's own params cannot 500 the error body.
     """
     if raw is None or _isa(raw, bool):
         return ""
     if _isa(raw, (bytes, bytearray)):
         # Unbound base decode in a try (the modules9 rule): a bytes-liar
-        # argument rejects both the old ``bytes(raw)`` copy and the
-        # descriptor with a raise outside any try — a raw 500 on the raid
-        # mutations where every junk argument earns its coded refusal.  An
-        # impostor that cannot decode falls through to the str() probe.
-        # Both bases, real layout first-come (the modules12/logs12 rule):
-        # a genuine bytearray lying ``bytes`` used to fail the claimed
-        # base's descriptor and fall to the str() probe, which handed the
-        # ``bytearray(b'…')`` repr to the validators instead of the text.
+        # argument rejects both the old ``bytes(raw)`` copy and the descriptor
+        # with a raise outside any try — a raw 500 on the raid mutations where
+        # every junk argument earns its coded refusal. An impostor that cannot
+        # decode falls through to the str() probe. Both bases, real layout
+        # first-come (the modules12/logs12 rule): a genuine bytearray lying
+        # ``bytes`` can otherwise fail the claimed base's descriptor and fall
+        # to the str() probe, which handed the ``bytearray(b'…')`` repr to the
+        # validators instead of the text.
         for base in (bytes, bytearray):
             try:
                 return base.decode(raw, "utf-8", "replace")
@@ -612,10 +257,10 @@ def _req_text(raw) -> str:
         if not _real(raw, str):
             # Slot probe (the maint14/nas14 rule): for a type that never
             # overrode ``__str__``/``__repr__`` the str() below answers the
-            # default ``object.__repr__`` — ``<X object at 0x7f...>``, a
-            # raw heap address — which used to ride into the coded
-            # refusal's own params (``raid.bad_device`` device=…,
-            # ``raid.bad_set`` uuid=…) and onto the wire.
+            # default ``object.__repr__`` — ``<X object at 0x7f...>``, a raw
+            # heap address — which can otherwise ride into the coded refusal's
+            # own params (``raid.bad_device`` device=…, ``raid.bad_set``
+            # uuid=…) and onto the wire.
             try:
                 cls = type(raw)
                 if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
@@ -630,7 +275,7 @@ def _req_text(raw) -> str:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # The digit-cap ValueError, or a leftover whose __str__ raises.
+            # The digit-cap ValueError, or a malformed whose __str__ raises.
             return ""
     # Unbound ``str.encode`` in a try: a subclass whose ``__str__`` answers
     # *self* keeps its bound encode bomb past the str() above, and the
@@ -714,19 +359,19 @@ _VANISH_MARKERS = ("command not found", "no such file or directory", "not found"
 
 
 def _admin_result(result) -> dict:
-    # _isa: a ``__class__``-property bomb result detonated the bare gate
+    # _isa: a ``__class__``-property bomb result would fail on the bare gate
     # itself — a raw 500 on every raid mutation one line ahead of the
     # laundering built to absorb junk shapes.
     cleaned = _jsonable(result) if _isa(result, dict) else {}
     if not _isa(cleaned, dict):
         return {"ok": False, "error": "failed"}
-    # A diskutil that vanished between the eligibility check and the spawn
-    # (an OS update mid-flight, a dying system volume) used to surface as the
-    # generic 500 ``admin.failed`` — "the privileged macOS operation failed"
-    # sends the operator to re-enter a password that can never help.  The
-    # coded 503 fires only after a fresh disk probe confirms diskutil is gone
-    # (the vms/brew/rsync rule); with the binary still on disk the raw
-    # failure is the truth and keeps its own message.  The probe runs only on
+    # A diskutil that vanished between the eligibility check and the spawn (an
+    # OS update mid-flight, a dying system volume) can otherwise surface as
+    # the generic 500 ``admin.failed`` — "the privileged macOS operation
+    # failed" sends the operator to re-enter a password that can never help.
+    # The coded 503 fires only after a fresh disk probe confirms diskutil is
+    # gone (the vms/brew/rsync rule); with the binary still on disk the raw
+    # failure is the truth and keeps its own message. The probe runs only on
     # this failure path, never on a successful mutation.
     if not cleaned.get("ok") and cleaned.get("error") == "failed":
         message = _ident(cleaned.get("message") or "").lower()
@@ -739,12 +384,12 @@ def _run_admin(argv, *, timeout) -> dict:
     """The privileged-runner *call* itself guarded (the users12 rule).
 
     ``_admin_result`` launders ``run_admin``'s junk *answers*, but every
-    mutation seam ran the call bare — and this module does not own the
-    runner (tests and tooling patch it; the share_acl_svc ``_sh_call`` /
-    ``_admin_sequence`` guarded-call rule).  A leftover stub that *raises*
-    instead of answering blew every POST /api/raid/* mutation one seam
-    ahead of the launder built for its answers.  A raising runner reads as
-    the generic coded failure — with no message text it can never mint the
+    mutation seam ran the call bare — and this module does not own the runner
+    (tests and tooling patch it; the share_acl_svc ``_sh_call`` /
+    ``_admin_sequence`` guarded-call rule). A malformed stub that *raises*
+    instead of answering blew every POST /api/raid/* mutation one seam ahead
+    of the launder built for its answers. A raising runner reads as the
+    generic coded failure — with no message text it can never mint the
     disk-confirmed vanished-CLI 503 — while an honest answer keeps riding
     ``_admin_result`` untouched, cancelled / password_required shapes
     included.
@@ -764,18 +409,12 @@ def _whole_disk(device: str) -> str:
 
 
 def _size_fields(raw) -> tuple:
-    """JSON-safe ``(size_bytes, size_gb)``.
-
-    ``Size: inf`` used to 500 GET /api/raid under Starlette's ``allow_nan=False``
-    encoder (disk_manage already dropped inf sizes; this module still emitted
-    the raw plist number).  A huge finite integer OverflowError'd the GB
-    conversion the same way a 400-digit ``df`` block count did.
-    """
+    """JSON-safe ``(size_bytes, size_gb)``."""
     if type(raw) is bool or raw is None:
         return None, None
     try:
         # One guard around the probes and the coercion: a float-subclass
-        # ``__eq__``/``__ne__`` bomb Size used to detonate the NaN/inf
+        # ``__eq__``/``__ne__`` bomb Size can otherwise detonate the NaN/inf
         # probes themselves (not the numeric trio the old except named).
         if _isa(raw, float) and (raw != raw or raw in (float("inf"), float("-inf"))):
             return None, None
@@ -787,16 +426,18 @@ def _size_fields(raw) -> tuple:
     try:
         str(n)
     except ValueError:
-        # A leftover plist Size already past CPython's int->str digit cap
-        # survives ``int()`` unchanged and ValueError'd json.dumps itself
-        # on GET /api/raid (the 400-digit class only lost its GB figure).
+        # A malformed plist Size already past CPython's int->str digit cap
+        # survives ``int()`` unchanged and would otherwise raise ValueError on
+        # json.dumps itself on GET /api/raid (the 400-digit class only lost
+        # its GB figure).
         return None, None
     try:
         str(n)
     except ValueError:
-        # A leftover plist Size already past CPython's int->str digit cap
-        # survives ``int()`` unchanged and ValueError'd json.dumps itself
-        # on GET /api/raid (the 400-digit class only lost its GB figure).
+        # A malformed plist Size already past CPython's int->str digit cap
+        # survives ``int()`` unchanged and would otherwise raise ValueError on
+        # json.dumps itself on GET /api/raid (the 400-digit class only lost
+        # its GB figure).
         return None, None
     try:
         gb = round(n / 2**30, 1)
@@ -810,8 +451,8 @@ def _size_fields(raw) -> tuple:
 def _finite_float(raw):
     try:
         # One guard around the gate and the coercion: an ``__eq__``-bomb
-        # rebuild percent used to detonate the ``in (None, "")`` membership
-        # probe itself (not the numeric trio the old except named).
+        # rebuild percent can otherwise detonate the ``in (None, "")``
+        # membership probe itself (not the numeric trio the old except named).
         if _isa(raw, bool) or raw in (None, ""):
             return None
         value = float(raw)
@@ -954,9 +595,9 @@ def list_sets() -> list[dict]:
     data = _plain_map(_plist([DISKUTIL, "appleRAID", "list", "-plist"], timeout=15)) or {}
     sets = []
     for entry in _row_list(data.get("AppleRAIDSets")):
-        # _plain_map: a ``__class__``-bomb (or dict-liar) set row used to
-        # detonate this gate — or the ``.get`` reads below it — on the
-        # mutation path and 500 POST /api/raid/* raw.
+        # _plain_map: a ``__class__``-bomb (or dict-liar) set row can
+        # otherwise detonate this gate — or the ``.get`` reads below it — on
+        # the mutation path and 500 POST /api/raid/* raw.
         entry = _plain_map(entry)
         if entry is None:
             continue
@@ -1023,7 +664,7 @@ def candidate_devices() -> list[dict]:
     topology = disk_topology()
     # Same _plain_map / _row_list laundering as disk_topology: this listing
     # also feeds the mutation path (_check_devices re-verifies members here),
-    # where a lying-``__class__`` impostor used to raise raw.
+    # where a lying-``__class__`` impostor can otherwise raise raw.
     data = _plain_map(_plist([DISKUTIL, "list", "-plist", "physical"], timeout=12)) or {}
 
     disks = [
@@ -1078,23 +719,16 @@ def candidate_devices() -> list[dict]:
 
 
 def _listing(provider) -> list:
-    """A listing provider's answer materialized under its own guard.
-
-    ``list_sets`` / ``candidate_devices`` build plain rows, but this module
-    does not own them (tests and tooling patch both), and a leftover listing
-    that passes ``isinstance`` yet refuses iteration — or a row missing its
-    own keys — used to blow ``overview()``'s counts *before* the route's
-    sanitizer could drop the unusable field, 500ing GET /api/raid (the
-    usage_svc.scan_roots / storage_pool_svc._candidates rule).
-    """
+    """A listing provider's answer materialized under its own guard."""
     try:
         rows = provider()
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return []
-    # _isa: a ``__class__``-bomb listing detonated this gate *outside* the
-    # trys on either side of it and 500'd GET /api/raid.
+    # _isa: a ``__class__``-bomb listing would fail on this gate *outside* the
+    # trys on either side of it and would otherwise trigger HTTP 500 on GET
+    # /api/raid.
     if not _isa(rows, list):
         return []
     try:
@@ -1127,8 +761,8 @@ def overview(force: bool = False) -> dict:
         "sets": sets,
         "count": len(sets),
         # dict.get + a guarded bool, not ``s["degraded"]``: a row that lost
-        # its own flag KeyError'd the count, and a leftover ``__bool__`` bomb
-        # detonated the truth test itself.
+        # its own flag KeyError'd the count, and a malformed ``__bool__`` bomb
+        # would fail on the truth test itself.
         "degraded": _flagged(sets, "degraded"),
         "rebuilding": _flagged(sets, "rebuilding"),
         "candidates": _listing(candidate_devices),
@@ -1149,16 +783,15 @@ def _check_devices(devices: list[str], *, minimum: int) -> list[str]:
     cleaned: list[str] = []
     # Guarded unbound walk (the smart_test_svc.set_schedule rule): the routes
     # hand over Pydantic-exact lists, but the service is also called
-    # in-process, and a leftover list-subclass ``__bool__``/``__iter__`` bomb
-    # used to blow the old ``(devices or [])`` raw — past the router's
+    # in-process, and a malformed list-subclass ``__bool__``/``__iter__`` bomb
+    # can otherwise blow the old ``(devices or [])`` raw — past the router's
     # RaidError catch — where every junk device already earns the coded
-    # ``raid.bad_device`` refusal.
-    # The unbound ``__iter__`` in a try (the modules9 rule nfs_svc's
-    # save_exports already carries): a *lying* ``__class__`` claiming
-    # list/tuple passed the ``_isa`` gate with no real sequence storage,
-    # and the descriptor's TypeError raised raw past the router's
-    # RaidError catch — a raw 500 where an empty table earns the coded
-    # ``raid.too_few_members`` refusal.
+    # ``raid.bad_device`` refusal. The unbound ``__iter__`` in a try (the
+    # modules9 rule nfs_svc's save_exports already carries): a *lying*
+    # ``__class__`` claiming list/tuple passed the ``_isa`` gate with no real
+    # sequence storage, and the descriptor's TypeError raised raw past the
+    # router's RaidError catch — a raw 500 where an empty table earns the
+    # coded ``raid.too_few_members`` refusal.
     try:
         if _isa(devices, list):
             rows = list.__iter__(devices)
@@ -1171,10 +804,10 @@ def _check_devices(devices: list[str], *, minimum: int) -> list[str]:
     except BaseException:
         rows = iter(())
     for device in rows:
-        # _req_text, not str(): a leftover int already past CPython's
-        # int->str digit cap made ``str(device)`` itself ValueError out of
-        # the endpoint instead of the coded refusal every other junk
-        # device gets (the storage_pool_svc._validate convention).
+        # _req_text, not str(): a malformed int already past CPython's
+        # int->str digit cap made ``str(device)`` itself ValueError out of the
+        # endpoint instead of the coded refusal every other junk device gets
+        # (the storage_pool_svc._validate convention).
         value = _req_text(device).strip().replace("/dev/", "")
         if not _DEV_RE.match(value):
             raise RaidError("raid.bad_device", device=value[:40])
@@ -1201,9 +834,9 @@ def create_set(
     confirm_phrase: str,
 ) -> dict:
     """Build a new AppleRAID set.  Erases every selected device."""
-    # _req_text throughout: ``(level or "").strip()`` AttributeError'd (a
-    # 500) on any in-process non-str leftover where the coded refusal below
-    # is the contract.
+    # _req_text throughout: ``(level or "").strip()`` AttributeError'd (a 500)
+    # on any in-process non-str malformed where the coded refusal below is the
+    # contract.
     level = _req_text(level).strip().lower()
     if level not in LEVELS:
         raise RaidError("raid.bad_level", level=level[:20], choices=", ".join(LEVELS))
@@ -1257,8 +890,8 @@ def delete_set(*, set_uuid: str, confirm: bool, confirm_phrase: str) -> dict:
 
 def _resolve_set(set_uuid: str) -> dict:
     """Look a set up by UUID from a fresh enumeration."""
-    # _req_text, not str(): an already-int over-cap uuid ValueError'd here
-    # instead of the coded ``raid.bad_set`` refusal.
+    # _req_text, not str(): an already-int over-cap uuid would otherwise raise
+    # ValueError on here instead of the coded ``raid.bad_set`` refusal.
     value = _req_text(set_uuid).strip()
     if not re.fullmatch(r"[0-9A-Fa-f-]{8,64}", value):
         raise RaidError("raid.bad_set")

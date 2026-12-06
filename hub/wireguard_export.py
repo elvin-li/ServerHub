@@ -18,25 +18,17 @@ the interesting logic unit-testable without a WireGuard installation.
 from __future__ import annotations
 
 from urllib.parse import quote
+from hub import _safe
 
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 
 def _quote(value) -> str:
-    """Percent-encode a conf field. Leftover ``\\ud800`` used to 500 format=sr."""
+    """Percent-encode a conf field. Stale ``\\ud800`` can otherwise trigger HTTP 500
+    format=sr.
+    """
     if _isinst(value, (bytes, bytearray)):
         text = value.decode("utf-8", "replace")
     else:
@@ -70,7 +62,7 @@ def parse_conf(text: str) -> dict:
 
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(";"):
+        if not line or line.startswith(("#", ";")):
             continue
         low = line.lower()
         if low == "[interface]":
@@ -291,15 +283,7 @@ def render(
 
 
 def filename_for(fmt: str, name: str) -> str:
-    """A safe download filename for *name* in *fmt*.
-
-    ASCII only: the value goes into a ``Content-Disposition`` header, and
-    Starlette encodes header values as latin-1.  ``str.isalnum`` is true for
-    CJK / Cyrillic / superscripts, so a leftover non-ASCII peer name in
-    ``data/wireguard-peers.json`` (hand-edited, or restored from a backup
-    written before the name rule existed) used to UnicodeEncodeError the
-    header render and answer a bare 500 on GET /api/wireguard/peers/download.
-    """
+    """A safe download filename for *name* in *fmt*."""
     safe = "".join(
         ch if ((ch.isascii() and ch.isalnum()) or ch in "-_") else "-"
         for ch in (name or "peer")

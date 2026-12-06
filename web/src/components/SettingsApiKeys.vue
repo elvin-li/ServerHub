@@ -229,8 +229,6 @@ onUnmounted(() => {
 .form-grid input[type=password],
 .form-grid input[type=number] { width: 100%; }
 
-.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
-
 .apikey-created {
   margin: 12px 0; padding: 12px; border-radius: 8px;
   background: color-mix(in srgb, var(--ok) 8%, var(--bg));

@@ -1,5 +1,5 @@
 import { dockerStatusLabel } from './dockerStatus'
-import { asRecord, recGet } from './finite'
+import { asRecord, finiteText, recGet } from './finite'
 
 /**
  * Text the backend ships as English plus a dictionary key
@@ -66,4 +66,17 @@ function itemsText(t, row) {
     parts.push(part)
   }
   return parts.join('; ').slice(0, 160)
+}
+
+/** Translate a soft-failure JSON payload via ``err.<code>``, ``message_key``, ``message``, or *fallbackKey*. */
+export function softErrorText(t, raw, fallbackKey = 'common.fail') {
+  const rec = asRecord(raw)
+  const code = recGet(rec, 'code')
+  if (code) {
+    const key = `err.${code}`
+    const translated = t(key, asRecord(recGet(rec, 'params')))
+    if (translated !== key) return translated
+  }
+  const msg = backendText(t)(rec, 'message')
+  return finiteText(msg, '') || t(fallbackKey)
 }

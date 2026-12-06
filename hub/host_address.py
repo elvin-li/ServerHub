@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from hub.util import sh, ttl_memo
+from hub import _safe
 
 #: Short: these are dependency reads, and every consumer already sits behind a
 #: longer cache of its own.  Long enough to collapse the readers inside one
@@ -30,7 +31,6 @@ _BIND_ONLY_HOSTS = frozenset({"0.0.0.0", "127.0.0.1", "::", "::1", "[::]", "[::1
 _VAR_RE = re.compile(r"\$?\{([A-Za-z][A-Za-z0-9_.-]{0,63})\}")
 _cache_lock = threading.Lock()
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 #: Held across the detection itself, so concurrent callers that miss a cold cache
 #: wait for one answer instead of each running the probes.  Separate from
 #: `_cache_lock`, which is only ever held for the dict access: holding one lock for
@@ -46,58 +46,14 @@ _DETECT_TTL = 30.0
 _detect_generation = 0
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gates themselves: planted in the LAN-detection cache it
-    blew ``_as_text``'s bytes gate one step ahead of every scrub and 500'd
-    ``host_ip()``'s one unguarded consumer, GET /api/system/host (the
-    docker_cli / nas8 rule).  A real subclass still matches through the
-    C-level type check; only a value that cannot answer what it is takes
-    the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a hostile mapping *key* cannot 500.
-
-    The health11 / dash11 rule, which this module's LAN-detection cache
-    never got: even a plain-dict lookup still runs the *stored keys'* own
-    ``__eq__`` during the hash probe, so a leftover str-subclass key whose
-    hash shadows ``value`` and whose ``__eq__`` raises used to detonate the
-    bare ``_detect_cache["value"]`` read in ``_cached_detection`` — a raw
-    500 on ``host_ip()``'s one unguarded consumer, GET /api/system/host.
-    Only the shadowed field degrades to its default; siblings survive.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _cache_publish(cache: dict, **fields) -> None:
-    """Cache write that a hash-shadowing planted key cannot 500.
-
-    ``dict.update`` with an exact-str keyword still runs the *stored*
-    poison key's ``__eq__`` during the insert compare, so a shadow key
-    planted over ``t`` used to raise at the very end of a successful
-    detection — the ``_detect_cache.update`` in ``_detect_lan_ip_uncached``
-    — and out of ``invalidate_routing`` (which ``network_svc._bust()``
-    reaches on every address / DNS / order / alias change).  ``clear()``
-    never compares keys, so evicting the poison and rewriting always lands.
-    """
+    """Cache write that a hash-shadowing planted key cannot 500."""
     try:
         cache.update(fields)
     except _CONTROL_FLOW:
@@ -113,18 +69,7 @@ def _cache_publish(cache: dict, **fields) -> None:
 
 
 def _sh_run(cmd, timeout) -> tuple:
-    """Spawn with the unpack inside the guard (the nginx `_sh_triple` rule).
-
-    This module does not own ``sh`` (tests and tooling patch it), and a
-    patched/odd one — raising outright, or answering a 2-tuple, a scalar,
-    a tuple subclass whose ``__iter__`` raises, or a lying-``__class__``
-    tuple impostor — used to detonate the bare ``rc, output, _ = sh(…)``
-    unpacks in ``_default_route_fields`` / ``_interface_address``.  The
-    raise rode ``detect_lan_ip`` out of ``host_ip()`` and 500'd its one
-    unguarded consumer, GET /api/system/host (and GET /api/settings).
-    Junk degrades to ``(-255, "", "")`` — nonzero, never a success rc, so
-    the callers keep their empty-answer branch.
-    """
+    """Spawn with the unpack inside the guard (the nginx `_sh_triple` rule)."""
     try:
         value = sh(cmd, timeout=timeout)
     except _CONTROL_FLOW:
@@ -154,72 +99,10 @@ def _sh_run(cmd, timeout) -> tuple:
     return items
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__``/``__ne__`` raises used to detonate the
-    bare ``rc != 0`` in ``_default_route_fields`` — straight out of
-    ``host_ip()`` and 500ing GET /api/system/host (the health9 rule).
-    ``-255`` is no honest exit status, so a bomb keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _as_text(value) -> str:
-    """Drop leftover ``\\ud800`` so host_ip JSON cannot UTF-8 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def configured_host() -> str:
@@ -274,16 +157,16 @@ def _default_route_fields() -> tuple[tuple[str, str], ...]:
     change, a service reorder or an alias edit is reflected immediately.
     """
     # _sh_run: an sh answer-*shape* bomb (2-tuple, scalar, iter-bomb tuple
-    # subclass, tuple liar) used to detonate this bare unpack itself and
+    # subclass, tuple liar) can otherwise detonate this bare unpack itself and
     # 500 every host_ip() consumer, one seam ahead of the rc probe below.
     rc, output, _ = _sh_run(["/sbin/route", "-n", "get", "default"], timeout=5)
-    # _rc_int: an rc-subclass ``__ne__`` bomb from a patched/odd ``sh`` used
-    # to detonate this bare probe and 500 every host_ip() consumer.
+    # _rc_int: an rc-subclass ``__ne__`` bomb from a patched/odd ``sh`` can
+    # otherwise detonate this bare probe and 500 every host_ip() consumer.
     if _rc_int(rc) != 0:
         return ()
     fields: list[tuple[str, str]] = []
-    # int / None / bytes payloads used to AttributeError on splitlines and
-    # 500 every host_ip() consumer (status, bookmarks, compose URLs).
+    # int / None / bytes payloads can otherwise AttributeError on splitlines
+    # and 500 every host_ip() consumer (status, bookmarks, compose URLs).
     for line in _as_text(output).splitlines():
         if ":" not in line:
             continue
@@ -421,16 +304,16 @@ def _cached_detection(now: float) -> str:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # Blanket, not the typed trio: a leftover planted in the ``t``
+            # Blanket, not the typed trio: a malformed planted in the ``t``
             # slot whose ``__float__`` raises RuntimeError (the same bomb
-            # class its ``value`` sibling already absorbs below) used to
-            # escape the numeric catch and 500 every host_ip() consumer.
-            # Any unreadable stamp is a cache miss and re-detects.
+            # class its ``value`` sibling already absorbs below) can otherwise
+            # escape the numeric catch and 500 every host_ip() consumer. Any
+            # unreadable stamp is a cache miss and re-detects.
             return ""
-        # Guarded truthiness: the cache normally only ever holds the exact
-        # str ``_detect_lan_ip_uncached`` writes, but a leftover whose
-        # ``__bool__`` raises used to detonate this probe and 500 every
-        # host_ip() consumer.  A bomb reads as a miss and re-detects.
+        # Guarded truthiness: the cache normally only ever holds the exact str
+        # ``_detect_lan_ip_uncached`` writes, but a malformed whose
+        # ``__bool__`` raises can otherwise detonate this probe and 500 every
+        # host_ip() consumer. A bomb reads as a miss and re-detects.
         try:
             live = bool(value)
         except _CONTROL_FLOW:
@@ -443,16 +326,7 @@ def _cached_detection(now: float) -> str:
 
 
 def detect_lan_ip(*, force: bool = False) -> str:
-    """Detect the active LAN address without embedding a network-specific IP.
-
-    Single-flight, not merely cached.  The TTL check used to release ``_cache_lock``
-    before doing the work, which is correct only while callers arrive one at a time.
-    ``host_ip()`` has 39 call sites and several of them now sit inside the same
-    fan-out, so they reached a cold cache together, all missed, and each paid for
-    the two subprocesses -- one ``/api/apps/managed`` read ran
-    ``route -n get default`` and ``ipconfig getifaddr`` three times apiece for one
-    answer.  The refresh lock makes the losers wait for the winner's result instead.
-    """
+    """Detect the active LAN address without embedding a network-specific IP."""
     now = time.time()
     if not force:
         hit = _cached_detection(now)
@@ -489,8 +363,9 @@ def _detect_lan_ip_uncached(now: float, *, force: bool = False) -> str:
             for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
         )
     except (OSError, UnicodeError, ValueError, TypeError):
-        # Leftover ``\\ud800`` in the hostname is UnicodeError, not OSError;
-        # GET /api/system/host and every host_ip() consumer used to 500.
+        # Malformed ``\\ud800`` in the hostname is UnicodeError, not OSError;
+        # GET /api/system/host and every host_ip() consumer can otherwise
+        # trigger HTTP 500.
         pass
 
     value = next((candidate for candidate in candidates if _usable_address(candidate)), "")
@@ -503,8 +378,8 @@ def _detect_lan_ip_uncached(now: float, *, force: bool = False) -> str:
     value = _as_text(value)
     with _cache_lock:
         if _detect_generation == began:
-            # _cache_publish: a shadow key planted over ``t`` / ``value``
-            # used to raise out of the insert compare at the very end of a
+            # _cache_publish: a shadow key planted over ``t`` / ``value`` can
+            # otherwise raise out of the insert compare at the very end of a
             # successful detection — a raw 500 on GET /api/system/host.
             _cache_publish(_detect_cache, t=now, value=value)
     return value
@@ -621,14 +496,12 @@ def resolve_template(value: str | None, extra: dict[str, Any] | None = None) -> 
 def resolve_value(value: Any, extra: dict[str, Any] | None = None, *, _depth: int = 0) -> Any:
     """Recursively expand address templates at API/use boundaries.
 
-    Depth-capped: leftover deeply-nested YAML used to RecursionError
-    compose/catalog/bookmark payloads that walk this walker.
-
     Deliberately raise-on-junk: every caller (containers overrides,
     bookmarks quick_links, ``_status_quick_links``) wraps this walk in a
     try and treats a raise as "the value is junk" — the bookmarks5 /
     docker9 pins depend on a subclass ``items()`` / ``__iter__`` /
     ``__class__`` bomb raising here rather than being laundered through.
+    
     """
     if _depth > 16:
         if isinstance(value, (dict, list, tuple)):
@@ -663,7 +536,8 @@ def normalize_local_url(value: str | None) -> str:
     try:
         raw.encode("utf-8")
     except UnicodeEncodeError:
-        # Leftover ``\\ud800`` used to UTF-8 500 bookmark / service URL writes.
+        # Malformed ``\\ud800`` can otherwise UTF-8 500 bookmark / service URL
+        # writes.
         return _as_text(raw)
     if "{host}" in raw:
         return raw
@@ -682,8 +556,9 @@ def normalize_local_url(value: str | None) -> str:
         host_ip().lower(),
     }
     try:
-        # Same leftover as detect_lan_ip: ``gethostname()`` OSError / a
-        # lone surrogate used to 500 every caller that stores a local URL.
+        # Same malformed as detect_lan_ip: ``gethostname()`` OSError / a lone
+        # surrogate can otherwise trigger HTTP 500 every caller that stores a
+        # local URL.
         local_names.add(_as_text(socket.gethostname()).lower())
     except (OSError, UnicodeError, ValueError, TypeError):
         pass

@@ -42,7 +42,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 
 from hub import wireguard_export, wireguard_wstunnel
 from hub.config import cfg, settings_section, update_settings
@@ -55,9 +55,9 @@ from hub.macos_admin import (
 from hub.paths import DATA_DIR, pinned_or
 from hub.secure_io import drop_leftover_nonfile, replace_secret_text
 from hub.util import fan_out, read_text_capped, safe_json_loads, sh, strftime_now, utf8_env
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 #: Homebrew's bin directory: Apple silicon, then Intel.
 _BREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
@@ -99,7 +99,8 @@ def _modern_bash() -> str:
             if Path(candidate).exists():
                 return candidate
         except (OSError, ValueError, TypeError):
-            # Dying-mount ``exists`` EIO used to 500 import of this module.
+            # Dying-mount ``exists`` EIO can otherwise trigger HTTP 500 import
+            # of this module.
             continue
     return "/bin/bash"
 
@@ -182,7 +183,7 @@ _NAME_SOCKET_SKEW = 2
 
 REGISTRY_PATH = DATA_DIR / "wireguard-peers.json"
 
-#: Leftover multi-MB junk in these small files used to OOM GET /api/wireguard.
+#: Multi-MB junk in these small files can otherwise OOM GET /api/wireguard.
 _CONF_CAP = 256 * 1024
 _KEY_CAP = 256
 _NAME_CAP = 64
@@ -198,13 +199,13 @@ _LOCK_FALLBACK = threading.Lock()
 
 
 def _lock_fd() -> int | None:
-    """flock fd for :data:`_LOCK_PATH`, or None when a leftover node blocks it.
+    """flock fd for :data:`_LOCK_PATH`, or None when a stale node blocks it.
 
-    A leftover directory occupying ``data/wireguard.lock`` made the bare
+    A stale directory occupying ``data/wireguard.lock`` made the bare
     ``os.open`` raise EISDIR — a raw 500 out of every peer mutation (create,
     batch, delete, import, PSK toggle) before any validation ran, exactly the
-    class :func:`hub.config._file_lock` already degrades for services.yaml.
-    An *empty* leftover (directory or FIFO) is cleared so the cross-process
+    class :func:`hub.config._file_lock` already degrades for services.yaml. An
+    *empty* stale entry (directory or FIFO) is cleared so the cross-process
     lock self-heals; anything that still cannot be opened (a non-empty
     directory, EIO on a dying mount) reports None and the caller falls back.
     """
@@ -236,7 +237,7 @@ def conf_lock() -> Iterator[None]:
     deliberately left outside: it re-reads the whole config from disk, so running
     it after another writer's change still applies a consistent file.
 
-    A leftover node at the lock path, or EIO out of ``os.open``/``flock`` on a
+    A stale node at the lock path, or EIO out of ``os.open``/``flock`` on a
     dying mount, degrades to the in-process fallback lock rather than a raw
     500: the peer change is still serialised within this process, and refusing
     it entirely would not protect anything the broken lock file was guarding.
@@ -285,97 +286,13 @@ ACTIVE_WINDOW = 180
 #: Handshook once, but not recently — connected earlier and went away.
 STALE_WINDOW = 900
 
-def _as_text(value) -> str:
-    """``wg`` leftovers used to leak ``bytes``/None/``\\ud800`` into JSON.
-
-    Unbound through the base types (the brew_svc/docker_cli convention): a
-    leftover bytes-subclass whose bound ``.decode`` raises, or a str-subclass
-    whose ``__str__`` returns itself and whose bound ``.encode`` raises, used
-    to detonate this launderer instead of costing only the poisoned value —
-    a raw 500 out of GET /api/wireguard, /readiness and POST /ping.
-
-    :func:`_isa` gates, not bare ``isinstance``: this launderer is the first
-    thing every leftover value hits, and a value whose ``__class__`` is a
-    *raising property* detonated the type gates themselves (isinstance
-    consults ``__class__`` when the exact-type check misses) — a raw 500 on
-    GET /api/wireguard, GET /api/wireguard/settings and POST
-    /api/wireguard/ping for a value this function exists to absorb.
-
-    The unbound base calls run inside a ``try``: a *lying*-``__class__``
-    impostor (the docker10/json9 shape — ``isinstance`` answers bytes / str,
-    the real object is neither) passes the ``_isa`` gate but makes the
-    unbound ``bytes.decode`` / ``str.encode`` descriptor itself raise
-    ``TypeError`` — the exact raw 500 on POST /api/wireguard/ping that a
-    bytes-liar peer ``ip`` / ``name`` / ``public_key`` reproduced.  A liar
-    falls through to the generic ``str()`` probe like any other leftover.
-    """
-    text = None
-    if _isa(value, bytes):
-        try:
-            text = bytes.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            text = None
-    elif _isa(value, bytearray):
-        try:
-            text = bytearray.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            text = None
-    elif _isa(value, str):
-        text = value
-    elif value is None:
-        return ""
-    if text is None:
-        # A bytes/bytearray impostor whose unbound decode just raised, or a
-        # value that is not text at all: coerce through a guarded ``str()``.
-        try:
-            text = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        out = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A str-liar rode the ``_isa(value, str)`` branch as *text* itself,
-        # and unbound ``str.encode`` cannot apply to it — one last guarded
-        # ``str()`` renders its honest ``__str__`` instead of 500ing.
-        try:
-            out = str.encode(str(value), "utf-8", "replace").decode("utf-8")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(out) else out
+_as_text = _safe.as_text
 
 
 def _path_exists(path) -> bool:
-    """``Path.exists()`` raises EIO/ESTALE; leftover dying mounts 500'd GET /api/wireguard."""
+    """``Path.exists()`` raises EIO/ESTALE; malformed dying mounts would otherwise
+    trigger HTTP 500 on GET /api/wireguard.
+    """
     try:
         return Path(path).exists()
     except (OSError, ValueError, TypeError):
@@ -383,7 +300,9 @@ def _path_exists(path) -> bool:
 
 
 def _path_is_dir(path) -> bool:
-    """``Path.is_dir()`` re-raises EIO/ESTALE; that used to 500 GET /api/wireguard."""
+    """``Path.is_dir()`` re-raises EIO/ESTALE; that can otherwise trigger HTTP 500
+    GET /api/wireguard.
+    """
     try:
         return Path(path).is_dir()
     except (OSError, ValueError, TypeError):
@@ -391,7 +310,9 @@ def _path_is_dir(path) -> bool:
 
 
 def _now() -> int:
-    """Finite unix timestamp. Leftover ``time.time() = inf`` OverflowError'd GET /api/wireguard."""
+    """Finite unix timestamp. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on GET /api/wireguard.
+    """
     try:
         return int(time.time())
     except (TypeError, ValueError, OverflowError):
@@ -399,15 +320,7 @@ def _now() -> int:
 
 
 def _conf_int(raw, fallback) -> int:
-    """Parse a conf field that operators sometimes write as ``51820/udp``.
-
-    The old blank probe ``raw not in (None, "")`` ran a *reflected*
-    ``__eq__`` on the stored value, and the bare ``int(...)`` dispatched
-    into a numeric subclass's ``__int__`` — either bomb raised past the
-    arithmetic-trio except and 500'd GET /api/wireguard on a conf/registry
-    value the coercion below degrades anyway.  Identity/isinstance gates
-    first, then everything through :func:`_plain_int`, which never raises.
-    """
+    """Parse a conf field that operators sometimes write as ``51820/udp``."""
     blank = raw is None or (
         _isa(raw, (str, bytes, bytearray)) and not _as_text(raw).strip()
     )
@@ -417,43 +330,10 @@ def _conf_int(raw, fallback) -> int:
     return 0 if number is None else number
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__``/``__len__`` bomb."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _mapping_get(mapping, key, default=None):
-    """Unbound ``dict.get`` behind the liar-proof shape gate, or *default*.
-
-    The read side of every ``dict.get(x, k) if _isa(x, dict)`` seam:
-    ``_isa`` absorbs a raising-``__class__`` property, and the ``try``
-    absorbs a *lying*-``__class__`` impostor (the brew10/json9 shape —
-    ``isinstance`` answers dict, the real object is a plain object) that
-    passes the gate and makes the descriptor itself raise TypeError.
-
-    The ``try`` also absorbs a *hash-shadow* stored key: a str-subclass key
-    whose ``__hash__`` collides with a real field name ("ip", "PublicKey",
-    "Address", …) and whose ``__eq__`` raises detonates the C-level probe
-    loop *inside* ``dict.get`` itself — the launderers copy rows through
-    exact ``dict(...)``, which preserves poisoned keys without re-hashing,
-    so every bound ``row.get(...)`` / bare ``dict.get(row, ...)`` after the
-    copy used to raise a raw 500 out of GET /api/wireguard, /next-ip,
-    /export, /readiness and POST /api/wireguard/ping for a field the row
-    does not honestly carry.  A shadowed lookup reads as absent.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _plain_mapping_get(mapping, key):
@@ -462,12 +342,13 @@ def _plain_mapping_get(mapping, key):
 
 
 def _nonfinite(value) -> bool:
-    # _isa: a raising-``__class__``-property leftover detonated the bare gate.
+    # _isa: a raising-``__class__``-property malformed would fail on the bare
+    # gate.
     if not _isa(value, float):
         return False
     try:
         # Base coercion to an exact float: a subclass ``__eq__``/``__ne__``
-        # bomb used to raise out of the NaN/inf probes below and 500 the
+        # bomb can otherwise raise out of the NaN/inf probes below and 500 the
         # caller instead of costing only the poisoned value.
         value = float.__float__(value)
     except _CONTROL_FLOW:
@@ -478,26 +359,9 @@ def _nonfinite(value) -> bool:
 
 
 def _plain_int(value):
-    """Exact int, or None when *value* cannot safely become one.
-
-    Base-type coercions throughout (``int.__index__``, ``float.__float__``,
-    text via :func:`_as_text`): a stored numeric-subclass whose ``__int__`` /
-    ``__index__`` / ``__eq__`` raises used to blow the bare ``int(...)`` in
-    :func:`settings` — a raw 500 on GET /api/wireguard, GET
-    /api/wireguard/settings and /readiness, on a value the range check below
-    would have rejected anyway.  Over-cap digit runs (CPython's 4300-digit
-    str->int cap) degrade to None the same way.  :func:`_isa` gates
-    throughout: a raising-``__class__``-property leftover detonated the bare
-    ``isinstance`` checks themselves.
-    """
+    """Exact int, or None when *value* cannot safely become one."""
     # Identity, not _isa: bool cannot be subclassed, so a real bool is only
-    # ever the two singletons.  A *lying*-``__class__`` impostor (the
-    # brew10/json9 shape — ``isinstance`` answers bool, the real object is a
-    # plain object) passed the old ``_isa(value, bool)`` gate and detonated
-    # the bare ``int(value)`` with TypeError — a raw 500 on GET
-    # /api/wireguard and GET /api/wireguard/settings for a stored
-    # ``listen_port`` this function exists to range-check.  The liar now
-    # falls through to the guarded int branch and degrades to None.
+    # ever the two singletons.
     if value is True or value is False:
         return int(value)
     if _isa(value, int):
@@ -532,11 +396,7 @@ def _plain_int(value):
 
 
 def _usable_network(value):
-    """An IP network that still has room for the server address (network + 1).
-
-    ``255.255.255.255/32`` parses, then ``network_address + 1`` raises
-    AddressValueError and 500'd next-ip / peer-create / conf writes.
-    """
+    """An IP network that still has room for the server address (network + 1)."""
     try:
         network = ipaddress.ip_network(str(value), strict=False)
         network.network_address + 1
@@ -614,7 +474,8 @@ def _valid_endpoint(value: str) -> bool:
         except ValueError:
             # isdigit() bounds neither length (CPython caps str->int at 4300
             # digits) nor the digit class (``²`` passes isdigit but not int);
-            # the ValueError used to 500 PUT /api/wireguard/settings.
+            # the ValueError can otherwise trigger HTTP 500 PUT
+            # /api/wireguard/settings.
             return False
     try:
         ipaddress.ip_address(host)
@@ -639,8 +500,9 @@ def settings() -> dict:
     # Unbound ``dict.items`` behind a provider guard (the save_settings
     # ``dict.get`` rule): this read does not own ``settings_section`` — tests
     # and tooling patch it — and a section that raises, or arrives as a dict
-    # *subclass* whose bound ``.items`` bombs, used to 500 every WireGuard
-    # read (GET /api/wireguard, /settings, /readiness, /next-ip).
+    # *subclass* whose bound ``.items`` bombs, can otherwise trigger HTTP 500
+    # every WireGuard read (GET /api/wireguard, /settings, /readiness,
+    # /next-ip).
     try:
         stored = settings_section("wireguard")
     except _CONTROL_FLOW:
@@ -649,14 +511,14 @@ def settings() -> dict:
         stored = {}
     merged = dict(DEFAULTS)
     # _isa, not bare isinstance: a patched section whose ``__class__`` is a
-    # raising property detonated the shape gate itself — a raw 500 on GET
-    # /api/wireguard and GET /api/wireguard/settings before any value ran.
-    # The unbound ``dict.items`` runs inside a ``try``: a *lying*-``__class__``
-    # impostor (the brew10/json9 shape — ``isinstance`` answers dict, the
-    # real object is a plain object) passed the ``_isa`` gate and made the
+    # raising property would fail on the shape gate itself — a raw 500 on GET
+    # /api/wireguard and GET /api/wireguard/settings before any value ran. The
+    # unbound ``dict.items`` runs inside a ``try``: a *lying*-``__class__``
+    # impostor (the brew10/json9 shape — ``isinstance`` answers dict, the real
+    # object is a plain object) passed the ``_isa`` gate and made the
     # descriptor itself raise TypeError — the same raw 500 on both reads the
-    # gate exists to stop.  A liar section reads as empty and every key
-    # keeps its default.
+    # gate exists to stop. A liar section reads as empty and every key keeps
+    # its default.
     items = ()
     if _isa(stored, dict):
         try:
@@ -667,22 +529,22 @@ def settings() -> dict:
             items = ()
     for key, value in items:
         # Per-item try (the mapping-key lesson): ``key not in merged`` and
-        # ``DEFAULTS[key]`` both run the stored *key*'s own hash/__eq__ —
-        # dict lookup calls the probe key's reflected ``__eq__`` first when
-        # it is a str subclass — so one poisoned key used to 500 every
-        # settings read.  A bomb key now costs only its own entry; sibling
-        # keys keep merging.
+        # ``DEFAULTS[key]`` both run the stored *key*'s own hash/__eq__ — dict
+        # lookup calls the probe key's reflected ``__eq__`` first when it is a
+        # str subclass — so one poisoned key can otherwise trigger HTTP 500
+        # every settings read. A bomb key now costs only its own entry;
+        # sibling keys keep merging.
         try:
             if key not in merged or value is None:
                 continue
-            # YAML leftover ``endpoint: 2026-08-19`` / ``!!binary`` / ``!!set``
-            # used to leak into GET /api/wireguard and GET /api/wireguard/settings
-            # under Starlette's encoder (this payload never went through _jsonable).
-            #
-            # Type-gated per key, and *before* any probe that calls into the
-            # value: the old ``value in (None, "")`` blank test invoked a stored
-            # subclass's ``__eq__``, and the bytes launder called its bound
-            # ``.decode`` — either bomb was a raw 500 out of every settings read.
+            # YAML malformed ``endpoint: 2026-08-19`` / ``!!binary`` /
+            # ``!!set`` can otherwise leak into GET /api/wireguard and GET
+            # /api/wireguard/settings under Starlette's encoder (this payload
+            # never went through _jsonable). Type-gated per key, and *before*
+            # any probe that calls into the value: the old ``value in (None,
+            # "")`` blank test invoked a stored subclass's ``__eq__``, and the
+            # bytes launder called its bound ``.decode`` — either bomb was a
+            # raw 500 out of every settings read.
             expected = DEFAULTS[key]
             if type(expected) is bool:
                 # Identity, not _isa: bool cannot be subclassed, so a real
@@ -716,14 +578,7 @@ def settings() -> dict:
         merged["interface"] = DEFAULTS["interface"]
     if _usable_network(merged["subnet"]) is None:
         merged["subnet"] = DEFAULTS["subnet"]
-    # Same ranges save_settings enforces.  services.yaml is hand-editable and
-    # a YAML hex/octal int skips CPython's str->int digit cap (base 16/8 are
-    # exempt), so ``listen_port: 0x<4300+ digits>`` parsed here as an over-cap
-    # int and then ValueError'd ``json.dumps`` itself — GET /api/wireguard,
-    # GET /api/wireguard/settings and the Network overview's wstunnel snapshot
-    # all 500'd on a value the write path would have rejected.  _plain_int
-    # rather than a bare int(): a numeric-subclass ``__int__``/``__index__``
-    # bomb raised past the old (TypeError, ValueError, OverflowError) tuple.
+    # Same ranges save_settings enforces.
     for key, low, high in (
         ("listen_port", 1, 65535),
         ("mtu", 576, 1500),
@@ -741,30 +596,23 @@ def settings() -> dict:
 
 def save_settings(patch: dict) -> dict:
     """Persist a subset of the WireGuard settings after validating each field."""
-    # Unbound ``dict.get``, the settings_section lesson: a leftover config
+    # Unbound ``dict.get``, the settings_section lesson: a malformed config
     # root (or ``settings`` map) that is a dict *subclass* with a bombing
-    # ``.get`` raised straight out of the bare method calls here and 500'd
-    # PUT /api/wireguard/settings — plus POST /api/wireguard/remediate for
-    # the wstunnel targets, whose uninstall/stabilize paths save settings.
-    #
-    # _isa gates plus a ``try`` around each unbound call (the brew10/json9
-    # liar rule): a root whose ``__class__`` is a raising property
-    # detonated the bare ``isinstance`` itself, and a *lying*-``__class__``
-    # impostor passed the gate and made ``dict.get`` / ``dict(...)`` raise
-    # TypeError — the same raw 500 on PUT /api/wireguard/settings this
-    # shape-degrade exists to stop.  A liar reads as an empty section; the
-    # validated patch below still persists.
+    # ``.get`` raised straight out of the bare method calls here and would
+    # otherwise trigger HTTP 500 on PUT /api/wireguard/settings — plus POST
+    # /api/wireguard/remediate for the wstunnel targets, whose
+    # uninstall/stabilize paths save settings. _isa gates plus a ``try``
+    # around each unbound call (the brew10/json9 liar rule): a root whose
+    # ``__class__`` is a raising property would fail on the bare
+    # ``isinstance`` itself, and a *lying*-``__class__`` impostor passed the
+    # gate and made ``dict.get`` / ``dict(...)`` raise TypeError — the same
+    # raw 500 on PUT /api/wireguard/settings this shape-degrade exists to
+    # stop. A liar reads as an empty section; the validated patch below still
+    # persists.
     data = cfg()
     raw = _plain_mapping_get(data, "settings")
     stored = _plain_mapping_get(raw, "wireguard")
-    # Exact-str keys only, rebuilt one entry at a time.  The old
-    # ``dict(stored)`` fast copy preserved a *hash-shadow* stored key (a
-    # str-subclass whose hash collides with a real field name and whose
-    # ``__eq__`` raises), and the ``current[key] = value`` insert below then
-    # detonated the probe loop — a raw 500 on PUT /api/wireguard/settings
-    # after validation had already passed.  A shadow key is junk by
-    # construction (services.yaml round-trips exact strings), so it is
-    # dropped; every honest entry still merges.
+    # Exact-str keys only, rebuilt one entry at a time.
     current = {}
     items = ()
     if _isa(stored, dict):
@@ -863,17 +711,6 @@ def conf_path(interface: str | None = None) -> Path:
 def _sh_answer(runner, argv, *, timeout):
     """``(rc, out, err)`` from an ``sh``-shaped *runner*; junk never raises.
 
-    None of these spawn seams own their runner — tests and tooling patch
-    ``sh`` and ``sudo_capture`` — and the bare ``rc, out, err = sh(...)``
-    unpack detonated on any answer that is not a 3-sequence (None, a bare
-    string, a 2- or 4-tuple, a tuple-liar whose ``__iter__`` refuses, or a
-    runner that raises outright): a raw 500 on GET /api/wireguard and GET
-    /api/wireguard/settings (through :func:`_binary_version` /
-    :func:`_dump_all` / :func:`live_interface`), POST /api/wireguard/peers,
-    /peers/batch and /peers/psk (:func:`generate_keypair` /
-    :func:`generate_psk`), POST /api/wireguard/sync (:func:`apply_live`)
-    and POST /api/wireguard/interface (:func:`interface_action`).
-
     A junk answer reads as ``(-255, "", "")`` — the :func:`_ping_rc`
     convention: ``-255`` is no honest exit and never ``sh``'s ``-1``
     FileNotFoundError sentinel, so a mangled answer can neither pass an
@@ -882,6 +719,7 @@ def _sh_answer(runner, argv, *, timeout):
     503 (and those still disk-confirm before claiming it).  An honest
     3-tuple passes through untouched, bombs and all — the per-site
     ``_ping_rc`` / ``_as_text`` launders keep absorbing those.
+    
     """
     try:
         answer = runner(argv, timeout=timeout)
@@ -931,19 +769,7 @@ def _binary_key(binary: str) -> tuple | None:
 
 
 def _binary_version(binary: str) -> str:
-    """First line of ``<binary> --version``, or "" when it would not answer.
-
-    :func:`installation` runs as a route guard on every ``/api/wireguard/*``
-    request, inside :func:`wireguard_net_svc.readiness` and in every health
-    check, so each of those used to spawn both binaries.  A successful answer
-    is now kept until the binary file changes (:func:`_binary_key`), which is
-    when the answer can change.  A failure is never kept: ``installation``
-    reports ``probe_failed`` from it, and a one-off timeout must not stick --
-    the next call probes again, exactly as before.  A TTL cache was rejected
-    for that reason: it made a blip last a minute either way.
-    ``SERVERHUB_NO_VERSION_MEMO`` turns the memo off; the test bootstrap sets
-    it so stubbed answers do not leak between tests.
-    """
+    """First line of ``<binary> --version``, or "" when it would not answer."""
     if not _path_exists(binary):
         return ""
     use_memo = not os.environ.get("SERVERHUB_NO_VERSION_MEMO")
@@ -953,13 +779,14 @@ def _binary_version(binary: str) -> str:
             hit = _version_memo.get(binary)
         if hit is not None and hit[0] == key:
             return hit[1]
-    # _sh_answer: a patched sh answering a junk shape (or raising) used to
-    # blow the bare 3-way unpack through installation()'s fan_out.
+    # _sh_answer: a patched sh answering a junk shape (or raising) can
+    # otherwise blow the bare 3-way unpack through installation()'s fan_out.
     rc, out, err = _sh_answer(sh, [binary, "--version"], timeout=8)
     # _ping_rc before the comparison (the health9 rc rule): this probe does
     # not own ``sh`` — tests and tooling patch it — and an rc-subclass whose
-    # ``__eq__`` raises used to detonate ``rc == 0`` through installation()'s
-    # fan_out, a raw 500 on GET /api/wireguard and GET /api/wireguard/settings.
+    # ``__eq__`` raises can otherwise detonate ``rc == 0`` through
+    # installation()'s fan_out, a raw 500 on GET /api/wireguard and GET
+    # /api/wireguard/settings.
     text = (_as_text(out) or _as_text(err)).strip().splitlines()
     version = text[0][:120] if text and _ping_rc(rc) == 0 else ""
     if version and key is not None and _binary_key(binary) == key:
@@ -975,16 +802,8 @@ def installation() -> dict:
     # Runs on every /api/wireguard/* request, so a wireguard-tools install made
     # through the panel is seen by the very next page load, not the next restart.
     refresh_binaries()
-    # Two unrelated binaries; on a cold cache they answer in one wave instead of two.
-    #
-    # Guarded unpack (the _sh_answer rule): this probe does not own the
-    # pool — tests and tooling patch ``fan_out`` — and a junk-shaped answer
-    # (None, a bare string, a 1- or 3-list, a pool that raises) used to
-    # blow the bare 2-way unpack: a raw 500 on GET /api/wireguard and GET
-    # /api/wireguard/settings, and — through the route guard's
-    # ``installation()`` call — on every mutation before validation ran.
-    # Junk reads as two empty version strings; presence stays decided by
-    # the on-disk probes below, exactly as before.
+    # Two unrelated binaries; on a cold cache they answer in one wave instead
+    # of two.
     tools = userspace = ""
     try:
         answers = list(fan_out(_binary_version, [WG, WIREGUARD_GO], max_workers=2))
@@ -1026,14 +845,6 @@ def installation() -> dict:
 def _cli_missing(rc, err) -> bool:
     """Whether an ``sh()`` result means the ``wg`` binary itself is gone.
 
-    ``sh`` reports a FileNotFoundError spawn as ``(-1, "", "not found")`` — a
-    sentinel, never a real ``wg`` exit.  The route guard checks the binary is
-    on disk before the request runs, so an uninstall in between used to turn
-    peer create / batch / PSK toggle into a 500 ``wg.keygen_failed`` when the
-    truthful answer is the same coded 503 the guard raises.  A timeout keeps
-    its own sentinel and stays ``keygen_failed``: a slow wg is not a missing
-    one.
-
     The sentinel alone is not proof (the docker_cli.looks_cli_vanished
     convention: pattern-match, then confirm).  A spawn can FileNotFoundError
     for reasons other than the binary — and answering "wireguard-tools is not
@@ -1041,10 +852,11 @@ def _cli_missing(rc, err) -> bool:
     string sends the operator at the wrong repair.  Confirm on the filesystem
     before claiming the 503; a wg that is still on disk keeps the original
     ``keygen_failed`` mapping.
+    
     """
     # _ping_rc before the comparison (the health9 rc rule): an rc-subclass
-    # whose ``__ne__`` raises used to detonate the bare ``rc != -1`` — a raw
-    # 500 out of every keygen failure path instead of the coded error.  A
+    # whose ``__ne__`` raises can otherwise detonate the bare ``rc != -1`` — a
+    # raw 500 out of every keygen failure path instead of the coded error. A
     # bombed honest ``-1`` is salvaged through ``int.__index__`` and still
     # reads as the sentinel; a bomb that cannot answer reads as "not the
     # sentinel" and keeps the original ``keygen_failed`` shape.
@@ -1054,13 +866,7 @@ def _cli_missing(rc, err) -> bool:
 
 
 def _run_with_input(argv: list[str], data: str, *, timeout: int = 8) -> str:
-    """Run *argv* feeding *data* on stdin, returning trimmed stdout.
-
-    :func:`hub.util.sh` has no stdin channel, and widening its signature for the
-    single caller that needs one would change a helper used across the codebase.
-    ``capture_output=True`` used to keep the whole pipe in RAM; ``wg pubkey``
-    is tiny, but a wedged child on the peer-create request still could not.
-    """
+    """Run *argv* feeding *data* on stdin, returning trimmed stdout."""
     payload = data.encode("utf-8") if _isa(data, str) else (data or b"")
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -1075,7 +881,8 @@ def _run_with_input(argv: list[str], data: str, *, timeout: int = 8) -> str:
                     env=utf8_env(),
                 )
             except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
-                # Leftover ``\\ud800`` argv UnicodeEncodeError is ValueError, not OSError.
+                # Malformed ``\\ud800`` argv UnicodeEncodeError is ValueError,
+                # not OSError.
                 return ""
             captured = getattr(proc, "stdout", None)
             if _isa(captured, (bytes, bytearray)):
@@ -1083,8 +890,8 @@ def _run_with_input(argv: list[str], data: str, *, timeout: int = 8) -> str:
             elif _isa(captured, str):
                 text = captured
             else:
-                # Live path: stdout is the TemporaryFile.  str(file) used to
-                # become the "public key".
+                # Live path: stdout is the TemporaryFile. str(file) can
+                # otherwise become the "public key".
                 try:
                     out.seek(0)
                     text = out.read(4096).decode("utf-8", "replace")
@@ -1097,17 +904,17 @@ def _run_with_input(argv: list[str], data: str, *, timeout: int = 8) -> str:
 
 def generate_keypair() -> tuple[str, str]:
     """A fresh (private, public) Curve25519 pair from ``wg genkey`` / ``wg pubkey``."""
-    # _sh_answer: a junk-shaped answer from a patched sh used to blow the
-    # bare unpack — a raw 500 on POST /api/wireguard/peers before the coded
-    # keygen_failed could answer.  Junk reads -255, never the -1 sentinel,
-    # so it cannot fake the vanished-CLI 503 either.
+    # _sh_answer: a junk-shaped answer from a patched sh can otherwise blow
+    # the bare unpack — a raw 500 on POST /api/wireguard/peers before the
+    # coded keygen_failed could answer. Junk reads -255, never the -1
+    # sentinel, so it cannot fake the vanished-CLI 503 either.
     rc, private, err = _sh_answer(sh, [WG, "genkey"], timeout=8)
     private = _as_text(private).strip()
     # _ping_rc (the health9 rc rule): this spawn does not own ``sh`` — tests
     # and tooling patch it — and an rc-subclass whose ``__eq__``/``__ne__``
-    # raises used to detonate the bare ``rc != 0`` — a raw 500 on POST
-    # /api/wireguard/peers, /peers/batch and /peers/psk before any coded
-    # error could answer.  ``int.__index__`` salvages a bombed honest 0.
+    # raises can otherwise detonate the bare ``rc != 0`` — a raw 500 on POST
+    # /api/wireguard/peers, /peers/batch and /peers/psk before any coded error
+    # could answer. ``int.__index__`` salvages a bombed honest 0.
     if _ping_rc(rc) != 0 or not _KEY_RE.match(private):
         if _cli_missing(rc, err):
             raise WireGuardError("wg.not_installed")
@@ -1115,10 +922,10 @@ def generate_keypair() -> tuple[str, str]:
     public = _run_with_input([WG, "pubkey"], private + "\n")
     if not _KEY_RE.match(public):
         # Fresh on-disk probe, failure path only: an uninstall between the
-        # genkey above and this spawn used to report a 500 "could not
+        # genkey above and this spawn can otherwise report a 500 "could not
         # generate a key" when the truthful answer is the same coded 503 the
-        # route guard raises.  A timeout or a real conversion failure with
-        # the binary still on disk keeps its original shape.
+        # route guard raises. A timeout or a real conversion failure with the
+        # binary still on disk keeps its original shape.
         if not _path_exists(WG):
             raise WireGuardError("wg.not_installed")
         raise WireGuardError("wg.keygen_failed")
@@ -1143,12 +950,7 @@ def public_from_private(private: str) -> str:
     public = _run_with_input([WG, "pubkey"], str(private).strip() + "\n")
     if not _KEY_RE.match(public):
         # The stored key already matched _KEY_RE, so an empty answer here is
-        # about the tool, not the key.  `wg` uninstalled between the route
-        # guard and this spawn used to turn GET /api/wireguard/peers/config
-        # and /download into a 400 "invalid WireGuard key" about a key that
-        # is fine.  Coded 503 only after a fresh on-disk probe on this
-        # failure path; a timeout with the binary still present keeps the
-        # original wg.bad_key shape.
+        # about the tool, not the key.
         if not _path_exists(WG):
             raise WireGuardError("wg.not_installed")
         raise WireGuardError("wg.bad_key")
@@ -1170,26 +972,13 @@ def read_conf(interface: str | None = None) -> dict:
 def _conf_interface(parsed) -> dict:
     """The parsed ``[Interface]`` block as an *exact* dict, junk shapes empty.
 
-    :func:`read_conf` does not own its provider (tests and tooling patch it,
-    and ``wireguard_export.parse_conf`` is patchable the same way): a parsed
-    conf whose ``interface`` block is a dict *subclass* with a bombing
-    ``.get`` used to raise straight out of the bare method calls in
-    :func:`status`, :func:`used_addresses`, :func:`server_identity` and
-    :func:`_identify` — a raw 500 on GET /api/wireguard, GET
-    /api/wireguard/readiness and GET /api/wireguard/next-ip.  ``dict(...)``
-    copies through the C-level storage, bypassing the override; the values
-    are still leftovers and stay individually laundered at each use.
-
-    _isa gates: a parsed conf (or block) whose ``__class__`` is a raising
-    property used to detonate the bare ``isinstance`` here — a raw 500 on
-    GET /api/wireguard out of the very launder that exists to absorb junk.
-
     The unbound ``dict.get`` runs inside a ``try``: a *lying*-``__class__``
     impostor (the brew10/json9 shape — ``isinstance`` answers dict, the
     real object is a plain object) passed the ``_isa`` gate and made the
     descriptor itself raise TypeError — a raw 500 on GET /api/wireguard,
     /readiness and /next-ip out of a patched ``read_conf``.  A liar parsed
     conf reads as an empty skeleton, exactly like any other junk shape.
+    
     """
     block = None
     if _isa(parsed, dict):
@@ -1212,17 +1001,6 @@ def _conf_interface(parsed) -> dict:
 def _plain_rows(value) -> list[dict]:
     """*value* as a list of exact dicts, one junk row costing only itself.
 
-    The :func:`_ping_targets` convention on the listing seams: a peers value
-    that is a list *subclass* whose ``__iter__`` raises, or a row that is a
-    dict subclass with a bombing ``.get``, used to raise out of the walks in
-    :func:`peer_records`, :func:`used_addresses` and :func:`status` — a raw
-    500 where a blank row already drops silently.  Unbound ``list.__iter__``
-    walks the real entries; ``dict(row)`` launders each row's own methods.
-
-    _isa on every gate (the health9 rule): a listing or row whose
-    ``__class__`` is a raising property used to detonate the bare
-    ``isinstance`` checks themselves — the same raw 500 they exist to stop.
-
     Both unbound ``__iter__`` descriptors run inside a ``try`` and fall
     through to the generic ``iter()`` probe (the health10 ``_ping_targets``
     rule): a *lying*-``__class__`` impostor — ``isinstance`` answers tuple,
@@ -1230,6 +1008,7 @@ def _plain_rows(value) -> list[dict]:
     the bare ``tuple.__iter__`` raise TypeError, a raw 500 on GET
     /api/wireguard/next-ip and GET /api/wireguard/export for a peers value
     every other junk shape already degrades to an empty listing.
+    
     """
     if value is None:
         return []
@@ -1297,7 +1076,7 @@ def strip_conf(text: str) -> str:
     out: list[str] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(";"):
+        if not line or line.startswith(("#", ";")):
             continue
         if line.lower() in ("[interface]", "[peer]"):
             out.append(line)
@@ -1352,7 +1131,7 @@ def server_identity() -> dict:
     default_address = f"{network.network_address + 1}/{network.prefixlen}"
 
     # _mapping_get on every block pull: a hash-shadow key survives
-    # _conf_interface's exact-dict copy and used to detonate the bound
+    # _conf_interface's exact-dict copy and can otherwise detonate the bound
     # ``.get`` here — a raw 500 out of every peer mutation's conf write.
     private = _as_text(_mapping_get(iface, "PrivateKey")).strip()
     if not _KEY_RE.match(private):
@@ -1370,7 +1149,7 @@ def server_identity() -> dict:
         "private_key": private,
         "public_key": public_from_private(private),
         # _as_text first: the old ``iface.get(...) or default`` blank probe
-        # reflected into a leftover value's own ``__bool__``.
+        # reflected into a malformed value's own ``__bool__``.
         "address": _as_text(_mapping_get(iface, "Address")).strip() or default_address,
         "listen_port": _conf_int(_mapping_get(iface, "ListenPort"), cfg_["listen_port"]),
     }
@@ -1381,12 +1160,13 @@ def server_identity() -> dict:
 def _journal_int(text: str) -> int:
     """JSON integer literal, with CPython's 4300-digit cap absorbed to 0.
 
-    ``json.loads`` converts integer literals via ``int(str)``, so one leftover
-    over-cap number (a hand-edited ``created``, a restored backup) raised
-    ValueError — *not* JSONDecodeError — and :func:`_load_registry` degraded
-    the whole journal to ``{"peers": {}}``.  Every retained client private key
-    then read as gone, and the next peer write persisted that empty view,
-    destroying them for real.  One absurd number must not cost the journal.
+    ``json.loads`` converts integer literals via ``int(str)``, so one
+    malformed over-cap number (a hand-edited ``created``, a restored backup)
+    raised ValueError — *not* JSONDecodeError — and :func:`_load_registry`
+    degraded the whole journal to ``{"peers": {}}``. Every retained client
+    private key then read as gone, and the next peer write persisted that
+    empty view, destroying them for real. One absurd number must not cost the
+    journal.
     """
     try:
         return int(text)
@@ -1395,13 +1175,7 @@ def _journal_int(text: str) -> int:
 
 
 class _UnreadableRegistry(dict):
-    """The empty registry answered for a file that exists but could not be read.
-
-    Same contents as a fresh ``{"peers": {}}``; only its type tells
-    _save_registry to set that file aside before replacing it.  The registry
-    holds the only stored copy of each peer's private key, and an empty
-    stand-in saved over it used to drop every other peer's key after one add.
-    """
+    """The empty registry answered for a file that exists but could not be read."""
 
 
 def _load_registry() -> dict:
@@ -1437,10 +1211,7 @@ def _save_registry(data: dict) -> None:
             return [_clean(v, depth + 1) for v in value]
         if type(value) is int:
             # str() probe, not an isinstance-str gate: json.dumps renders ints
-            # through int->str, which CPython caps at 4300 digits.  One
-            # leftover over-cap int used to fail the dump below and silently
-            # skip the *whole* journal write for a peer create that reported
-            # success.
+            # through int->str, which CPython caps at 4300 digits.
             try:
                 str(value)
             except ValueError:
@@ -1460,9 +1231,8 @@ def _save_registry(data: dict) -> None:
             json.dumps(_clean(data), indent=2, ensure_ascii=False, allow_nan=False, default=str),
         )
     except (OSError, TypeError, ValueError, RecursionError):
-        # Leftover directory occupying wireguard-peers.json must not 500
-        # peer create/import. RecursionError: leftover nested peers after
-        # _clean is not OSError.
+        # Stale directory occupying wireguard-peers.json must not 500 peer
+        # create/import.
         pass
 
 
@@ -1541,15 +1311,15 @@ def peer_records() -> list[dict]:
     registry = _registry_peers()
     records = []
     # _conf_peers / _as_text throughout: a peers list-subclass __iter__ bomb,
-    # a dict-subclass row, or a value whose __bool__/__str__ raises used to
-    # 500 every caller of this listing (GET /api/wireguard, /readiness,
-    # /next-ip, POST /ping) instead of costing only the junk row.
-    #
-    # _mapping_get on every field pull: the exact ``dict(row)`` copies keep
-    # poisoned *keys*, and a hash-shadow key (hash collides with
-    # "PublicKey" / "AllowedIPs" / a registry field, ``__eq__`` raises) used
-    # to detonate the bound ``.get`` probe loop itself — the same raw 500 on
-    # every caller, for a field the row does not honestly carry.
+    # a dict-subclass row, or a value whose __bool__/__str__ raises can
+    # otherwise trigger HTTP 500 every caller of this listing (GET
+    # /api/wireguard, /readiness, /next-ip, POST /ping) instead of costing
+    # only the junk row. _mapping_get on every field pull: the exact
+    # ``dict(row)`` copies keep poisoned *keys*, and a hash-shadow key (hash
+    # collides with "PublicKey" / "AllowedIPs" / a registry field, ``__eq__``
+    # raises) can otherwise detonate the bound ``.get`` probe loop itself —
+    # the same raw 500 on every caller, for a field the row does not honestly
+    # carry.
     for peer in _conf_peers(parsed):
         public = _as_text(_mapping_get(peer, "PublicKey")).strip()
         if not public:
@@ -1601,15 +1371,7 @@ def peer_records() -> list[dict]:
 # adding or revoking a peer edited the file and never reached the live tunnel.
 
 def _sockets() -> list[str]:
-    """Device names of the WireGuard UAPI sockets currently present.
-
-    Only names ``wg`` could ever be asked about: a kernel utun or a manageable
-    interface name.  Filenames come back surrogateescape'd, so a leftover
-    socket with undecodable bytes in its name used to flow through
-    :func:`real_interface` / :func:`runtime_state` into
-    GET /api/wireguard/readiness (``runtime.sockets`` / ``real_interface``)
-    and POST /api/wireguard/sync (``device``) and 500 the UTF-8 encode.
-    """
+    """Device names of the WireGuard UAPI sockets currently present."""
     try:
         stems = sorted(p.stem for p in WG_RUN_DIR.glob("*.sock"))
     except OSError:
@@ -1776,11 +1538,11 @@ def _dump_all() -> tuple[dict[str, list[list[str]]], str]:
     the filesystem, the interface can still be recognised by its own public key.
     """
     # _ping_rc on every exit probe: an rc-subclass ``__eq__``/``__ne__`` bomb
-    # from a patched/odd sh or sudo_capture used to detonate the bare
-    # ``rc != 0`` — a raw 500 on GET /api/wireguard.  ``int.__index__``
+    # from a patched/odd sh or sudo_capture can otherwise detonate the bare
+    # ``rc != 0`` — a raw 500 on GET /api/wireguard. ``int.__index__``
     # salvages the honest exit; only a value that cannot answer one fails.
-    # _sh_answer on both spawns: a junk-shaped answer blew the unpack the
-    # same way, one token earlier.
+    # _sh_answer on both spawns: a junk-shaped answer blew the unpack the same
+    # way, one token earlier.
     rc, out, err = -255, "", ""
     sockets = _sockets()
     if not sockets or not all(_socket_refuses_us(device) for device in sockets):
@@ -1816,8 +1578,8 @@ def _identify(grouped: dict[str, list[list[str]]]) -> str:
     write-shaped side effect that has no business firing on a status poll.
     """
     iface_block = _conf_interface(read_conf())
-    # _mapping_get: a hash-shadow key in the parsed block used to detonate
-    # the bound ``.get`` probes — a raw 500 on GET /api/wireguard.
+    # _mapping_get: a hash-shadow key in the parsed block can otherwise
+    # detonate the bound ``.get`` probes — a raw 500 on GET /api/wireguard.
     try:
         expected_key = public_from_private(
             _as_text(_mapping_get(iface_block, "PrivateKey"))
@@ -1854,9 +1616,10 @@ def live_interface(interface: str) -> tuple[str, list[list[str]], str]:
     device = real_interface(interface)
     first_error = ""
     if device:
-        # _ping_rc on the exit probes (the health9 rc rule): a bombed rc
-        # from a patched sh/sudo_capture used to 500 GET /api/wireguard.
-        # _sh_answer: so did a junk-shaped answer, at the unpack itself.
+        # _ping_rc on the exit probes (the health9 rc rule): a bombed rc from
+        # a patched sh/sudo_capture can otherwise trigger HTTP 500 GET
+        # /api/wireguard. _sh_answer: so did a junk-shaped answer, at the
+        # unpack itself.
         rc, out, err = -255, "", ""
         if not _socket_refuses_us(device):
             rc, out, err = _sh_answer(sh, [WG, "show", device, "dump"], timeout=10)
@@ -1890,16 +1653,6 @@ def live_interface(interface: str) -> tuple[str, list[list[str]], str]:
 def _live_answer(interface) -> tuple[str, list, str]:
     """``(device, rows, error)`` from :func:`live_interface`; junk never raises.
 
-    The :func:`_sh_answer` rule on the resolution seam: neither consumer
-    owns the resolver — tests and tooling patch ``live_interface`` — and
-    the bare ``device, rows, error = live_interface(...)`` unpack detonated
-    on any answer that is not a 3-sequence (None, a bare string, a 2- or
-    4-tuple, a tuple-liar whose ``__iter__`` refuses, or a resolver that
-    raises outright): a raw 500 on GET /api/wireguard (:func:`_dump` under
-    ``status``) and POST /api/wireguard/sync (:func:`apply_live`), plus
-    every peer mutation's apply step after the change had already been
-    persisted.
-
     A junk answer reads as ``("", [], "")`` — no device, so ``status``
     reports not-running and ``apply_live`` answers its honest
     ``not_running`` no-op instead of pointing ``wg syncconf`` at garbage.
@@ -1908,6 +1661,7 @@ def _live_answer(interface) -> tuple[str, list, str]:
     entries copied through the unbound base ``__iter__`` — ``status``'s
     ``len(head)`` / ``row[7]`` reads run on exact lists, and each field
     stays individually laundered at use, exactly as before.
+    
     """
     try:
         answer = live_interface(interface)
@@ -1964,15 +1718,16 @@ def _live_answer(interface) -> tuple[str, list, str]:
 
 def _dump(interface: str) -> tuple[bool, list[list[str]], str]:
     """``(running, rows, error)``, the shape :func:`status` consumes."""
-    # _live_answer: a junk-shaped resolver answer used to blow the bare
+    # _live_answer: a junk-shaped resolver answer can otherwise blow the bare
     # 3-way unpack here — a raw 500 on every GET /api/wireguard poll.
     device, rows, error = _live_answer(interface)
     return bool(device), rows, error
 
 
 def _human_bytes(value: int) -> str:
-    # A leftover 400-digit ``rx``/``tx`` is a valid int; ``float()`` OverflowError'd
-    # GET /api/wireguard.  YAML ``.inf`` is already dropped by ``_conf_int``.
+    # A malformed value 400-digit ``rx``/``tx`` is a valid int; ``float()``
+    # would otherwise raise OverflowError on GET /api/wireguard. YAML ``.inf``
+    # is already dropped by ``_conf_int``.
     try:
         size = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -1996,12 +1751,12 @@ def status(force: bool = False) -> dict:
     del force  # state is cheap; the poll interval is the throttle
     cfg_ = settings()
     interface = cfg_["interface"]
-    # Exact-dict launder + _mapping_get (the _conf_interface rule): this
-    # read does not own its snapshot — tests and tooling patch
-    # ``installation`` — and the bare ``install["installed"]`` pull below
-    # used to KeyError on a partial snapshot (and a hash-shadow "installed"
-    # key detonated the probe loop) — a raw 500 on every GET /api/wireguard
-    # poll.  A junk snapshot reads as not-installed with the shape intact.
+    # Exact-dict launder + _mapping_get (the _conf_interface rule): this read
+    # does not own its snapshot — tests and tooling patch ``installation`` —
+    # and the bare ``install["installed"]`` pull below can otherwise KeyError
+    # on a partial snapshot (and a hash-shadow "installed" key would fail on
+    # the probe loop) — a raw 500 on every GET /api/wireguard poll. A junk
+    # snapshot reads as not-installed with the shape intact.
     try:
         install = installation()
     except _CONTROL_FLOW:
@@ -2082,12 +1837,12 @@ def status(force: bool = False) -> dict:
     peers = []
     active = stale = keepalive_missing = 0
     # ``.get`` with laundering, not bare indexing: a partial row from a
-    # patched provider used to KeyError this walk (a raw 500 on every
-    # GET /api/wireguard poll), and a value's __bool__/__str__ bomb fired
-    # from the old ``stats.get(...) or record[...]`` chains.
-    # _mapping_get on the record pulls: a hash-shadow stored key survives
-    # _plain_rows' exact-dict copies and used to detonate the bound ``.get``
-    # probe loop itself — the same raw 500 on every poll.
+    # patched provider can otherwise KeyError this walk (a raw 500 on every
+    # GET /api/wireguard poll), and a value's __bool__/__str__ bomb fired from
+    # the old ``stats.get(...) or record[...]`` chains. _mapping_get on the
+    # record pulls: a hash-shadow stored key survives _plain_rows' exact-dict
+    # copies and can otherwise detonate the bound ``.get`` probe loop itself —
+    # the same raw 500 on every poll.
     for record in records:
         public = _as_text(_mapping_get(record, "public_key"))
         stats = live.get(public) or {}
@@ -2098,9 +1853,7 @@ def status(force: bool = False) -> dict:
         active += 1 if is_active else 0
         stale += 1 if is_stale else 0
         # Scalar-gated: _as_text of an arbitrary junk object is its repr,
-        # which would read as "keepalive set" in the count below.  _isa: a
-        # stored value whose __class__ is a raising property detonated this
-        # very gate — a raw 500 on every GET /api/wireguard poll.
+        # which would read as "keepalive set" in the count below.
         raw_keep = _mapping_get(record, "keepalive")
         if not _isa(raw_keep, (str, bytes, bytearray, int, float)):
             raw_keep = ""
@@ -2140,8 +1893,9 @@ def status(force: bool = False) -> dict:
     live_only = sorted(k for k in live if k and k not in configured)
 
     iface = _conf_interface(read_conf())
-    # _mapping_get on the block pulls: a hash-shadow "Address"/"MTU"/"DNS"
-    # key survives the exact-dict launder and used to 500 the poll here.
+    # _mapping_get on the block pulls: a hash-shadow "Address"/"MTU"/"DNS" key
+    # survives the exact-dict launder and can otherwise trigger HTTP 500 the
+    # poll here.
     address = _as_text(_mapping_get(iface, "Address")).strip()
     # Only derive the key from the config when the running interface did not report
     # one.  `public_key` below is `server_public or conf_public`, so on a healthy
@@ -2195,11 +1949,11 @@ def used_addresses() -> set[str]:
     """Every host address already claimed, including the server's own."""
     used: set[str] = set()
     parsed = read_conf()
-    # Laundered shape + _as_text: a subclass block/row or a bombing value
-    # used to 500 GET /api/wireguard/next-ip and every peer mutation's
-    # allocation step; junk now costs only the value it sits in.
+    # Laundered shape + _as_text: a subclass block/row or a bombing value can
+    # otherwise trigger HTTP 500 GET /api/wireguard/next-ip and every peer
+    # mutation's allocation step; junk now costs only the value it sits in.
     # _mapping_get: a hash-shadow key ("Address"/"AllowedIPs" collision,
-    # raising ``__eq__``) survives the exact-dict launder and used to
+    # raising ``__eq__``) survives the exact-dict launder and can otherwise
     # detonate the bound ``.get`` itself — the same raw 500.
     address = _as_text(_mapping_get(_conf_interface(parsed), "Address"))
     for part in address.split(","):
@@ -2290,9 +2044,8 @@ def _write_conf(peers: list[dict]) -> Path:
     if _path_exists(path):
         try:
             backup = path.with_suffix(".conf.bak")
-            # errors=replace: a torn/binary conf used to raise UnicodeDecodeError
-            # (a ValueError, not OSError) and 500 the save.  Still take a
-            # backup of whatever is on disk.
+            # errors=replace: a torn/binary conf can otherwise raise
+            # UnicodeDecodeError (a ValueError, not OSError) and 500 the save.
             replace_secret_text(
                 backup, read_text_capped(path, _CONF_CAP, errors="replace")
             )
@@ -2305,12 +2058,12 @@ def _write_conf(peers: list[dict]) -> Path:
     try:
         replace_secret_text(path, body)
     except OSError:
-        # A leftover *non-empty* directory occupying wg0.conf (an empty one
-        # is cleared above) makes the final os.replace raise
-        # IsADirectoryError, which used to escape as a raw 500 out of every
-        # peer mutation after validation had already passed.  The coded 503
-        # names the file so the operator removes the occupant; nothing was
-        # persisted, so the registry and the config stay consistent.
+        # A stale *non-empty* directory occupying wg0.conf (an empty one is
+        # cleared above) makes the final os.replace raise IsADirectoryError,
+        # which can otherwise escape as a raw 500 out of every peer mutation
+        # after validation had already passed. The coded 503 names the file so
+        # the operator removes the occupant; nothing was persisted, so the
+        # registry and the config stay consistent.
         raise WireGuardError("wg.write_failed", path=str(path)[:120])
     return path
 
@@ -2318,27 +2071,18 @@ def _write_conf(peers: list[dict]) -> Path:
 def _peers_for_write() -> list[dict]:
     """Current peers in the shape :func:`render_conf` expects.
 
-    The *write-path* twin of the wg11 read-path launders.  This walk does
-    not own its provider (tests and tooling patch ``peer_records``), and the
-    bare ``record["public_key"]`` indexing detonated on every shape the
-    listing seams already absorb: a partial row KeyError'd, a hash-shadow
-    stored key (hash collides with "public_key"/"ip", ``__eq__`` raises)
-    blew the C-level probe loop, and a dict-subclass row bombed its own
-    ``__getitem__`` — a raw 500 on POST /api/wireguard/peers, /peers/batch,
-    /peers/delete, /peers/import and /peers/psk before any validation or
-    coded error could answer.
-
     The membership probes downstream had the same hole one token later:
     :func:`del_peer`'s ``p["public_key"] != public`` ran a stored value's
     reflected ``__ne__``, :func:`import_peer`'s set build hashed it, and
-    :func:`toggle_psk`'s ``==`` scan compared it.  ``_as_text`` here means
-    every row leaves as exact strings, so those probes can no longer
-    dispatch into a leftover's own methods.
+    :func:`toggle_psk`'s ``==`` scan compared it. ``_as_text`` here means
+    every row leaves as exact strings, so those probes can no longer dispatch
+    into a malformed value's own methods.
 
     A row with no laundered public key drops (the :func:`peer_records`
     rule — such a row could never round-trip through the conf anyway); a
     junk listing reads as empty and the mutation answers its coded 404
     instead of a raw 500.
+    
     """
     try:
         rows = _plain_rows(peer_records())
@@ -2435,22 +2179,11 @@ def build_client_conf(
 def _apply_after_write() -> bool:
     """Whether the post-write apply step confirmed the change went live.
 
-    None of the peer mutations own the apply step's answer — tests and
-    tooling patch ``apply_live`` — and the bare ``apply_live().get("ok",
-    False)`` reads in :func:`add_peer` / :func:`batch_add` detonated on any
-    junk answer (None, a bare string, a dict-subclass whose ``.get`` bombs,
-    a lying-``__class__`` impostor, a hash-shadow "ok" key, or an
-    apply step that raises outright): a raw 500 on POST
-    /api/wireguard/peers and /peers/batch *after the peer was already
-    persisted*, so the operator got an error page for a create that
-    succeeded.  :func:`del_peer` / :func:`import_peer` / :func:`toggle_psk`
-    ignore the answer but still 500'd when a patched apply step raised —
-    the same lie about a mutation that was already on disk.
-
     A junk answer reads as "not applied": the honest degrade these routes
     already report when the interface is down.  POST /api/wireguard/sync
     keeps calling :func:`apply_live` directly, so its coded
     ``wg.sync_failed`` mapping is untouched.
+    
     """
     try:
         result = apply_live()
@@ -2492,8 +2225,8 @@ def add_peer(
         registry["peers"][entry["public_key"]] = meta
         _save_registry(registry)
 
-    # _apply_after_write: a junk apply answer used to 500 this route after
-    # the peer was already persisted.
+    # _apply_after_write: a junk apply answer can otherwise trigger HTTP 500
+    # this route after the peer was already persisted.
     result["applied"] = _apply_after_write()
     return result
 
@@ -2601,8 +2334,9 @@ def batch_add(
 
         _write_conf(peers)
         _save_registry(registry)
-    # _apply_after_write: the bare ``.get`` on a junk apply answer used to
-    # 500 the batch after every peer was already persisted.
+    # _apply_after_write: the bare ``.get`` on a junk apply answer can
+    # otherwise trigger HTTP 500 the batch after every peer was already
+    # persisted.
     applied = _apply_after_write()
     for result in created:
         result["applied"] = applied
@@ -2616,15 +2350,11 @@ _REISSUABLE_SECRETS = ("client_conf", "psk")
 def _batch_payload(created: list[dict]) -> list[dict]:
     """Batch results with key material stripped from the peers that still have it.
 
-    A batch of fifty used to return fifty client configs -- each containing a
-    private key -- plus fifty preshared keys, and the only caller reads `created`,
-    the count.  Fifty private keys crossed the wire and sat in browser memory for
-    nothing.
-
     Peers created with ``keep_key=False`` are the exception and must keep their
     config: that key is generated, handed over once and never stored, so
     withholding it here would not protect it, it would destroy it.  Those are
     exactly the entries whose ``reissuable`` is false.
+    
     """
     payload = []
     for result in created:
@@ -2657,10 +2387,8 @@ def del_peer(pubkey: str) -> dict:
         registry["peers"].pop(public, None)
         _save_registry(registry)
 
-    # _apply_after_write: a raising patched apply step used to 500 this
-    # route after the peer was already removed from disk.  Its answer is
-    # returned: a delete whose live sync failed leaves the revoked key
-    # working on the running interface until the next restart.
+    # _apply_after_write: a raising patched apply step can otherwise trigger
+    # HTTP 500 this route after the peer was already removed from disk.
     applied = _apply_after_write()
     return {"ok": True, "pubkey": public, "remaining": len(remaining),
             "applied": applied}
@@ -2735,13 +2463,7 @@ def toggle_psk(*, pubkey: str, op: str) -> dict:
         target["preshared_key"] = preshared
         _write_conf(peers)
 
-        # Only update a registry entry that already exists.  `setdefault` used to
-        # create one for peers this panel never issued, which is how toggling a PSK
-        # on an imported peer quietly reclassified it: `peer_records` reads "has a
-        # registry entry" as `known`, so the peer stopped counting as foreign and
-        # the copied-from-another-server detection lost sight of it.  The stored
-        # copy is only ever used to re-issue a config, which needs a private key
-        # this peer does not have, so fabricating the entry bought nothing either.
+        # Only update a registry entry that already exists.
         registry = _load_registry()
         entry = registry["peers"].get(public)
         if entry is not None:
@@ -2782,9 +2504,9 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
     # _mapping_get + shape launder: the registry does not own its providers
     # (tests and tooling patch ``_registry_peers`` / ``peer_records``), and a
     # hash-shadow stored key, a meta whose ``__bool__`` bombs, or the old
-    # ``meta.get(...) or ""`` reflected-``__bool__`` probes used to raise a
-    # raw 500 out of GET /api/wireguard/peers/config, /peers/download and
-    # /export — a coded 404-shaped error (or a clean skip) is the honest
+    # ``meta.get(...) or ""`` reflected-``__bool__`` probes can otherwise
+    # raise a raw 500 out of GET /api/wireguard/peers/config, /peers/download
+    # and /export — a coded 404-shaped error (or a clean skip) is the honest
     # answer for junk this route can never render anyway.
     meta = _mapping_get(_registry_peers(), public)
     if _isa(meta, dict):
@@ -2803,8 +2525,8 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
         raise WireGuardError("wg.peer_not_reissuable", pubkey=public[:16])
 
     # _plain_rows + _mapping_get (the export walk rule): a junk listing, a
-    # partial row (bare ``r["public_key"]`` used to KeyError) or a shadowed
-    # key must read as "not configured", never a raw 500.
+    # partial row (bare ``r["public_key"]`` can otherwise KeyError) or a
+    # shadowed key must read as "not configured", never a raw 500.
     try:
         rows = _plain_rows(peer_records())
     except _CONTROL_FLOW:
@@ -2825,11 +2547,12 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
 
     conf = build_client_conf(
         private_key=private,
-        # _as_text, not str: a leftover ``\\ud800`` in the registry's ip
+        # _as_text, not str: a malformed ``\\ud800`` in the registry's ip
         # (hand-edited, or restored from a backup) leaked into ``content``
-        # whenever the conf block had no AllowedIPs to prefer, and 500'd
-        # peers/config (JSON body), peers/download (PlainTextResponse
-        # encode) and export under Starlette's UTF-8 encode.
+        # whenever the conf block had no AllowedIPs to prefer, and would
+        # otherwise trigger HTTP 500 on peers/config (JSON body),
+        # peers/download (PlainTextResponse encode) and export under
+        # Starlette's UTF-8 encode.
         ip=_as_text(_mapping_get(configured, "ip")).strip()
         or _as_text(_mapping_get(meta, "ip")).strip(),
         mode=_as_text(_mapping_get(meta, "mode")) or "split",
@@ -2855,11 +2578,11 @@ def export_all(fmt: str = "wg") -> dict:
     items = []
     skipped = []
     # _plain_rows + _mapping_get (the status()/_ping_targets provider rule):
-    # this walk does not own ``peer_records`` — a junk listing, a partial
-    # row (the bare ``record["public_key"]`` used to KeyError) or a
-    # hash-shadow stored key used to raise a raw 500 out of GET
-    # /api/wireguard/export where every non-reissuable peer already lands
-    # in ``skipped``.
+    # this walk does not own ``peer_records`` — a junk listing, a partial row
+    # (the bare ``record["public_key"]`` can otherwise KeyError) or a
+    # hash-shadow stored key can otherwise raise a raw 500 out of GET
+    # /api/wireguard/export where every non-reissuable peer already lands in
+    # ``skipped``.
     try:
         rows = _plain_rows(peer_records())
     except _CONTROL_FLOW:
@@ -2891,12 +2614,7 @@ def apply_live() -> dict:
     """
     cfg_ = settings()
     interface = cfg_["interface"]
-    # `wg` addresses the kernel-assigned device, not the wg-quick name.  Passing
-    # the friendly name made every sync fail, so a peer added through the panel
-    # landed in the file and never in the running tunnel until a full restart.
-    # _live_answer: a junk-shaped resolver answer used to blow this bare
-    # unpack — a raw 500 on POST /api/wireguard/sync and on every peer
-    # mutation's apply step; junk now reads as "not running".
+    # `wg` addresses the kernel-assigned device, not the wg-quick name.
     device, _, _ = _live_answer(interface)
     if not device:
         return {"ok": True, "applied": False, "reason": "not_running"}
@@ -2912,12 +2630,12 @@ def apply_live() -> dict:
     try:
         replace_secret_text(staged, stripped)
     except OSError:
-        # A leftover non-empty directory at data/wg0.sync.conf used to raise
-        # IsADirectoryError out of os.replace — a raw 500 on POST
+        # A stale non-empty directory at data/wg0.sync.conf can otherwise
+        # raise IsADirectoryError out of os.replace — a raw 500 on POST
         # /api/wireguard/sync, and on every peer mutation whose apply step
-        # runs after the change was already persisted.  The dict shape keeps
-        # peer routes answering 200 with applied=false, and /sync answers
-        # its coded wg.sync_failed.
+        # runs after the change was already persisted. The dict shape keeps
+        # peer routes answering 200 with applied=false, and /sync answers its
+        # coded wg.sync_failed.
         return {"ok": False, "error": "stage_unwritable"}
 
     # _sh_answer: a junk-shaped answer from a patched sh blew the unpack —
@@ -2926,21 +2644,20 @@ def apply_live() -> dict:
         sh, ["/usr/bin/sudo", "-n", WG, "syncconf", device, str(staged)], timeout=30
     )
     # _ping_rc (the health9 rc rule): an rc-subclass ``__eq__`` bomb from a
-    # patched/odd sh used to detonate the bare ``rc == 0`` — a raw 500 on
-    # POST /api/wireguard/sync and on every peer mutation's apply step after
-    # the change was already persisted.  A bombed honest 0 is salvaged.
+    # patched/odd sh can otherwise detonate the bare ``rc == 0`` — a raw 500
+    # on POST /api/wireguard/sync and on every peer mutation's apply step
+    # after the change was already persisted. A bombed honest 0 is salvaged.
     if _ping_rc(rc) == 0:
         return {"ok": True, "applied": True, "device": device}
-    # Guarded call + _mapping_get/_truthy (the raise_for_admin_result
-    # rule, applied at the seam): this retry does not own its helper —
-    # tests and tooling patch ``run_admin`` — and the bare
-    # ``result.get("ok")`` detonated on a junk answer (None, a bare
-    # string, a dict-subclass ``.get`` bomb, a helper that raises), while
-    # ``result.get("error") or ...`` ran a leftover error value's own
-    # reflected ``__bool__`` — a raw 500 on POST /api/wireguard/sync and
-    # on every peer mutation's apply step, in place of the coded
-    # ``wg.sync_failed``.  Junk reads as a failed sync; the error string
-    # leaves laundered so the route's JSON body cannot detonate either.
+    # Guarded call + _mapping_get/_truthy (the raise_for_admin_result rule,
+    # applied at the seam): this retry does not own its helper — tests and
+    # tooling patch ``run_admin`` — and the bare ``result.get("ok")`` would
+    # fail on on a junk answer (None, a bare string, a dict-subclass ``.get``
+    # bomb, a helper that raises), while ``result.get("error") or ...`` ran a
+    # malformed error value's own reflected ``__bool__`` — a raw 500 on POST
+    # /api/wireguard/sync and on every peer mutation's apply step, in place of
+    # the coded ``wg.sync_failed``. Junk reads as a failed sync; the error
+    # string leaves laundered so the route's JSON body cannot detonate either.
     try:
         result = run_admin([WG, "syncconf", device, str(staged)], timeout=120)
     except _CONTROL_FLOW:
@@ -3000,18 +2717,7 @@ _WG_QUICK_TIMEOUT = 180
 
 
 def _runtime_view(state) -> tuple[bool, bool, str]:
-    """``(stale, live, name_file)`` from a runtime snapshot; junk never raises.
-
-    :func:`interface_action` does not own the snapshot — tests and tooling
-    patch ``runtime_state`` — and the bare ``state["stale"]`` /
-    ``state["live"]`` / ``state["name_file"]`` pulls detonated on a junk
-    answer (None, a partial dict, a dict-subclass ``__getitem__`` bomb, or
-    a hash-shadow stored key whose ``__eq__`` raises inside the probe
-    loop): a raw 500 on POST /api/wireguard/interface before the first
-    command ever spawned.  A junk snapshot reads as "not stale, not live,
-    no record" — the same conservative view an absent name file already
-    earns — so the action proceeds and wg-quick's own answer decides.
-    """
+    """``(stale, live, name_file)`` from a runtime snapshot; junk never raises."""
     if _isa(state, dict):
         try:
             state = dict(state)
@@ -3029,18 +2735,7 @@ def _runtime_view(state) -> tuple[bool, bool, str]:
 
 
 def _admin_sequence_answer(commands, *, timeout: int) -> dict:
-    """A plain admin-result dict from :func:`run_admin_sequence`, junk-proof.
-
-    The escalation retry does not own its helper (tests and tooling patch
-    ``run_admin_sequence``), and its answer used to be returned verbatim:
-    a junk shape (None, a bare string, a hash-shadow "ok" key, a
-    ``__bool__``-bomb flag) rode straight into the route's audit read and
-    the admin-result funnel — a raw 500 on POST /api/wireguard/interface
-    in place of the coded refusal.  The rebuild keeps exactly the fields
-    the funnel consumes (``ok``/``error``/``message``) as exact types; an
-    honest ``{"ok": True}`` or coded refusal passes through unchanged and
-    junk reads as the generic coded failure.
-    """
+    """A plain admin-result dict from :func:`run_admin_sequence`, junk-proof."""
     try:
         answer = run_admin_sequence(commands, timeout=timeout)
     except _CONTROL_FLOW:
@@ -3071,16 +2766,7 @@ def interface_action(action: str) -> dict:
     else:
         commands = [[BASH, WG_QUICK, verb, path]]
 
-    # Clear a claim left behind by a run that died mid-setup.  Without this the
-    # operator is stuck for good: `up` refuses because wg-quick still thinks the
-    # interface exists, and `down` cannot remove the record because the device it
-    # names is gone.  Only done when nothing is actually serving the interface, so
-    # a live tunnel is never orphaned by this.
-    # _runtime_view (the snapshot-shape launder): the bare ``state[...]``
-    # pulls used to 500 this route on a junk or shadowed snapshot — and a
-    # patched provider that raises outright costs the same.  The cleanup is
-    # additionally gated on a non-empty record path, so a junk snapshot can
-    # never enqueue an ``rm -f`` with nothing behind it.
+    # Clear a claim left behind by a run that died mid-setup.
     try:
         snapshot = runtime_state(settings()["interface"])
     except _CONTROL_FLOW:
@@ -3115,17 +2801,17 @@ def interface_action(action: str) -> dict:
             sh, ["/usr/bin/sudo", "-n", *command], timeout=_WG_QUICK_TIMEOUT
         )
         # _ping_rc on both exit probes (the health9 rc rule): an rc-subclass
-        # ``__eq__`` bomb used to detonate the bare ``rc == 0`` — a raw 500
-        # on POST /api/wireguard/interface.  ``_as_text`` before
-        # ``sudo_refused``: the marker scan runs string methods on the
-        # stderr it is handed, and a leftover str-subclass bomb must cost
-        # only this probe, never the route.
+        # ``__eq__`` bomb can otherwise detonate the bare ``rc == 0`` — a raw
+        # 500 on POST /api/wireguard/interface. ``_as_text`` before
+        # ``sudo_refused``: the marker scan runs string methods on the stderr
+        # it is handed, and a malformed str-subclass bomb must cost only this
+        # probe, never the route.
         if _ping_rc(rc) == 0:
             if len(command) > 2 and command[2] == "down":
                 stopped = True
             continue
         if sudo_refused(_as_text(err)):
-            # _admin_sequence_answer: a junk helper answer used to ride
+            # _admin_sequence_answer: a junk helper answer can otherwise ride
             # verbatim into the route's audit read and 500 it.
             return _admin_sequence_answer(commands, timeout=_WG_QUICK_TIMEOUT + 60)
         combined = (_as_text(err) + "\n" + _as_text(out)).strip()
@@ -3165,14 +2851,7 @@ def interface_action(action: str) -> dict:
 
 
 def _half_applied_reason(verb, command, stopped, rc, err, combined) -> str:
-    """The failure line, plus the state a part-way run left behind.
-
-    ``restart`` is ``down`` then ``up``: an ``up`` that failed after a working
-    ``down`` used to answer only the ``up`` reason, read as "nothing changed"
-    while the tunnel was in fact stopped.  ``sh`` reports a timeout as the bare
-    word "timeout", and a ``wg-quick up`` killed at the deadline can leave the
-    interface half configured, so both are spelled out.
-    """
+    """The failure line, plus the state a part-way run left behind."""
     step = command[2] if len(command) > 2 and command[1] == WG_QUICK else ""
     if _ping_rc(rc) == -1 and err.strip() == "timeout":
         reason = (f"wg-quick {step or verb} timed out after {_WG_QUICK_TIMEOUT}s;"
@@ -3220,38 +2899,17 @@ def view_conf(reveal: bool = False) -> dict:
 PING = "/sbin/ping"
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a peer listing (or row) whose ``__class__`` is a *raising
-    property* detonated the gates in :func:`_ping_targets` themselves — a
-    raw 500 on POST /api/wireguard/ping where every other junk row already
-    drops silently.  A real subclass still matches through the C-level type
-    check (the smart_test_svc._isa rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
 def _ping_rc(rc) -> int:
     """Exact exit status for the ``==`` probes; a bomb reads as failure.
 
-    :func:`_ping_once` does not own ``sh`` (tests and tooling patch it), and
-    an rc-*subclass* whose ``__eq__`` raises used to detonate
-    ``rc == -1`` / ``rc == 0`` past the spawn try — ``fan_out`` re-raised it
-    and 500'd POST /api/wireguard/ping.  ``-255`` is no honest ping exit and
-    never the ``sh`` spawn sentinel, so a bomb reads as one unreachable peer,
-    never the tool-absent 503.
-
     Also the launder for every other read-path exit probe
     (:func:`_binary_version`, :func:`_dump_all`, :func:`live_interface`):
     the same bomb out of those bare comparisons was a raw 500 on GET
     /api/wireguard and GET /api/wireguard/settings.
+    
     """
     try:
         if type(rc) is bool:
@@ -3309,7 +2967,7 @@ def _ping_once(host: str, deadline_ms: int) -> tuple[bool, float | None, bool]:
     except BaseException:
         return False, None, False
     # _ping_rc before any comparison: an rc-subclass ``__eq__`` bomb from a
-    # patched/odd sh detonated the sentinel probe below, past this
+    # patched/odd sh would fail on the sentinel probe below, past this
     # function's spawn try — through fan_out, a raw 500 on the route.
     rc = _ping_rc(rc)
     vanished = _ping_spawn_sentinel(rc, out, err)
@@ -3320,7 +2978,8 @@ def _ping_once(host: str, deadline_ms: int) -> tuple[bool, float | None, bool]:
         latency = float(match.group(1))
     except ValueError:
         # ``[\d.]+`` also matches ``1.2.3``; the ValueError escaped through
-        # fan_out and 500'd POST /api/wireguard/ping.
+        # fan_out and would otherwise trigger HTTP 500 on POST
+        # /api/wireguard/ping.
         return rc == 0, None, vanished
     # A >308-digit run parses to inf, which Starlette's allow_nan=False
     # encoder refuses -- same 500, one layer later.
@@ -3328,15 +2987,7 @@ def _ping_once(host: str, deadline_ms: int) -> tuple[bool, float | None, bool]:
 
 
 def _ping_deadline(timeout_ms) -> int:
-    """Clamped probe deadline; a subclass bomb answers the default, never a 500.
-
-    The route calls :func:`ping_peers` with no arguments, but the service is
-    also called in-process, and an int/float-subclass ``__bool__``/``__int__``
-    bomb used to blow ``timeout_ms or 800`` / ``int(timeout_ms)`` past the
-    old arithmetic-trio except — the smart_test_svc._schedule_epoch rule, on
-    the ping surface.  Base coercions first, then one Exception net: these
-    bombs raise whatever they like.
-    """
+    """Clamped probe deadline; a subclass bomb answers the default, never a 500."""
     try:
         if type(timeout_ms) is bool:
             return 800
@@ -3352,30 +3003,21 @@ def _ping_deadline(timeout_ms) -> int:
 
 
 def _ping_targets() -> list[tuple[dict, str]]:
-    """``(record, host)`` pairs from the peer table, junk records dropped.
-
-    This walk does not own the provider (tests and tooling patch
-    ``peer_records``): a listing that is a list *subclass* whose ``__iter__``
-    raises, a non-dict row, or a row whose ``ip`` is already-int (a poisoned
-    registry merge) used to raise out of the loop below — a raw 500 on POST
-    /api/wireguard/ping where every blank-ip peer already drops silently.
-    Unbound ``list.__iter__`` walks the real entries; a junk row costs only
-    itself, never its siblings or the route.
-    """
+    """``(record, host)`` pairs from the peer table, junk records dropped."""
     try:
         records = peer_records()
     except _CONTROL_FLOW:
         raise
     except BaseException:
         return []
-    # _isa on both gates: a listing (or row) whose ``__class__`` is a
-    # raising property used to detonate the bare isinstance itself — the
-    # same raw 500 these gates exist to prevent.  The unbound
-    # ``list.__iter__`` runs in a try: a lying-``__class__`` impostor (the
-    # docker10/json9 shape — ``isinstance`` answers list, the real object is
-    # not one) passed the gate but made the descriptor raise ``TypeError``,
-    # a raw 500 on POST /api/wireguard/ping.  A liar falls through to the
-    # generic guarded pull loop.
+    # _isa on both gates: a listing (or row) whose ``__class__`` is a raising
+    # property can otherwise detonate the bare isinstance itself — the same
+    # raw 500 these gates exist to prevent. The unbound ``list.__iter__`` runs
+    # in a try: a lying-``__class__`` impostor (the docker10/json9 shape —
+    # ``isinstance`` answers list, the real object is not one) passed the gate
+    # but made the descriptor raise ``TypeError``, a raw 500 on POST
+    # /api/wireguard/ping. A liar falls through to the generic guarded pull
+    # loop.
     rows = None
     if _isa(records, list):
         try:
@@ -3386,8 +3028,8 @@ def _ping_targets() -> list[tuple[dict, str]]:
             rows = None
     if rows is None:
         # Guarded pull loop (the worker_health.problems rule): a generic
-        # iterable that answers iter() but raises mid-iteration used to blow
-        # the walk below past the per-row drops — rows already yielded
+        # iterable that answers iter() but raises mid-iteration can otherwise
+        # blow the walk below past the per-row drops — rows already yielded
         # survive, the bomb costs only its own tail.
         try:
             it = iter(records or [])
@@ -3471,8 +3113,8 @@ def ping_peers(timeout_ms: int = 800) -> dict:
         raise WireGuardError("wg.ping_missing")
 
     # _mapping_get, not bare ``dict.get``: a hash-shadow stored key whose
-    # ``__eq__`` raises survives the exact-dict copy in _ping_targets and
-    # used to detonate the probe loop here — a raw 500 on POST
+    # ``__eq__`` raises survives the exact-dict copy in _ping_targets and can
+    # otherwise detonate the probe loop here — a raw 500 on POST
     # /api/wireguard/ping after every probe had already answered.
     results = [
         {

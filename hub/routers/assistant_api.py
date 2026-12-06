@@ -14,9 +14,9 @@ from hub import assistant_svc
 router = APIRouter(tags=["assistant"])
 
 # Real control flow (Ctrl-C, interpreter shutdown) must keep propagating;
-# everything else BaseException-shaped that a leftover raises out of its own
-# hooks is a bomb.  Both nets below used to stop at ``except Exception``, so
-# a BaseException-subclass bomb sailed straight past the drawer's
+# everything else BaseException-shaped that a malformed raises out of its own
+# hooks is a bomb. Both nets below can otherwise stop at ``except Exception``,
+# so a BaseException-subclass bomb sailed straight past the drawer's
 # keep-working fallback and out of the route raw.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -70,9 +70,7 @@ def ask(body: AskBody):
         raise
     except BaseException:
         # The drawer is supposed to keep working when a collector blows up;
-        # coded 4xx from ask() still propagate above.  BaseException, not
-        # Exception: a leftover whose hooks raise a BaseException subclass
-        # used to sail past this fallback and out of the route raw.
+        # coded 4xx from ask() still propagate above.
         loc = assistant_svc.normalize_locale(body.locale)
         snapshot = {}
         try:

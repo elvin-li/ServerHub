@@ -18,6 +18,7 @@ from typing import Any
 
 from hub.errors import CODES, api_error
 from hub.util import read_text_capped, safe_json_loads
+from hub import _safe
 
 CODES.setdefault("assistant.query_required", (400, "a question or page name is required"))
 CODES.setdefault("assistant.bad_action", (400, "action must be auto, find, brief, ask, or page"))
@@ -29,33 +30,22 @@ MAX_HISTORY = 6
 MAX_NUM_PREDICT = 192
 
 _HERE = Path(__file__).resolve().parent
-#: Leftover multi-MB catalog next to this module used to OOM import / ask.
+#: Multi-MB catalog next to this module can otherwise OOM import / ask.
 _CATALOG_CAP = 256 * 1024
 
 #: Real control flow must keep propagating even through the bomb guards:
 #: swallowing a Ctrl-C or an interpreter shutdown to save one JSON cell would
-#: turn the sanitizer into a hang.  Everything else BaseException-shaped that
-#: a leftover raises out of its own hooks is a bomb like any other — every
-#: guard below used to stop at ``except Exception``, so a leftover whose
-#: hooks raise a *BaseException* subclass (the jobs13/nas13 watchdog/timeout
-#: shape) sailed past every net on both assistant routes at once, including
-#: the router's own error fallback, where nothing above catches it.
+#: turn the sanitizer into a hang. Everything else BaseException-shaped that a
+#: malformed raises out of its own hooks is a bomb like any other — every
+#: guard below can otherwise stop at ``except Exception``, so a malformed
+#: whose hooks raise a *BaseException* subclass (the jobs13/nas13
+#: watchdog/timeout shape) sailed past every net on both assistant routes at
+#: once, including the router's own error fallback, where nothing above
+#: catches it.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number literal is the digit-cap *ValueError*
-    (not JSONDecodeError) for the whole document: one poisoned number in
-    assistant_panels.json used to make :func:`_load_json` return ``None``,
-    which silently wiped the entire panel catalog — find, page and the
-    Cmd+K catalog all answered empty until the file was hand-fixed.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 def _load_json(name: str):
@@ -65,64 +55,24 @@ def _load_json(name: str):
             parse_int=_capped_json_int,
         )
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested catalog JSON is not ValueError.
+        # RecursionError: deeply-nested catalog JSON is not ValueError.
         return None
 
 
-def _isa(value, types) -> bool:
-    """``isinstance`` that survives a raising ``__class__`` property.
-
-    ``isinstance`` consults ``value.__class__`` whenever the real type does
-    not already match, so a leftover object whose ``__class__`` is a raising
-    property blew up the *gate itself* — every ``_isa(panel, dict)``
-    outside a try, including the ones ``suggest_panels`` runs inside the
-    router's own error fallback, where the re-raise was a guaranteed 500 on
-    POST /api/assistant/ask.  A value the probe cannot classify is junk the
-    caller's existing not-a-match branch already handles.
-
-    ``except BaseException``: the old guard stopped at ``Exception``, so a
-    ``__class__`` property raising a *BaseException* subclass sailed past
-    this catch — the gate every sanitizer arm in this module stands on —
-    and out of both assistant routes raw, twice per turn via the router's
-    own error fallback.  Only genuine control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage is this type.
-
-    ``type(value)`` reads the C-level type slot, which a lying ``__class__``
-    property cannot swap, so this is the probe for the recover-the-real-
-    storage fall-throughs below (the modules14/files16 rule): after a
-    claimed arm's unbound descriptor rejects the operand, only the arm the
-    *real* layout matches may pick the value up — the lie must not steer
-    the walk a second time.  Fail-closed like ``_isa``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
 
 
 def _safe_int(raw, default: int = 0) -> int:
-    # ``type(raw) is bool``, not the ``_isa`` gate: ``bool`` is final, so
-    # only a real bool may take this drop.  A lying ``__class__`` claiming
-    # bool over genuine int storage used to wipe a live count to the
-    # default at the wrong rank even though the number was right there.
+    # ``type(raw) is bool``, not the ``_isa`` gate: ``bool`` is final, so only
+    # a real bool may take this drop.
     if type(raw) is bool or raw is None:
         return default
     if _isa(raw, int) and type(raw) is not int:
         # Base coercion to an exact int: a subclass ``__int__``/``__str__``
-        # bomb used to blow int() / the digit-cap probe below, wiping the
-        # whole snapshot to the minimal brief.
+        # bomb can otherwise blow int() / the digit-cap probe below, wiping
+        # the whole snapshot to the minimal brief.
         try:
             raw = int.__index__(raw)
         except _CONTROL_FLOW:
@@ -137,8 +87,8 @@ def _safe_int(raw, default: int = 0) -> int:
     if _isa(raw, float):
         coerced = raw if type(raw) is float else None
         if coerced is None:
-            # Base coercion first: a float-subclass ``__eq__`` bomb used to
-            # blow the NaN/inf probes below, outside every catch.
+            # Base coercion first: a float-subclass ``__eq__`` bomb can
+            # otherwise blow the NaN/inf probes below, outside every catch.
             try:
                 coerced = float.__float__(raw)
             except _CONTROL_FLOW:
@@ -153,9 +103,10 @@ def _safe_int(raw, default: int = 0) -> int:
             raw = coerced
     try:
         value = int(raw)
-        # An *already-int* leftover past CPython's int->str digit cap (YAML /
-        # plist hex loads uncapped) passes int() but blows every later str()
-        # — fallback_brief's f-strings and the JSON encoder both 500'd.
+        # An *already-int* malformed past CPython's int->str digit cap (YAML /
+        # plist hex loads uncapped) passes int() but blows every later str() —
+        # fallback_brief's f-strings and the JSON encoder both would otherwise
+        # trigger HTTP 500 on.
         str(value)
     except _CONTROL_FLOW:
         raise
@@ -167,143 +118,26 @@ def _safe_int(raw, default: int = 0) -> int:
     return value
 
 
-def _str_text(value):
-    """Exact text of *really-str* storage, or ``None`` for an impostor.
-
-    ``str.__str__`` is a descriptor bound to the real str layout: any real
-    str (or subclass — even one riding a ``__str__``/``encode`` bomb) answers
-    its character data without dispatching the override, while a *lying*
-    ``__class__`` that only claims ``str`` rejects the operand.  The old
-    dispatching ``str()`` rendered that impostor's ``repr`` — a raw memory
-    address — into catalog paths, titles and the model cell of the response.
-    The encode-replace pass scrubs lone surrogates the same way as before.
-    """
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
 
 
-def _decode_bytes(value):
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500.
-
-    Returns ``None`` for a *lying* ``__class__`` that answers ``bytes`` /
-    ``bytearray`` while the real type is neither: ``_isa`` reports the lie at
-    face value, and the unbound base decode is a descriptor bound to the real
-    bytes layout, so it rejected the foreign operand with a TypeError outside
-    every try — ``_title`` runs it inside ``suggest_panels``, which the
-    router's own error fallback calls again with the same poisoned row: a
-    raw 500 on POST /api/assistant/ask.  A raise means "not really bytes";
-    the impostor drops like a lying ``int``/``float`` does.
-
-    One salvage before the drop: a *cross-liar* whose ``__class__`` claims
-    ``bytes`` over **real str storage** used to wipe its cell to empty even
-    though the text was sitting right there — the unbound ``str.__str__``
-    read recovers it without dispatching anything the leftover poisoned.
-
-    Both bases, real layout first-come (the jobs13/nas13 rule): the old pick
-    chose the base off the *claimed* ``__class__``, so a genuine
-    ``bytearray`` whose ``__class__`` lied ``bytes`` was handed to
-    ``bytes.decode``, refused by the descriptor, and its perfectly decodable
-    content dropped to the empty cell even though the text was right there —
-    a problem detail, catalog cell or chat reply went blank at the wrong
-    rank.  A total liar (real type is none of the three) still drops.
-    """
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return _str_text(value)
 
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>`` and the function /
 #: bound-method variants) — a raw heap address, never drawer data.
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if _isa(value, (bytes, bytearray)):
-        # ``or ""``: a lying-``__class__`` impostor decodes to None — drop
-        # the cell to empty, never its repr and never a raise.
-        return _decode_bytes(value) or ""
-    if _isa(value, str):
-        # Unbound base read, not the dispatching ``str()``: real str storage
-        # keeps its text even when the subclass ``__str__`` raises, and a
-        # lying ``__class__`` claiming str never leaks its ``repr`` (a
-        # memory address) into the response body.
-        text = _str_text(value)
-        if text is not None:
-            return text
-        # A *lying* ``__class__`` that only claims str refused the unbound
-        # read.  Fall through to the coercion arm instead of the old ""
-        # wipe (the modules14/files16 recover-the-real-storage rule):
-        # genuine renderable storage behind the lie — a numeric panel id
-        # claiming str — keeps its text, while plain junk still drops on
-        # the slot probe / address belt below and never leaks its repr.
-    # Only a type that renders *itself* may coerce.  This free-text arm ran
-    # ``str()`` on any leftover shape, and for a type that never overrode
-    # ``__str__``/``__repr__`` the answer is the default ``object.__repr__``
-    # — ``<X object at 0x7f...>``, a raw heap address — which a junk
-    # disk-size cell, problem detail, catalog title, blurb, alias or chat
-    # reply carried verbatim into the JSON body of both assistant routes.
-    # The lying-``__class__`` impostors already dropped; the plain-object
-    # junk did not.  A slot probe on the real ``type(value)``, not an
-    # instance lookup: a ``__getattr__`` bomb answers instance probes and a
-    # flickering ``__class__`` property cannot swap the real type out.
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # BaseException, not Exception: a coercion ``__str__`` bomb raising
-        # a BaseException subclass sailed past the old net — inside the
-        # router's own error fallback too, via fallback_brief's cells.
-        return ""
-    # Unbound base encode: ``str()`` of a subclass whose ``__str__`` answers
-    # *self* skips CPython's exact-str copy, so a leftover bound ``encode``
-    # bomb rode a catalog path straight to a 500 on GET /api/assistant/catalog.
-    text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    # Belt for what the slot probe cannot see: a function / bound-method
-    # leftover (C-level ``__repr__`` override) and a container cell whose
-    # *rendering* embeds a default repr (``{'x': <_Junk object at 0x...>}``)
-    # still answered an address.  Only this coercion arm is scrubbed — real
-    # str/bytes storage above is data and stays verbatim.
-    return "" if _ADDR_REPR_RE.search(text) else text
+_str_text = _safe.str_text
 
 
-def _truthy(value) -> bool:
-    """``bool()`` that cannot raise: a subclass ``__bool__``/``__len__`` bomb
-    is just falsy.  ``fallback_brief`` runs inside the router's own error
-    fallback, where a re-raise is a guaranteed 500.  BaseException, not
-    Exception: a ``__bool__`` bomb raising a BaseException subclass sailed
-    past the old net on both passes of the turn."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+def _decode_bytes(value) -> str | None:
+    decoded = _safe.decode_bytes_or_none(value)
+    return decoded if decoded is not None else _safe.str_text(value)
+
+
+_utf8_text = _safe.as_text
+
+
+_truthy = _safe.safe_truthy
 
 
 def _dget(mapping, key):
@@ -312,14 +146,6 @@ def _dget(mapping, key):
     The ups/ollama settings rule: ``dict.get`` reads the real storage
     underneath the override, so a subclass that only poisoned its method
     keeps its sane data.  Non-dicts answer ``None``.
-
-    The items-walk fallback covers the *stored key* being the bomb: a
-    str-subclass key whose ``__eq__`` raises shares ``"system"``'s hash, so
-    even ``dict.get`` hits the poisoned comparison in the probe — the whole
-    section under that key used to silently drop from the snapshot even
-    though the sane value sat right there.  ``str.__eq__`` with the exact
-    probe key on the left compares character data without dispatching to
-    the subclass.
     """
     if not _isa(mapping, dict):
         return None
@@ -334,15 +160,16 @@ def _dget(mapping, key):
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # BaseException too: a shadow key whose ``__eq__`` raises one used
-        # to sail past the old ``except Exception`` and out of both routes.
+        # BaseException too: a shadow key whose ``__eq__`` raises one can
+        # otherwise sail past the old ``except Exception`` and out of both
+        # routes.
         pass
-    # Materialized (``list(...)``), not the live view: probing a stored
-    # key's ``__class__`` dispatches a leftover property, and one that
-    # *mutates the mapping mid-walk* used to RuntimeError the live
-    # ``dict.items`` iteration and wipe the whole section to ``None`` even
-    # though the sane entry sat right behind it.  The snapshot list keeps
-    # walking; the probes below cannot raise.
+    # Materialized (``list(...)``), not the live view: probing a stored key's
+    # ``__class__`` dispatches a malformed property, and one that *mutates the
+    # mapping mid-walk* can otherwise RuntimeError the live ``dict.items``
+    # iteration and wipe the whole section to ``None`` even though the sane
+    # entry sat right behind it. The snapshot list keeps walking; the probes
+    # below cannot raise.
     try:
         items = list(dict.items(mapping))
     except _CONTROL_FLOW:
@@ -356,7 +183,7 @@ def _dget(mapping, key):
 
 
 def _list_rows(value) -> list:
-    """Real elements of a list-shaped leftover; junk answers ``[]``.
+    """Real elements of a list-malformed shaped; junk answers ``[]``.
 
     ``list.__iter__`` is a descriptor bound to the real list layout, so a
     *lying* ``__class__`` that answers ``list`` while the real type is not
@@ -372,6 +199,7 @@ def _list_rows(value) -> list:
     was refused by the descriptor and its perfectly walkable rows — a
     problems section, an aliases cell, a resident list — dropped to ``[]``
     at the wrong rank.  A total liar (real type is neither) still drops.
+    
     """
     if not _isa(value, list):
         return []
@@ -429,8 +257,8 @@ def _exact_number(raw):
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A *lying* ``__class__`` claiming int: a genuine float behind
-            # the lie used to drop its threshold value to ``None`` at the
+            # A *lying* ``__class__`` claiming int: a genuine float behind the
+            # lie can otherwise drop its threshold value to ``None`` at the
             # wrong rank — the float arm below reads the real storage.
             pass
     if _isa(raw, float):
@@ -447,253 +275,44 @@ def _exact_number(raw):
     return None
 
 
-def _key_text(k):
-    """One mapping key as text, or ``None`` to drop just its entry.
-
-    The old key path ran bare ``str(k)`` on any non-str/bytes key, and for
-    a type that never overrode ``__str__``/``__repr__`` the answer is the
-    default ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap
-    address — which a junk key in a nested snapshot cell / chat duration
-    carried verbatim as a JSON *key* on both assistant routes.  Same slot
-    probe + address belt as ``_utf8_text``'s coercion arm; real str/bytes
-    key storage (behind a lying ``__class__`` too) keeps its text.
-    """
-    if _isa(k, (bytes, bytearray)):
-        text = _decode_bytes(k)
-        if text is not None:
-            return text
-        # A total lying-``__class__`` key claiming bytes keeps dropping its
-        # entry; genuine str storage was already salvaged inside the decode.
-    if _isa(k, str):
-        text = _str_text(k)
-        if text is not None:
-            return text
-        # A lying-str claim — coerce off whatever the real storage renders.
-    try:
-        cls = type(k)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    try:
-        text = str(k)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A raising ``__str__`` key keeps dropping its entry, like before.
-        return None
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return None if _ADDR_REPR_RE.search(text) else text
+_key_text = _safe.key_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Finite floats, dicts and lists were already walked; a bytes load string or a
-    tuple of ``inf`` (``os.getloadavg``-shaped leftovers) still leaked into the
-    POST /api/assistant/ask body and failed the encoder. A leftover ``\\ud800``
-    in the snapshot, the find-query echo, or a catalog title still 500'd the
-    same body (``ensure_ascii=False`` then UTF-8).
-
-    ``isinstance`` consults ``value.__class__`` only after the real-MRO
-    check misses, so a lying ``__class__`` steered a leftover into the arm
-    of its *claim*, the unbound descriptor there rejected the real layout,
-    and an early return threw honest renderable storage away at the wrong
-    rank (the modules14/files16 shape): a genuine float disk threshold
-    claiming int, a bytes uptime claiming str, a tuple problems cell
-    claiming list and a list claiming dict all dropped to ``None`` while
-    their values rendered fine one arm below.  The rejected arms now fall
-    through to the arm the *real* storage matches, probed via ``_real`` so
-    the lie cannot steer the walk twice; a total impostor — a claim with no
-    usable layout underneath — keeps the established ``None`` drop.
-    """
-    if depth > 32:
-        return None
-    if value is None:
-        return value
-    # ``type(value) is bool``, not the ``_isa`` gate: ``bool`` is final, so
-    # only a real bool may render raw — the old arm handed the encoder a
-    # non-serializable impostor and 500'd POST /api/assistant/ask.  A lying
-    # ``__class__`` claiming bool now falls through: ``bool`` subtypes
-    # ``int``, so the int arm's unbound coercion recovers genuine int
-    # storage behind the lie (the old arm dropped it to ``None`` at the
-    # wrong rank) and still drops a total impostor exactly as before.
-    if type(value) is bool:
-        return value
-    if _isa(value, int):
-        num = value if type(value) is int else None
-        if num is None:
-            try:
-                # Base coercion to an exact int: an int-subclass truthiness /
-                # comparison bomb used to survive this walk untouched, then
-                # 500 fallback_brief and suggest_panels *inside the router's
-                # own error fallback* — twice, with nothing above to catch it.
-                num = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            try:
-                str(num)
-            except ValueError:
-                # Past CPython's int->str digit cap the encoder cannot render
-                # the number at all — same drop as its inf float sibling.
-                return None
-            return num
-        if not _real(value, (float, str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming int/bool keeps the old None drop.
-            return None
-        # The descriptor refused the operand, so the claimed ``int`` was a
-        # lie — but the real storage matches a later arm: fall through.
-    if _isa(value, float):
-        num = value if type(value) is float else None
-        if num is None:
-            try:
-                # Base coercion to an exact float: a subclass ``__ge__`` bomb
-                # used to survive the NaN/inf probes, then 500 the disk
-                # threshold in suggest_panels on both raises of the turn.
-                num = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            if num != num or num in (float("inf"), float("-inf")):
-                return None
-            return num
-        if not _real(value, (str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            # A total impostor claiming float keeps the old None drop.
-            return None
-        # Genuine text / container behind a lying-float claim falls through.
-    if _isa(value, str):
-        # ``_str_text``, not ``_utf8_text``: a lying ``__class__`` claiming
-        # str used to render its ``repr`` — a raw memory address — into the
-        # response.  Real str storage (any subclass) keeps its scrubbed text.
-        text = _str_text(value)
-        if text is not None:
-            return text
-        if not _real(value, (bytes, bytearray, dict, list, tuple, set, frozenset)):
-            # A total impostor claiming str keeps the old None drop.
-            return None
-        # Genuine bytes / container behind a lying-str claim falls through:
-        # a bytes uptime cell claiming str used to vanish to ``None`` even
-        # though the decode one arm below renders its text verbatim.
-    if _isa(value, (bytes, bytearray)):
-        decoded = _decode_bytes(value)
-        if decoded is not None:
-            return decoded
-        if not _real(value, (dict, list, tuple, set, frozenset)):
-            # A total impostor claiming bytes keeps the old None drop.
-            return None
-        # Genuine mapping / sequence behind a lying-bytes claim falls
-        # through to the arm that reads its real storage.
-    if _isa(value, dict):
-        # Unbound base view: a nested dict-subclass ``items()`` bomb used to
-        # wipe the whole snapshot to the minimal brief.  Materialized
-        # (``list(...)``), because a nested cell whose ``__str__``/property
-        # mutates this mapping mid-walk used to RuntimeError the live view
-        # iteration below — outside this try — and degrade the whole turn
-        # to the minimal brief.
-        try:
-            items = list(dict.items(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            items = None
-        if items is not None:
-            out = {}
-            for k, v in items:
-                key = _key_text(k)
-                if key is None:
-                    # A key that cannot render (raising ``__str__``, a total
-                    # lying-bytes impostor, a default-repr heap address)
-                    # drops just this entry, keeps the rest of the mapping.
-                    continue
-                out[key] = _jsonable(v, depth + 1)
-            return out
-        if not _real(value, (list, tuple, set, frozenset)):
-            # A total impostor claiming dict keeps the old None drop.
-            return None
-        # Genuine sequence storage behind a lying-dict ``__class__`` falls
-        # through: its elements render below instead of vanishing whole.
-    if _isa(value, (list, tuple, set, frozenset)):
-        # Unbound base iteration, both bases real-layout first-come (the
-        # jobs13/nas13 decode rule at sequence rank): the old pick stopped
-        # at the *claimed* base, so a genuine tuple whose ``__class__``
-        # lied ``list`` was refused by the descriptor and its perfectly
-        # walkable rows dropped to ``None`` at the wrong rank.  A subclass
-        # ``__iter__`` bomb cannot raise and the real elements survive;
-        # a total impostor still drops.  Materialized inside the try: a
-        # set element whose property mutates the set mid-walk used to
-        # RuntimeError the lazy comprehension below, outside every catch.
-        for base in (list, tuple, set, frozenset):
-            try:
-                rows = list(base.__iter__(value))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            return [_jsonable(v, depth + 1) for v in rows]
-        return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself — and a
-        # BaseException-shaped one sailed past even the Exception net.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 POST /api/assistant/ask.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, unknown="none")
 
 
 def _panel_id(raw) -> str:
     """Catalog row identity as text; ``""`` drops the row.
 
-    The ``jobs._task_id`` rule.  The strict ``_isa(pid, str)`` gate
-    silently wiped a numeric-id row (a hand-edited ``"id": 42`` — or a YAML /
-    plist loader swap, which loads hex/octal *already-int* and uncapped) from
-    every assistant answer at once: GET /api/assistant/catalog lost the Cmd+K
-    row, ``match_panels`` stopped matching its aliases, and a page turn on its
-    path lost the ``here`` context.  A renderable int coerces through the
-    ``str()`` probe; an over-cap leftover — whose ``str()`` raises the same
-    digit-cap ValueError ``json.dumps`` would — drops only its row.  bool
-    passes ``_isa(int)`` and must not become ``"True"``.
+    The ``jobs._task_id`` rule. The strict ``_isa(pid, str)`` gate silently
+    wiped a numeric-id row (a hand-edited ``"id": 42`` — or a YAML / plist
+    loader swap, which loads hex/octal *already-int* and uncapped) from every
+    assistant answer at once: GET /api/assistant/catalog lost the Cmd+K row,
+    ``match_panels`` stopped matching its aliases, and a page turn on its path
+    lost the ``here`` context. A renderable int coerces through the ``str()``
+    probe; an over-malformed cap — whose ``str()`` raises the same digit-cap
+    ValueError ``json.dumps`` would — drops only its row. bool passes
+    ``_isa(int)`` and must not become ``"True"``.
     """
     if _isa(raw, str):
         # ``_utf8_text`` now recovers genuine renderable storage behind a
-        # lying-str ``__class__`` (a numeric id claiming str used to wipe
-        # its row) and still drops plain junk to "" without a repr leak.
+        # lying-str ``__class__`` (a numeric id claiming str can otherwise
+        # wipe its row) and still drops plain junk to "" without a repr leak.
         return _utf8_text(raw).strip()
     # ``type``, not ``_isa``: only a real (final) bool takes the drop — an
-    # int-subclass id lying bool used to vanish its row at the wrong rank.
+    # int-subclass id lying bool can otherwise vanish its row at the wrong
+    # rank.
     if type(raw) is bool or not _isa(raw, int):
         return ""
     try:
         # int.__index__ first: an int-subclass ``__str__`` bomb that raised
         # anything but the digit-cap ValueError escaped the old bare str()
-        # here and 500'd POST /api/assistant/ask via suggest_panels' by-id
-        # map — inside the router's error fallback too.  The base coercion
-        # keeps the renderable value instead of dropping the row.
+        # here and would otherwise trigger HTTP 500 on POST /api/assistant/ask
+        # via suggest_panels' by-id map — inside the router's error fallback
+        # too. The base coercion keeps the renderable value instead of
+        # dropping the row.
         return str(int.__index__(raw))
     except _CONTROL_FLOW:
         raise
@@ -732,7 +351,7 @@ _PAGE_RE = _compile(_INTENTS.get("page"))
 _panel_word = _INTENTS.get("panel_word")
 # ``w is not None`` + _utf8_text, not bare str(): the parse_int hook maps an
 # over-cap number literal to None, and str(None) minted a "none" panel word
-# that blanked the literal query "none"; an *already-int* over-cap leftover
+# that blanked the literal query "none"; an *already-int* over-malformed cap
 # (a future loader swap) would ValueError the whole import.
 _PANEL_WORDS = tuple(
     text.lower() for w in _panel_word
@@ -744,20 +363,11 @@ PANELS: tuple[dict[str, Any], ...] = tuple(_load_list("assistant_panels.json"))
 def _panel_rows() -> list:
     """Real rows of the module catalog; a poisoned container answers ``[]``.
 
-    Every walk used to iterate ``PANELS`` bare.  ``suggest_panels`` runs one
-    of those walks *inside the router's own error fallback*, so a leftover
-    container whose ``__iter__`` raises, a lying ``__class__`` impostor that
-    rejects the unbound descriptor, or plain non-sequence junk (``None``, an
-    int) re-raised there with nothing above to catch it — a raw 500 on
-    POST /api/assistant/ask for every action at once.  The unbound base
-    iteration keeps the real rows of a subclass whose bound ``__iter__`` is
-    the bomb; junk shapes fail closed to an empty catalog, which every
-    caller's existing no-rows branch already handles.
-
     Both bases, real layout first-come: the old pick stopped at the
     *claimed* base, so a genuine list container whose ``__class__`` lied
     ``tuple`` was refused by the descriptor and the whole Cmd+K catalog
     wiped to ``[]`` at the wrong rank even though every row was walkable.
+    
     """
     rows = PANELS
     if not _isa(rows, (tuple, list)):
@@ -789,15 +399,16 @@ def normalize_locale(raw: str | None) -> str:
 
 
 def _title(panel: dict, locale: str) -> str:
-    # _dget, not bound ``.get``: a dict-subclass ``get`` bomb as the title
-    # map used to raise out of suggest_panels — inside the router's error
+    # _dget, not bound ``.get``: a dict-subclass ``get`` bomb as the title map
+    # can otherwise raise out of suggest_panels — inside the router's error
     # fallback too, which nothing above catches: a raw 500.
     raw_titles = _dget(panel, "title")
     titles = raw_titles if _isa(raw_titles, dict) else {}
     # _utf8_text with fallthrough, not one bare str(): an over-cap already-int
-    # title (>4300 digits — the int->str digit cap) used to ValueError out of
-    # catalog()/match_panels()/resolve_path(), which wiped the whole Cmd+K
-    # catalog to [] and silently degraded find/page turns to the generic brief.
+    # title (>4300 digits — the int->str digit cap) can otherwise ValueError
+    # out of catalog()/match_panels()/resolve_path(), which wiped the whole
+    # Cmd+K catalog to [] and silently degraded find/page turns to the generic
+    # brief.
     for candidate in (_dget(titles, locale), _dget(titles, "en"), _dget(panel, "id")):
         # ``is None`` + _truthy, not bare ``not candidate``: a subclass
         # truthiness bomb must skip the candidate, never raise.
@@ -830,10 +441,11 @@ def resolve_path(path: str | None, locale: str | None = None) -> dict | None:
     if raw != "/" and raw.endswith("/"):
         raw = raw.rstrip("/")
     hit = None
-    # _dget + the _utf8_text coercion, not bound ``.get`` and a raw ``==``:
-    # a dict-subclass ``get`` bomb or a str-subclass ``__eq__`` bomb on one
-    # row used to kill the page turn for *every* row at once.  _panel_rows,
-    # not bare PANELS: a poisoned container degrades to no rows, never a raise.
+    # _dget + the _utf8_text coercion, not bound ``.get`` and a raw ``==``: a
+    # dict-subclass ``get`` bomb or a str-subclass ``__eq__`` bomb on one row
+    # can otherwise kill the page turn for *every* row at once. _panel_rows,
+    # not bare PANELS: a poisoned container degrades to no rows, never a
+    # raise.
     rows = _panel_rows()
     for panel in rows:
         if not _isa(panel, dict):
@@ -856,7 +468,7 @@ def resolve_path(path: str | None, locale: str | None = None) -> dict | None:
                     break
     if hit is None:
         return None
-    # _panel_id, not an _isa(pid, str) gate: a numeric-id row used to
+    # _panel_id, not an _isa(pid, str) gate: a numeric-id row can otherwise
     # lose the page turn's ``here`` context even though its path matched.
     pid, pth = _panel_id(_dget(hit, "id")), _dget(hit, "path")
     if not pid or not _isa(pth, str):
@@ -877,10 +489,8 @@ def catalog(locale: str | None = None) -> list[dict]:
     for panel in _panel_rows():
         if not _isa(panel, dict):
             continue
-        # _panel_id, not an _isa(pid, str) gate: a numeric-id row used
-        # to vanish from the Cmd+K catalog (the numeric-YAML-ids rule).  The
-        # path stays a str gate — it is the SPA navigation target, and a
-        # non-string path is junk the palette cannot open.
+        # _panel_id, not an _isa(pid, str) gate: a numeric-id row can
+        # otherwise vanish from the Cmd+K catalog (the numeric-YAML-ids rule).
         pid = _panel_id(_dget(panel, "id"))
         path = _dget(panel, "path")
         # _list_rows, not a bare ``list.__iter__`` behind an _isa gate: a
@@ -897,17 +507,12 @@ def catalog(locale: str | None = None) -> list[dict]:
             "id": pid,
             # _utf8_text, not the raw value: a str-subclass path whose
             # ``__str__`` answers itself carried its bound ``encode`` bomb
-            # through the route's try into the final _jsonable and 500'd
-            # GET /api/assistant/catalog.
+            # through the route's try into the final _jsonable and would
+            # otherwise trigger HTTP 500 on GET /api/assistant/catalog.
             "path": path_text,
             "title": _title(panel, loc),
             # ``a is not None``: the parse_int hook maps an over-cap number
             # literal to None; a "None" alias must not start matching queries.
-            # _utf8_text, not bare str(): an over-cap *already-int* alias used
-            # to ValueError here and wipe the whole catalog to [] — drop just
-            # the unrenderable alias, like its inf float sibling.
-            # _list_rows: a subclass iterator bomb or a lying-``__class__``
-            # impostor drops nothing but itself.
             "aliases": [
                 text for a in aliases
                 if a is not None and (text := _utf8_text(a))
@@ -925,10 +530,8 @@ def _score_panel(panel: dict, needle: str, locale: str) -> int:
     raw_path = _dget(panel, "path")
     path = _utf8_text(raw_path).lower() if _isa(raw_path, str) else ""
     raw_aliases = _dget(panel, "aliases")
-    # _utf8_text, not bare str(): an over-cap already-int alias used to
+    # _utf8_text, not bare str(): an over-cap already-int alias can otherwise
     # ValueError out of match_panels() and turn every find into the brief.
-    # _list_rows: a lying-``__class__`` aliases cell used to reject the
-    # unbound ``list.__iter__`` the same way and degrade every find too.
     aliases = [
         text.lower() for a in _list_rows(raw_aliases)
         if a is not None and (text := _utf8_text(a))
@@ -967,7 +570,7 @@ def match_panels(query: str, locale: str | None = None, limit: int = 6) -> list[
     for panel in _panel_rows():
         if not _isa(panel, dict):
             continue
-        # _panel_id, not an _isa(pid, str) gate: a find used to skip a
+        # _panel_id, not an _isa(pid, str) gate: a find can otherwise skip a
         # numeric-id row even when the query hit its alias dead-on.
         pid, pth = _panel_id(_dget(panel, "id")), _dget(panel, "path")
         # The coerced text: a lying-``__class__`` path claiming str coerces
@@ -1029,9 +632,9 @@ def build_snapshot() -> dict:
     try:
         status = peek_status()
         # Unbound ``dict.__len__``, not the bare ``or`` truthiness: a
-        # dict-subclass ``__bool__`` bomb on the cached snapshot used to
-        # fall into this except and wipe every field even though the real
-        # rows were right there.  _dict_len, not the bare descriptor: a
+        # dict-subclass ``__bool__`` bomb on the cached snapshot can otherwise
+        # fall into this except and wipe every field even though the real rows
+        # were right there. _dict_len, not the bare descriptor: a
         # lying-``__class__`` peek result rejected the call into the same
         # except and skipped the full_status() retry the sane path still had.
         if not (_isa(status, dict) and _dict_len(status)):
@@ -1039,14 +642,14 @@ def build_snapshot() -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # BaseException too: a collector raising a BaseException-subclass
-        # bomb (a leftover watchdog/timeout shape) used to sail past the
-        # old net and out of both routes with nothing above to catch it.
+        # BaseException too: a collector raising a BaseException-subclass bomb
+        # (a malformed watchdog/timeout shape) can otherwise sail past the old
+        # net and out of both routes with nothing above to catch it.
         status = {}
     if not _isa(status, dict):
         status = {}
-    # _dget, not bound ``.get``: a dict-subclass ``get`` bomb used to raise
-    # out of here and wipe the whole snapshot to the minimal brief.
+    # _dget, not bound ``.get``: a dict-subclass ``get`` bomb can otherwise
+    # raise out of here and wipe the whole snapshot to the minimal brief.
     system = _dget(status, "system")
     system = system if _isa(system, dict) else {}
     counts = _dget(status, "counts")
@@ -1066,8 +669,8 @@ def build_snapshot() -> dict:
         problems.append({
             "name": name,
             "state": _dget(row, "state"),
-            # _utf8_text, not bare str(): a >4300-digit leftover detail used
-            # to ValueError here and lose the whole snapshot.
+            # _utf8_text, not bare str(): a >4300-digit malformed detail can
+            # otherwise ValueError here and lose the whole snapshot.
             "detail": _utf8_text(detail if detail is not None else "")[:80],
         })
     snap: dict[str, Any] = {
@@ -1076,8 +679,9 @@ def build_snapshot() -> dict:
         "mem_used_pct": _dget(system, "mem_used_pct"),
         "mem_total_gb": _dget(system, "mem_total_gb"),
         "disk_root_pct": _dget(system, "disk_pct"),
-        # _utf8_text, not a bare f-string: a >4300-digit leftover disk size
-        # used to ValueError the int->str here and lose the whole snapshot.
+        # _utf8_text, not a bare f-string: a >4300-digit malformed disk size
+        # can otherwise ValueError the int->str here and lose the whole
+        # snapshot.
         "disk_root": f"{_utf8_text(_dget(system, 'disk_used_gb'))}/{_utf8_text(_dget(system, 'disk_total_gb'))} GB",
         "uptime": _dget(system, "uptime"),
         "engine_up": _dget(status, "engine_up"),
@@ -1096,9 +700,9 @@ def build_snapshot() -> dict:
     if _isa(ollama, dict):
         # _dget / _truthy / list.__iter__, not bound ``.get`` and bare
         # truthiness: a dict-subclass ``get`` bomb on the status wrapper (or
-        # on one resident row) used to fall into the old blanket except and
-        # drop the whole ollama section even though the sane rows were right
-        # underneath — the ups/ollama settings rule.
+        # on one resident row) can otherwise fall into the old blanket except
+        # and drop the whole ollama section even though the sane rows were
+        # right underneath — the ups/ollama settings rule.
         raw_resident = _dget(ollama, "resident")
         rows = _list_rows(raw_resident)[:2]
         snap["ollama"] = {
@@ -1115,8 +719,8 @@ def build_snapshot() -> dict:
         raise
     except BaseException:
         ups = None
-    # Same rule: a ``get`` bomb on the ups wrapper used to drop the whole
-    # ups block, so the brief lost a real on-battery state.
+    # Same rule: a ``get`` bomb on the ups wrapper can otherwise drop the
+    # whole ups block, so the brief lost a real on-battery state.
     if _isa(ups, dict) and _truthy(_dget(ups, "present")):
         snap["ups"] = {
             "source": _dget(ups, "source"),
@@ -1137,8 +741,8 @@ def suggest_panels(snapshot: dict, locale: str) -> list[dict]:
     if _safe_int(_dget(counts, "down")) or _safe_int(_dget(counts, "warn")):
         wanted.extend(["services", "health", "logs"])
     # _exact_number, not a raw ``>=`` on the snapshot value: a float-subclass
-    # ``__ge__`` bomb used to raise out of this threshold on both passes of
-    # the turn and 500 POST /api/assistant/ask.
+    # ``__ge__`` bomb can otherwise raise out of this threshold on both passes
+    # of the turn and 500 POST /api/assistant/ask.
     disk = _exact_number(_dget(snapshot, "disk_root_pct"))
     if disk is not None and disk >= 85:
         wanted.append("main")
@@ -1149,26 +753,27 @@ def suggest_panels(snapshot: dict, locale: str) -> list[dict]:
     ups = _dget(snapshot, "ups")
     ups = ups if _isa(ups, dict) else {}
     # _utf8_text, not a bare set-membership on the raw value: an unhashable
-    # leftover source (a YAML ``source: [battery]`` list, or a dict) used to
-    # TypeError this ``in {...}`` — and the router's error fallback calls
-    # suggest_panels again with the same poisoned snapshot, so the raise
-    # escaped everything and 500'd POST /api/assistant/ask.  The probe
-    # coerces a bytes leftover to its text and drops junk shapes.
+    # malformed source (a YAML ``source: [battery]`` list, or a dict) can
+    # otherwise TypeError this ``in {...}`` — and the router's error fallback
+    # calls suggest_panels again with the same poisoned snapshot, so the raise
+    # escaped everything and would otherwise trigger HTTP 500 on POST
+    # /api/assistant/ask. The probe coerces a bytes stale entry to its text
+    # and drops junk shapes.
     if _utf8_text(_dget(ups, "source")) in {"battery", "ups"}:
         wanted.append("dashboard")
     if not wanted:
         wanted.extend(["dashboard", "health"])
     # _panel_id keys the map the same way catalog()/match_panels() gate rows,
     # and the emitted id is the coerced text — never the raw (possibly int)
-    # value, which _jsonable would null out past the digit cap.  _dget, not
-    # bound ``.get``: a dict-subclass ``get`` bomb on one row used to 500
-    # the whole turn from right here.  _isa, not bare isinstance: a row (or
-    # its id) whose ``__class__`` is a raising property blew the gate itself
-    # on both passes of the turn — a raw 500 from inside the router's own
-    # error fallback.  _panel_rows, not bare PANELS: this walk runs *inside
-    # the router's own error fallback*, so a poisoned container — an
-    # ``__iter__`` bomb, a lying-``__class__`` impostor, plain junk — used
-    # to re-raise here with nothing above to catch it: a raw 500 on
+    # value, which _jsonable would null out past the digit cap. _dget, not
+    # bound ``.get``: a dict-subclass ``get`` bomb on one row can otherwise
+    # trigger HTTP 500 the whole turn from right here. _isa, not bare
+    # isinstance: a row (or its id) whose ``__class__`` is a raising property
+    # blew the gate itself on both passes of the turn — a raw 500 from inside
+    # the router's own error fallback. _panel_rows, not bare PANELS: this walk
+    # runs *inside the router's own error fallback*, so a poisoned container —
+    # an ``__iter__`` bomb, a lying-``__class__`` impostor, plain junk — can
+    # otherwise re-raise here with nothing above to catch it: a raw 500 on
     # POST /api/assistant/ask for every action at once.
     by_id = {
         pid: panel
@@ -1185,9 +790,7 @@ def suggest_panels(snapshot: dict, locale: str) -> list[dict]:
         if panel is None or not _isa(path, str):
             continue
         # _utf8_text before the dedupe set: a str-subclass ``__hash__`` bomb
-        # used to raise out of this membership probe on both passes.  ``not
-        # text``: a lying-``__class__`` path coerces to "" now — drop the
-        # junk row, never leak its ``repr``.
+        # can otherwise raise out of this membership probe on both passes.
         text = _utf8_text(path)
         if not text or text in seen:
             continue
@@ -1197,14 +800,15 @@ def suggest_panels(snapshot: dict, locale: str) -> list[dict]:
 
 
 def _brief_cell(value, *, keep_zero: bool = False) -> str:
-    """One brief field as text.  A bare f-string used to ValueError on a
-    >4300-digit leftover int (CPython's int->str digit cap) — inside the
-    router's own error fallback, which is a guaranteed 500."""
+    """One brief field as text. A bare f-string can otherwise ValueError on a
+    >4300-digit malformed int (CPython's int->str digit cap) — inside the
+    router's own error fallback, which is a guaranteed 500.
+    """
     if value is None:
         return "—"
     # _truthy, not bare ``not value``: an int-subclass ``__bool__`` bomb as
-    # the load cell used to raise here — inside the router's error fallback
-    # too, which nothing above catches: a raw 500.
+    # the load cell can otherwise raise here — inside the router's error
+    # fallback too, which nothing above catches: a raw 500.
     if not keep_zero and not _truthy(value):
         return "—"
     return _utf8_text(value) or "—"
@@ -1218,11 +822,11 @@ def fallback_brief(snapshot: dict, locale: str | None = None) -> str:
     # ``.get``, _truthy instead of bare truthiness.
     counts = _dget(snapshot, "counts")
     counts = counts if _isa(counts, dict) else {}
-    # _truthy: an int-subclass ``__bool__`` bomb as engine_up used to raise
-    # out of this conditional on both passes of the turn.
+    # _truthy: an int-subclass ``__bool__`` bomb as engine_up can otherwise
+    # raise out of this conditional on both passes of the turn.
     engine = "on" if _truthy(_dget(snapshot, "engine_up")) else "off"
     raw_problems = _dget(snapshot, "problems")
-    # _list_rows: a lying-``__class__`` problems cell used to reject the
+    # _list_rows: a lying-``__class__`` problems cell can otherwise reject the
     # unbound ``list.__iter__`` right here — inside the router's own error
     # fallback, where the re-raise is a guaranteed 500.
     problems = [p for p in _list_rows(raw_problems) if _isa(p, dict)]
@@ -1249,11 +853,11 @@ def _pick_model() -> str | None:
     from hub import ollama_svc
 
     snap = ollama_svc.status()
-    # _dget / _truthy / list.__iter__, not bound ``.get`` and bare
-    # truthiness: a dict-subclass ``get`` bomb on the status wrapper used to
-    # raise into _run_llm's blanket except and silently skip the model the
-    # sane data underneath still named — every turn fell to the template
-    # brief while the daemon was up.
+    # _dget / _truthy / list.__iter__, not bound ``.get`` and bare truthiness:
+    # a dict-subclass ``get`` bomb on the status wrapper can otherwise raise
+    # into _run_llm's blanket except and silently skip the model the sane data
+    # underneath still named — every turn fell to the template brief while the
+    # daemon was up.
     if not _isa(snap, dict) or not _truthy(_dget(snap, "reachable")):
         return None
     # /api/tags lists capabilities; /api/ps does not.  An embedding-only
@@ -1276,8 +880,8 @@ def _pick_model() -> str | None:
             if not _isa(row, dict):
                 continue
             name = _dget(row, "name")
-            # _utf8_text, not bare str(): an over-cap already-int name used
-            # to ValueError here and skip the sane sibling rows too.
+            # _utf8_text, not bare str(): an over-cap already-int name can
+            # otherwise ValueError here and skip the sane sibling rows too.
             text = _utf8_text(name if name is not None else "").strip()
             if text and text not in no_chat:
                 return text
@@ -1291,10 +895,10 @@ def _lang_name(locale: str) -> str:
 def _system_prompt(snapshot: dict, locale: str) -> str:
     loc = normalize_locale(locale)
     # _dget + _utf8_text, not bound ``.get`` and a raw subscript: a
-    # dict-subclass ``get`` bomb on one catalog row used to raise into
+    # dict-subclass ``get`` bomb on one catalog row can otherwise raise into
     # _run_llm's blanket except — one poisoned row wiped the model's answer
-    # for every turn.  Junk drops the row, never the prompt.  _panel_rows,
-    # not bare PANELS: a poisoned container drops the page list, not the turn.
+    # for every turn. Junk drops the row, never the prompt. _panel_rows, not
+    # bare PANELS: a poisoned container drops the page list, not the turn.
     pages = ", ".join(
         f"{_title(p, loc)} {_utf8_text(pth)}"
         for p in _panel_rows()
@@ -1308,7 +912,8 @@ def _system_prompt(snapshot: dict, locale: str) -> str:
             allow_nan=False,
         )
     except (TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested snapshot after _jsonable is not ValueError.
+        # RecursionError: malformed nested snapshot after _jsonable is not
+        # ValueError.
         snap_json = "{}"
     return (
         f"You are ServerHub's local assistant on this Mac. Answer in {_lang_name(loc)}. "
@@ -1385,19 +990,19 @@ def _run_llm(user_text: str, locale: str, snapshot: dict, history: list[dict] | 
         raise
     except BaseException:
         # BaseException too: a chat/status seam raising a BaseException
-        # subclass used to sail past the old net and drop the whole turn
+        # subclass can otherwise sail past the old net and drop the whole turn
         # raw instead of degrading to the template brief.
         return {}
-    # _isa, not bare isinstance: this gate runs *outside* the try above, so
-    # a chat result whose ``__class__`` is a raising property used to drop
+    # _isa, not bare isinstance: this gate runs *outside* the try above, so a
+    # chat result whose ``__class__`` is a raising property can otherwise drop
     # the whole turn to the router's rebuilt fallback.
     if not _isa(result, dict):
         return {}
     # _dget + _reply_text, not bound ``.get`` and a bare ``or``: everything
     # below runs *outside* the try above, so a dict-subclass ``get`` bomb on
-    # the chat result (or a content ``__bool__`` bomb) used to raise out of
-    # here and drop the whole turn to the router's rebuilt fallback, losing
-    # the answer this call already had.  _reply_text keeps the earlier fixes
+    # the chat result (or a content ``__bool__`` bomb) can otherwise raise out
+    # of here and drop the whole turn to the router's rebuilt fallback, losing
+    # the answer this call already had. _reply_text keeps the earlier fixes
     # too: bytes content decodes instead of answering its repr, and an
     # over-cap already-int drops the cell, never the turn.
     text = _reply_text(_dget(result, "content")).strip() or _reply_text(_dget(result, "thinking")).strip()
@@ -1405,9 +1010,9 @@ def _run_llm(user_text: str, locale: str, snapshot: dict, history: list[dict] | 
         return {}
     picked = _dget(result, "model")
     # The coerced text, not the raw gated value: a lying-``__class__`` model
-    # cell claiming str used to pass the gate raw and render its ``repr`` —
-    # a memory address — in the response.  Junk coerces to "" and falls back
-    # to the model this call actually picked.
+    # cell claiming str can otherwise pass the gate raw and render its
+    # ``repr`` — a memory address — in the response. Junk coerces to "" and
+    # falls back to the model this call actually picked.
     picked_text = _utf8_text(picked) if _isa(picked, str) else ""
     return {
         "text": text,

@@ -23,17 +23,18 @@ from hub.errors import api_error, exc_detail, soft_fail
 from hub.host_address import host_ip, url_host
 from hub.paths import DOCKER, user_home
 from hub.util import cached_snapshot, fan_out, read_bytes_capped, run_capped, sh, strftime_now, tail_file_lines
+from hub import _safe
 
-#: Real control flow must keep propagating even through the bomb guards
-#: (the modules12/jobs13 convention): swallowing a Ctrl-C or an interpreter
+#: Real control flow must keep propagating even through the bomb guards (the
+#: modules12/jobs13 convention): swallowing a Ctrl-C or an interpreter
 #: shutdown to save one JSON field would turn the sanitizer into a hang.
-#: Everything else BaseException-shaped that a leftover raises out of its
-#: own hooks is a bomb like any other — the apps12 sweep sealed the rc/shape
-#: family, but every guard in this module stopped at ``except Exception``,
-#: so a leftover whose hooks raise a *BaseException* subclass (the
-#: watchdog/timeout shape the modules12/logs12/jobs13 sweeps sealed on
-#: their own surfaces) sailed past every catch at once and 500'd the four
-#: Apps managed routes raw.
+#: Everything else BaseException-shaped that a malformed raises out of its own
+#: hooks is a bomb like any other — the apps12 sweep sealed the rc/shape
+#: family, but every guard in this module stopped at ``except Exception``, so
+#: a malformed whose hooks raise a *BaseException* subclass (the
+#: watchdog/timeout shape the modules12/logs12/jobs13 sweeps sealed on their
+#: own surfaces) sailed past every catch at once and would otherwise trigger
+#: HTTP 500 on the four Apps managed routes raw.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>`` and the function /
@@ -42,77 +43,16 @@ _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 #: ``_utf8_text`` / ``_field_text`` are scrubbed with it; real str/bytes
 #: storage is data — a docker log line may legitimately contain the pattern —
 #: and stays verbatim.
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a cross-module leftover whose ``__class__`` is a *raising
-    property* detonated the bare type gates themselves — planted as an
-    autostart-toggle / ``vm_action`` / uninstall result it blew
-    ``_safe_payload``'s dict gate (a raw 500 on POST /api/apps/managed/action
-    one line past the apps8 seam), planted as a ``config.override`` return or
-    override *value* it raised out of ``_launchd_apps`` (a 500 on
-    GET /api/apps/managed/detail?id=launchd:* and a wiped launchd section),
-    and planted as a listing row it raised out of ``_clean_rows`` and wiped
-    the row's whole section from GET /api/apps/managed.  A real subclass
-    still matches through the C-level type check; only a value that cannot
-    answer what it is takes the non-matching branch (the docker_cli /
-    storage_svc rule).
-
-    ``except BaseException``: the apps8 guard stopped at ``Exception``, so a
-    leftover whose ``__class__`` property raises a *BaseException* subclass
-    sailed past this catch — the gate every sanitizer arm in this module
-    stands on — and past every sibling ``except Exception`` up the stack
-    (``_collect`` included), a raw 500 on all four Apps managed routes.
-    Only genuine control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value):
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500.
-
-    Both bases are tried, real layout first-come (the jobs13/modules12
-    decode rule): the old arm picked the base off the *claimed*
-    ``__class__`` (``bytes if _isa(value, bytes)``), so a genuine
-    ``bytearray`` whose ``__class__`` lied ``bytes`` was handed to
-    ``bytes.decode``, rejected by the descriptor, and its perfectly
-    decodable content fell through to the ``str()`` scrub — a
-    ``bytearray(b'…')`` repr in a ports/name field instead of the honest
-    text.  Returns ``None`` for a total impostor (real type is neither
-    base); the caller degrades it like any other junk leftover.
-    """
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return None
+_decode_bytes = _safe.decode_bytes_or_none
 
 
 def _jsonable_safe(value):
-    """``docker_cli._jsonable``, fenced: its own guards stop at ``Exception``.
-
-    The launder is another module's funnel and every net inside it is
-    Exception-shaped, so one nested leftover whose hooks raise a
-    *BaseException* subclass detonated the launder itself — out of
-    ``_clean_rows`` (wiping a whole inventory section via _collect's
-    fallback) and out of ``_safe_payload`` (a raw 500 on the detail, logs
-    and action routes *after* the work had already run).  A bombed value
-    reads as unlaunderable (``None``); the caller degrades it at its own
-    rank — a listing row costs itself, a payload falls to the per-field
-    salvage in ``_safe_payload``.
-    """
+    """``docker_cli._jsonable``, fenced: its own guards stop at ``Exception``."""
     try:
         return _jsonable(value)
     except _CONTROL_FLOW:
@@ -121,46 +61,22 @@ def _jsonable_safe(value):
         return None
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` probes; a bomb reads as failure.
-
-    ``actions.run_action`` is another module's return, and an rc-*subclass*
-    whose ``__eq__`` raises used to detonate the bare ``rc == 0`` probe —
-    the apps8 seam absorbed it into a bare ``ok: false``, but the action's
-    own output text was lost with it.  ``-255`` is no honest exit status,
-    so a bomb keeps the failure branch (the storage_svc/ups_svc rule).
-
-    ``except BaseException``: the bare ``isinstance`` gates inside the try
-    read a raising ``__class__`` property, and an rc whose property raises
-    a *BaseException* subclass sailed past the apps11/apps12 catch — out
-    of ``_run_capped_pair`` (no outer net) and past ``_compose_cmd``'s
-    Exception-only seam, a raw 500 on the compose logs and action routes.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def _user_home() -> Path | None:
     """``paths.user_home``, fenced: this module does not own the provider.
 
     ``user_home`` names only the typed ``Path.home()`` failures (OSError /
-    RuntimeError / ValueError), so a leftover provider raising anything
-    else — a *BaseException* subclass included — sailed through the bare
-    reads in ``_native_detail`` and ``_native_logs``, where no seam stands
-    behind ``detail()`` / ``logs()``: a raw 500 on
-    GET /api/apps/managed/detail?id=native:* and
-    GET /api/apps/managed/logs?id=native:* (the host-ip provider twin).
-    ``type``-based gate on the answer: a junk home that is not really a
-    Path would detonate the bare ``home / "…"`` joins one line later.
-    Every caller already owns the ``None`` degrade.
+    RuntimeError / ValueError), so a malformed provider raising anything else
+    — a *BaseException* subclass included — sailed through the bare reads in
+    ``_native_detail`` and ``_native_logs``, where no seam stands behind
+    ``detail()`` / ``logs()``: a raw 500 on GET
+    /api/apps/managed/detail?id=native:* and GET
+    /api/apps/managed/logs?id=native:* (the host-ip provider twin).
+    ``type``-based gate on the answer: a junk home that is not really a Path
+    would detonate the bare ``home / "…"`` joins one line later. Every caller
+    already owns the ``None`` degrade.
     """
     try:
         home = user_home()
@@ -172,23 +88,23 @@ def _user_home() -> Path | None:
 
 
 def _default_services_root() -> Path:
-    """Services tree under ``~/Services``.  ``Path.home()`` leftover must not 500 import."""
+    """Services tree under ``~/Services``. ``Path.home()`` stale must not 500 import."""
     home = _user_home()
     return (home / "Services") if home is not None else Path("/var/empty/serverhub-services")
 
 
 SERVICES_ROOT = _default_services_root()
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/apps/managed.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/apps/managed.
 _PLIST_CAP = 256 * 1024
 
 
 def _plist_dict(path: Path) -> dict | None:
     try:
-        # read_bytes_capped, not a bare open(): a plain open of a leftover FIFO
-        # occupying ``*.plist`` parks until a writer appears, which hung
-        # GET /api/apps/managed (and detail/logs via _launchd_apps) forever.
-        # The capped reader opens O_NONBLOCK, refuses non-regular files with
-        # the OSError this except already turns into "no plist", and keeps the
+        # read_bytes_capped, not a bare open(): a plain open of a stale FIFO
+        # occupying ``*.plist`` parks until a writer appears, which hung GET
+        # /api/apps/managed (and detail/logs via _launchd_apps) forever. The
+        # capped reader opens O_NONBLOCK, refuses non-regular files with the
+        # OSError this except already turns into "no plist", and keeps the
         # oversize cap as OSError(EFBIG).
         raw = read_bytes_capped(path, _PLIST_CAP)
     except OSError:
@@ -202,143 +118,17 @@ def _plist_dict(path: Path) -> dict | None:
     return data if _isa(data, dict) else None
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    # _isa + unbound decode: a ``__class__``-property bomb used to detonate
-    # the bytes gate itself, and a bytes-subclass ``.decode`` bomb rode the
-    # old bound call (planted as an override value it raised out of
-    # ``_launchd_apps`` — a 500 on the launchd detail route and a wiped
-    # launchd section).  ``_decode_bytes`` answers ``None`` for a *lying*
-    # ``__class__`` (claims bytes, is not): the value falls to the scrub
-    # below like any other junk leftover (docker_cli twin).
-    if _isa(value, (bytes, bytearray)):
-        decoded = _decode_bytes(value)
-        if decoded is not None:
-            return decoded
-    # Real layout, not the claimed one: ``type(value)`` never consults a
-    # lying ``__class__`` property, so the coercion probes below cannot be
-    # steered.  Genuine str storage (subclasses included) is *data* and
-    # skips the probe and the belt.
-    real_str = issubclass(type(value), str)
-    if not real_str:
-        # Only a type that renders *itself* may coerce.  This free-text arm
-        # ran ``str()`` on any leftover shape, and for a type that never
-        # overrode ``__str__``/``__repr__`` the answer is the default
-        # ``object.__repr__`` — ``<X object at 0x7f...>``, a raw heap
-        # address — which a junk config-override field (name/port/group/url)
-        # carried verbatim onto GET /api/apps/managed and its launchd
-        # detail, and a junk cloudflared ``active_tunnel`` carried into the
-        # native detail's status text (the audit14/modules14 slot-probe
-        # rule, sealed on those surfaces but never here).  The probe reads
-        # the slots off the real type, so a flickering ``__class__``
-        # property cannot swap them out and no instance hook ever runs.
-        try:
-            cls = type(value)
-            if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A ``__str__`` bomb raising a *BaseException* subclass used to
-        # sail past the ``except Exception`` here and 500 the Apps routes
-        # at value, field and status-text rank.
-        return ""
-    if not real_str and _ADDR_REPR_RE.search(text):
-        # Belt for what the slot probe cannot see: a function / bound-method
-        # leftover (a C-level ``__repr__`` override) and a custom ``__str__``
-        # whose *rendering* embeds a default repr still answered an address.
-        # Only this coercion arm is scrubbed — real str/bytes storage above
-        # is data and stays verbatim.
-        return ""
-    # Unbound base encode — ``str()`` of a str subclass whose ``__str__``
-    # returns self keeps the subclass, so a bound ``.encode`` bomb could
-    # still fire here (the modules5 unbound convention, like docker_cli).
-    try:
-        return str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A lying-``__class__`` str impostor reaches here as a non-str; junk.
-        return ""
+_utf8_text = _safe.as_text
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a dict-subclass ``.get`` bomb cannot 500.
-
-    The ups_svc convention: ``_isa(x, dict)`` passes an odd subclass
-    whose ``get`` raises, and one such ``list_containers()`` /
-    ``list_all_vms()`` payload used to raise out of ``_container_rows`` /
-    ``_vm_detail`` and 500 the Apps detail, logs and autostart-action
-    routes.  ``dict.get`` reads the real storage underneath the override,
-    so a subclass that only poisoned its method keeps its sane data.
-
-    _isa, not a bare isinstance: a mapping whose ``__class__`` is a raising
-    property used to detonate the gate itself.  The try around the unbound
-    read: even ``dict.get`` runs the *stored keys'* own ``__eq__`` during
-    the hash probe, so a leftover str-subclass key whose hash shadows the
-    real key (a hash-war ``name``/``port`` in a torn services.yaml
-    override) used to raise out of ``_launchd_apps`` — a 500 on the
-    launchd detail route and a wiped launchd section.  Only the shadowed
-    field degrades to its default (the storage_svc rule).
-
-    ``except BaseException``: a shadow key whose ``__eq__`` raises a
-    *BaseException* subclass sailed past the apps9 catch and up through
-    every Exception-only seam above it — the same hash-probe detonation,
-    one exception rank over.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (jobs).
-
-    ``except BaseException``: a ``__bool__`` bomb raising a *BaseException*
-    subclass (an engine-probe leftover riding into ``inventory``'s
-    ``engine_up`` flag, a toggle result's ``ok``) sailed past the old
-    catch — a raw 500 on GET /api/apps/managed itself.
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _run_capped_pair(argv, *, cwd, timeout, env, cap):
-    """``run_capped``'s ``(rc, text)``, fail-closed for a leftover shape.
-
-    ``_compose_cmd`` unpacked the return bare and probed the rc bare
-    (``rc == -1`` / ``rc != 0`` / ``rc == 0``): a leftover 3-tuple blew the
-    unpack with ValueError and an rc-subclass whose ``__eq__``/``__ne__``
-    raises detonated the probes — the try around the runner absorbed both
-    into ``ok: false``, but the compose output already in hand was folded
-    into the bomb's own message with it (the apps11 ``run_action`` story,
-    one seam over).  A *raising* run_capped still propagates to the
-    caller's except and keeps its honest failure text; only a junk shape
-    reads as the ``-255`` no-exit-status failure with no output (the
-    ``_sh_triple`` convention).
-    """
+    """``run_capped``'s ``(rc, text)``, fail-closed for a malformed shape."""
     ret = run_capped(argv, cwd=cwd, timeout=timeout, env=env, cap=cap)
     # ``except BaseException``: a sequence subclass whose ``__iter__``
     # raises a *BaseException* subclass blew the unpack past the apps12
@@ -352,24 +142,12 @@ def _run_capped_pair(argv, *, cwd, timeout, env, cap):
     return _rc_int(rc), msg
 
 
-def _sh_triple(argv, timeout):
-    """``sh()``'s ``(rc, out, err)``, fail-closed for a leftover shape.
-
-    The launchctl-print branch of ``_native_logs`` unpacked the return
-    bare: a leftover 2-tuple blew the unpack with ValueError and a
-    sequence-subclass whose ``__iter__`` raises detonated it outright —
-    both raw 500s on GET /api/apps/managed/logs?id=native:* where a
-    *raising* spawn already degrades to "no logs".  ``-255`` is no honest
-    exit status (the _rc_int convention), so junk reads as failure.
-
-    ``except BaseException``: a sequence subclass whose ``__iter__`` raises
-    a *BaseException* subclass blew the unpack past the apps11 catch — a
-    raw 500 on GET /api/apps/managed/logs?id=native:* with no seam behind.
-    """
+def _sh_triple(argv, timeout) -> tuple:
+    """Run ``sh(argv, timeout=timeout)`` and return ``(rc, out, err)``, or failure."""
     try:
         rc, out, err = sh(argv, timeout=timeout)
         return rc, out, err
-    except _CONTROL_FLOW:
+    except _safe.CONTROL_FLOW:
         raise
     except BaseException:
         return -255, "", ""
@@ -379,23 +157,12 @@ def _clean_rows(raw) -> list[dict]:
     """Laundered dict rows from another service's list payload.
 
     ``_jsonable`` copies a dict subclass through the C-level storage and
-    scrubs every nested value, so a leftover ``.get``/``items``/``__bool__``
-    /``__eq__`` bomb — or a >4300-digit int, a lone surrogate, raw bytes —
-    in one row cannot raise out of the loops (or Starlette's encoder)
-    downstream.  ``list.__iter__`` walks the real storage of a list
-    subclass whose own ``__iter__`` raises (the modules convention).  A
-    row that is not a dict at all costs itself, never its siblings.
-
-    _isa on the list gate and on every row gate: a listing (or one row)
-    whose ``__class__`` is a *raising property* used to detonate the bare
-    isinstance itself — one poisoned row raised out of this loop and wiped
-    its whole section (docker / native / vm) from GET /api/apps/managed via
-    _collect's fallback, exactly the row-wipe this launderer exists to stop.
-
-    ``_jsonable_safe``, not a bare ``_jsonable``: the launder's own nets
-    stop at ``Exception``, so one nested value whose hooks raise a
-    *BaseException* subclass detonated the launder itself and wiped the
-    row's whole section the same way.  The bombed row costs itself only.
+    scrubs every nested value, so a malformed ``.get``/``items``/``__bool__``
+    /``__eq__`` bomb — or a >4300-digit int, a lone surrogate, raw bytes — in
+    one row cannot raise out of the loops (or Starlette's encoder) downstream.
+    ``list.__iter__`` walks the real storage of a list subclass whose own
+    ``__iter__`` raises (the modules convention). A row that is not a dict at
+    all costs itself, never its siblings.
     """
     if not _isa(raw, list):
         return []
@@ -407,62 +174,20 @@ def _clean_rows(raw) -> list[dict]:
     return out
 
 
-def _as_text(value) -> str:
-    # _isa on every gate: a ``__class__``-property bomb used to detonate the
-    # first isinstance below.  Unbound decode: a bytes-subclass ``.decode``
-    # bomb rode the old bound call; a lying ``__class__`` (claims bytes, is
-    # not) reads as ``None`` from the both-bases decode and falls to the
-    # str() scrub.
-    if _isa(value, (bytes, bytearray)):
-        decoded = _decode_bytes(value)
-        if decoded is not None:
-            return decoded
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, float):
-        # Base coercion to an exact float first: a float-subclass ``__ne__``
-        # bomb used to detonate the bare ``value != value`` NaN probe.
-        try:
-            probe = float.__float__(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # A *lying* ``__class__`` steered honest storage into this arm
-            # and the descriptor's refusal used to throw it away as "" (the
-            # files16/notify13 wrong-rank shape): a genuine int port whose
-            # ``__class__`` lied float rendered empty although its real
-            # layout answers.  Fall through to the scrub, which coerces off
-            # the real type.
-            probe = None
-        if probe is not None and (probe != probe or probe in (float("inf"), float("-inf"))):
-            return ""
-    if value is None:
-        return ""
-    try:
-        # RecursionError on leftover ``str(e)`` is handled inside ``_utf8_text``.
-        # Calling ``str(value)`` here used to skip that and return "".
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_as_text = _safe.as_text_finite
 
 
 def _field_text(value, fallback: str = "") -> str:
-    """JSON-safe leftover YAML field (``.inf`` / dates / ``!!binary`` / ``!!set`` / ``\\ud800``).
-
-    _isa on every rank gate: an override value whose ``__class__`` is a
-    raising property used to detonate the *first* isinstance below — a raw
-    500 on GET /api/apps/managed/detail?id=launchd:* and a wiped launchd
-    section, one step ahead of every scrub this helper carries.  A lying
-    ``__class__`` bool impostor reads as junk (fallback), not as a value.
+    """JSON-safe malformed YAML field (``.inf`` / dates / ``!!binary`` / ``!!set`` /
+    ``\\ud800``).
     """
     if value is None or _isa(value, bool):
         return fallback
     if _isa(value, float):
-        # Base coercion to an exact float first: a float-subclass ``__eq__``
-        # / ``__ne__`` bomb (a poisoned override ``port``) used to detonate
-        # the bare NaN/inf probes below (the docker_cli._jsonable rule).
+        # Base coercion to an exact float first: a float-subclass ``__eq__`` /
+        # ``__ne__`` bomb (a poisoned override ``port``) can otherwise
+        # detonate the bare NaN/inf probes below (the docker_cli._jsonable
+        # rule).
         try:
             probe = float.__float__(value)
         except _CONTROL_FLOW:
@@ -481,11 +206,11 @@ def _field_text(value, fallback: str = "") -> str:
                 return fallback
             return str(probe)
     if _isa(value, int):
-        # A YAML hex/octal leftover dodges the int(str) digit cap, so an
+        # A YAML hex/octal malformed dodges the int(str) digit cap, so an
         # override ``port: 0xfff…`` arrives as a >4300-digit int whose str()
-        # is ValueError — it used to escape this helper and 500
-        # GET /api/apps/managed/detail (and cost inventory whole sections).
-        # int.__index__ first: an int-subclass ``__str__`` bomb used to
+        # is ValueError — it can otherwise escape this helper and 500 GET
+        # /api/apps/managed/detail (and cost inventory whole sections).
+        # int.__index__ first: an int-subclass ``__str__`` bomb can otherwise
         # raise past the ValueError catch the digit cap already has.
         try:
             coerced = int.__index__(value)
@@ -505,15 +230,15 @@ def _field_text(value, fallback: str = "") -> str:
                 return fallback
     if _isa(value, str) and issubclass(type(value), str):
         # The real-layout check keeps the wrong-rank door shut both ways: a
-        # genuine container claiming str used to render its repr blob here,
-        # and a junk object claiming str rode ``_utf8_text``'s old bare
-        # ``str()`` out as its ``object.__repr__`` heap address.  Liars fall
+        # genuine container claiming str can otherwise render its repr blob
+        # here, and a junk object claiming str rode ``_utf8_text``'s old bare
+        # ``str()`` out as its ``object.__repr__`` heap address. Liars fall
         # through to the arm (or the scrubbed coercion) their real storage
         # answers.
         return _utf8_text(value)
     if _isa(value, (bytes, bytearray)):
         # Unbound both-bases decode: a bytes-subclass ``.decode`` bomb in an
-        # override field used to fire the old bound call; a lying
+        # override field can otherwise fire the old bound call; a lying
         # ``__class__`` reads as ``None`` and falls through to the arm the
         # real storage matches.
         decoded = _decode_bytes(value)
@@ -554,25 +279,13 @@ def _optional_text(value) -> str | None:
     return text or None
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
-def _is_file(path: Path) -> bool:
-    try:
-        return path.is_file()
-    except OSError:
-        return False
+_is_file = _safe.safe_is_file
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
 def _scrub_utf8(value, depth: int = 0):
@@ -598,19 +311,7 @@ def _scrub_utf8(value, depth: int = 0):
 
 
 def _salvage_dict(payload) -> dict | None:
-    """Per-field salvage when one BaseException-shaped bomb blows the launder.
-
-    ``_jsonable`` walks the whole payload eagerly and its own nets stop at
-    ``Exception``, so one nested leftover whose hooks raise a
-    *BaseException* subclass used to cost the entire response — a raw 500
-    on the detail, logs and action routes after the work had already run,
-    even though every sibling field was sane.  Read each top-level entry
-    off the real dict storage and launder it alone: the bombed field
-    degrades to ``null``, its siblings keep answering.  ``dict.items``
-    itself rejects a lying-``__class__`` impostor (real type is not a
-    dict) with a TypeError — ``None`` keeps the old unlaunderable-shape
-    contract for the caller.
-    """
+    """Per-field salvage when one BaseException-shaped bomb blows the launder."""
     try:
         items = list(dict.items(payload))
     except _CONTROL_FLOW:
@@ -625,28 +326,15 @@ def _salvage_dict(payload) -> dict | None:
             raise
         except BaseException:
             continue
-        # _utf8_text never raises (post-widening) and answers an exact str,
-        # so inserting the key cannot dispatch into a leftover __hash__/__eq__.
+        # _utf8_text never raises (post-widening) and answers an exact str, so
+        # inserting the key cannot dispatch into a malformed __hash__/__eq__.
         out[_utf8_text(k)] = _jsonable_safe(v)
     return out
 
 
 def _safe_payload(payload):
-    """Starlette encodes with allow_nan=False; leftover inf/bytes/dates/``\\ud800`` 500 the Apps page.
-
-    _isa, not a bare isinstance: an action result whose ``__class__`` is a
-    raising property used to detonate this very gate — a raw 500 on
-    POST /api/apps/managed/action one line past the apps8 collaborator
-    seam, after the action had already run.  A payload that cannot be
-    laundered into a dict (a lying-``__class__`` dict impostor drops out of
-    ``_jsonable``'s ``dict()`` copy) is handed back as-is: ``action()`` /
-    ``_native_logs`` own the answer for an unusable shape.
-
-    ``_jsonable_safe`` + ``_salvage_dict``: a genuine dict whose one nested
-    value raises a *BaseException* subclass out of the Exception-guarded
-    launder used to 500 the route raw; now the bombed field costs itself
-    (``null``) and the siblings render.  Only a real impostor still takes
-    the hand-back-as-is branch.
+    """Starlette encodes with allow_nan=False; malformed inf/bytes/dates/``\\ud800``
+    500 the Apps page.
     """
     if not _isa(payload, dict):
         return payload
@@ -663,33 +351,12 @@ _INV_TTL = 22.0
 
 
 def invalidate_inventory() -> None:
-    """Drop the app inventory snapshot so the next read reflects a change.
-
-    Public because the app store installs and uninstalls without going through
-    :func:`action`, and it has to be able to say "this list is stale now".  It
-    used to reach in and assign ``_inv_cache["t"] = 0`` from native_catalog,
-    wrapped in ``except Exception: pass`` -- so renaming this cache would have
-    turned invalidation into a silent no-op and left an uninstalled app showing
-    as installed.  The cache now lives inside the ``cached_snapshot`` decorator,
-    which is another reason to go through this function rather than the dict.
-    """
+    """Drop the app inventory snapshot so the next read reflects a change."""
     inventory.invalidate()
 
 
 def _host_ip() -> str:
-    """``host_address.host_ip``, fenced: this module does not own the provider.
-
-    ``host_address``'s own nets stop at ``except Exception``, so a leftover
-    riding its config seam (``cfg()``) that raises a *BaseException*
-    subclass sailed out of ``host_ip()`` raw — and ``_docker_detail`` /
-    ``_native_detail`` / ``_vm_detail`` read this helper bare with no seam
-    behind ``detail()``: a raw 500 on GET /api/apps/managed/detail for all
-    three kinds, where the inventory's ``_collect`` fallback already
-    absorbed the same bomb.  ``_as_text`` on the answer: a junk *return*
-    (a ``__str__`` bomb, a default-repr object) used to ride the bare
-    f-string URL builders as its heap-address repr.  An unusable provider
-    costs the address fields only, never the route.
-    """
+    """``host_address.host_ip``, fenced: this module does not own the provider."""
     try:
         value = host_ip()
     except _CONTROL_FLOW:
@@ -706,8 +373,8 @@ def _docker_stacks() -> list[dict]:
     try:
         from hub import containers_svc
         # _clean_rows: one hostile row (subclass ``.get``/``__bool__`` bomb,
-        # huge int, surrogate) used to raise out of this loop and cost the
-        # whole docker section of the Apps page via _collect's fallback.
+        # huge int, surrogate) can otherwise raise out of this loop and cost
+        # the whole docker section of the Apps page via _collect's fallback.
         stacks = _clean_rows(containers_svc.list_stacks())
     except _CONTROL_FLOW:
         raise
@@ -919,10 +586,10 @@ def _compose_cmd(compose_path: str, *args: str, timeout: int = 180) -> dict:
     if not _exists(p):
         return soft_fail("compose.file_missing", path=str(p))
     try:
-        # _run_capped_pair, not a bare unpack: a leftover runner shape (a
-        # wrong-arity tuple, an rc-subclass ``__eq__``/``__ne__`` bomb) used
-        # to detonate the unpack or the rc probes below — absorbed by this
-        # try into ``ok: false``, but with the compose output text lost.
+        # _run_capped_pair, not a bare unpack: a malformed runner shape (a
+        # wrong-arity tuple, an rc-subclass ``__eq__``/``__ne__`` bomb) can
+        # otherwise detonate the unpack or the rc probes below — absorbed by
+        # this try into ``ok: false``, but with the compose output text lost.
         rc, msg = _run_capped_pair(
             [DOCKER, "compose", "-f", str(p), *args],
             cwd=str(p.parent),
@@ -934,34 +601,34 @@ def _compose_cmd(compose_path: str, *args: str, timeout: int = 180) -> dict:
         unreachable = looks_engine_down(text) or (
             # The DOCKER binary vanished between the _exists() gate above and
             # this spawn: run_capped's exact ``(-1, "not found")`` sentinel,
-            # which used to fall through as an uncoded ``ok: false`` the SPA
-            # cannot translate.  The sentinel is any FileNotFoundError spawn
-            # — a stack directory (the compose cwd) deleted between the
-            # _exists(p) gate and the spawn raises identically — so the
-            # binary must be confirmed gone from disk before it reads as a
-            # vanished CLI (the compose_svc / actions convention): with the
-            # CLI still present and the engine merely off, the coded 503
-            # pointed the operator at the wrong remedy.
+            # which can otherwise fall through as an uncoded ``ok: false`` the
+            # SPA cannot translate. The sentinel is any FileNotFoundError
+            # spawn — a stack directory (the compose cwd) deleted between the
+            # _exists(p) gate and the spawn raises identically — so the binary
+            # must be confirmed gone from disk before it reads as a vanished
+            # CLI (the compose_svc / actions convention): with the CLI still
+            # present and the engine merely off, the coded 503 pointed the
+            # operator at the wrong remedy.
             rc == -1 and looks_cli_vanished(text) and not cli_on_disk()
         )
         if rc != 0 and unreachable and not engine_up(force=True):
-            # Every Apps-page compose action (up/stop/restart/pull/logs) used
-            # to hand the raw untranslated daemon stderr back as ok:false,
-            # pointing away from the real remedy (start the engine).  Same
-            # convention as network_svc._classify_docker_failure, kept as the
-            # coded soft-fail because this helper's contract is a dict the SPA
-            # renders.  The probe is *forced*: the memoised answer has a 5s
+            # Every Apps-page compose action (up/stop/restart/pull/logs) can
+            # otherwise hand the raw untranslated daemon stderr back as
+            # ok:false, pointing away from the real remedy (start the engine).
+            # Same convention as network_svc._classify_docker_failure, kept as
+            # the coded soft-fail because this helper's contract is a dict the
+            # SPA renders. The probe is *forced*: the memoised answer has a 5s
             # TTL and the seconds right after the engine stops are when a
-            # stale "up" would misclassify this.  A failure while the engine
+            # stale "up" would misclassify this. A failure while the engine
             # really is up keeps the daemon's message -- it is then the truth.
             return soft_fail("container.engine_down")
         return {"ok": rc == 0, "message": text}
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # A runner raising a *BaseException* subclass used to sail past the
-        # apps8 Exception-only seam — a raw 500 on the compose logs and
-        # action routes.  Same contract: the honest failure text answers.
+        # A runner raising a *BaseException* subclass can otherwise sail past
+        # the apps8 Exception-only seam — a raw 500 on the compose logs and
+        # action routes. Same contract: the honest failure text answers.
         return {"ok": False, "message": _as_text(e)}
 
 
@@ -980,7 +647,8 @@ def _container_log(lines: int):
         except _CONTROL_FLOW:
             raise
         except BaseException as exc:  # noqa: BLE001 - one container must not lose the rest
-            # leftover ``str(exc)`` RecursionError / ``\\ud800`` used to 500 GET /api/apps.
+            # malformed ``str(exc)`` RecursionError / ``\\ud800`` can
+            # otherwise trigger HTTP 500 GET /api/apps.
             return _as_text(exc)[-4000:]
         return _as_text(out or err)[-4000:]
 
@@ -1006,16 +674,7 @@ def _inspect(name: str) -> tuple[int, str]:
 
 
 def _container_rows(payload) -> list:
-    """``list_containers()`` rows, laundered, or [] for the wrong shape.
-
-    A list leftover (or ``containers: 5``) used to raise on ``.get`` /
-    ``for c in 5`` and 500 the Apps detail and logs pages.  _mapping_get +
-    _clean_rows: a dict-subclass payload whose ``.get`` bombs, a
-    list-subclass ``containers`` whose ``__iter__`` bombs, and per-row
-    subclass ``.get`` / value ``__bool__``/``__eq__`` bombs all still
-    500'd GET /api/apps/managed/detail, GET /api/apps/managed/logs and
-    the POST /api/apps/managed/action autostart branch after that.
-    """
+    """``list_containers()`` rows, laundered, or [] for the wrong shape."""
     return _clean_rows(_mapping_get(payload, "containers"))
 
 
@@ -1041,9 +700,8 @@ def _docker_detail(source_id: str) -> dict:
             continue
         proj = str(c.get("project") or "")
         cid = str(c.get("id") or c.get("name") or "")
-        # A numeric inspect Id used to reach startswith as an int and 500 the
-        # Apps detail page.  Skip the empty-prefix match that would attach
-        # every container to a blank source_id.
+        # A numeric inspect Id can otherwise reach startswith as an int and
+        # 500 the Apps detail page.
         if proj == source_id or cid == source_id or (source_id and cid.startswith(str(source_id))):
             related.append(c)
 
@@ -1066,21 +724,21 @@ def _docker_detail(source_id: str) -> dict:
         name = c.get("id") or c.get("name")
         # _rc_int, not a bare ``rc != 0``: ``_inspect`` guards the docker()
         # *call* and unpack but hands the rc slot back verbatim, and an
-        # rc-*subclass* whose ``__ne__`` raises rode through its try and
-        # detonated this probe — a raw 500 on
-        # GET /api/apps/managed/detail?id=docker:* where apps11 already
-        # sealed the same bomb on the ``sh()`` seam of the native logs.
+        # rc-*subclass* whose ``__ne__`` raises rode through its try and would
+        # fail on this probe — a raw 500 on GET
+        # /api/apps/managed/detail?id=docker:* where apps11 already sealed the
+        # same bomb on the ``sh()`` seam of the native logs.
         if _rc_int(rc) != 0:
             # fall back to list fields
             if c.get("ports"):
                 ports.append({"container": name, "published": c.get("ports"), "target": ""})
             continue
         # Guarded parse: ``_inspect`` hands the out slot back verbatim, and
-        # ``inspect_object`` names only the parse errors — a str-subclass
-        # out whose hooks raise (a BaseException subclass included) used to
+        # ``inspect_object`` names only the parse errors — a str-subclass out
+        # whose hooks raise (a BaseException subclass included) can otherwise
         # detonate the parse itself and 500 the detail route after every
-        # inspect had already run.  Junk output reads as "no inspect data",
-        # the same degrade a torn payload already takes.
+        # inspect had already run. Junk output reads as "no inspect data", the
+        # same degrade a torn payload already takes.
         try:
             data = inspect_object(out)
         except _CONTROL_FLOW:
@@ -1219,8 +877,9 @@ def _docker_logs(source_id: str, lines: int = 120) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Same guard as _docker_detail: a raising list_containers used to
-        # 500 GET /api/apps/managed/logs instead of answering "no logs".
+        # Same guard as _docker_detail: a raising list_containers can
+        # otherwise trigger HTTP 500 GET /api/apps/managed/logs instead of
+        # answering "no logs".
         containers = []
     matching = []
     for c in containers:
@@ -1249,24 +908,24 @@ def _docker_logs(source_id: str, lines: int = 120) -> dict:
 def _native_apps(force: bool = False) -> list[dict]:
     from hub import native_catalog
     # _clean_rows: one hostile row (subclass ``.get``/``__bool__`` bomb, a
-    # huge int, a lone surrogate) used to raise out of this loop and cost
-    # the whole native section of the Apps page via _collect's fallback.
+    # huge int, a lone surrogate) can otherwise raise out of this loop and
+    # cost the whole native section of the Apps page via _collect's fallback.
     raw = _clean_rows(native_catalog.list_native_apps(force=force))
     installed = [
         a for a in raw
         if a.get("installed") and _isa(a.get("id"), str)
     ]
 
-    # Both autostart lookups used to be issued *inside* the per-app loop, so a
-    # whole `brew services` enumeration ran once for every brew-backed app.  On
-    # this machine that is 480ms x 8 apps, which was the single largest cost on
-    # the Apps page -- larger than Docker and the VM listing put together.  They
-    # answer the same question for every app, so they are read once here and
-    # indexed; the loop below does a dict lookup instead of a subprocess.
-    #
-    # Failures stay non-fatal, matching the per-app try/except this replaces: an
-    # unavailable brew or launchctl leaves the autostart flag unknown, exactly as
-    # before, rather than dropping the app from the inventory.
+    # Both autostart lookups can otherwise be issued *inside* the per-app
+    # loop, so a whole `brew services` enumeration ran once for every
+    # brew-backed app. On this machine that is 480ms x 8 apps, which was the
+    # single largest cost on the Apps page -- larger than Docker and the VM
+    # listing put together. They answer the same question for every app, so
+    # they are read once here and indexed; the loop below does a dict lookup
+    # instead of a subprocess. Failures stay non-fatal, matching the per-app
+    # try/except this replaces: an unavailable brew or launchctl leaves the
+    # autostart flag unknown, exactly as before, rather than dropping the app
+    # from the inventory.
     brew_autostart: dict = {}
     launchd_autostart: dict = {}
     try:
@@ -1320,22 +979,22 @@ def _native_apps(force: bool = False) -> list[dict]:
         # map brew package → autostart from brew services / launchd
         auto = None
         auto_id = None
-        # _isa(str) gates: a leftover junk ``package`` /
-        # ``launchd_label`` (a dict or list from a torn native listing) is
-        # unhashable, and the ``.get`` lookups below used to raise
-        # TypeError — costing the whole native section via _collect.
+        # _isa(str) gates: a stale junk ``package`` / ``launchd_label`` (a
+        # dict or list from a torn native listing) is unhashable, and the
+        # ``.get`` lookups below can otherwise raise TypeError — costing the
+        # whole native section via _collect.
         pkg_name = a.get("package")
         launchd_label = a.get("launchd_label")
         if not _isa(launchd_label, str):
             launchd_label = ""
         if _isa(pkg_name, str) and pkg_name and a.get("method") in ("brew_formula", "brew_cask"):
             auto_id = f"brew:{pkg_name}"
-            # _mapping_get, not a bare ``.get``: the index is our own dict
-            # but its *stored keys* are another module's rows verbatim, and
-            # a leftover hash-shadowing str-subclass key (its ``__eq__``
-            # fires during the hash probe) used to raise out of this loop
-            # and wipe the whole native section of GET /api/apps/managed
-            # via _collect's fallback.  Only the shadowed flag degrades.
+            # _mapping_get, not a bare ``.get``: the index is our own dict but
+            # its *stored keys* are another module's rows verbatim, and a
+            # malformed hash-shadowing str-subclass key (its ``__eq__`` fires
+            # during the hash probe) can otherwise raise out of this loop and
+            # wipe the whole native section of GET /api/apps/managed via
+            # _collect's fallback. Only the shadowed flag degrades.
             auto = _mapping_get(brew_autostart, pkg_name)
         elif launchd_label or a.get("id") in ("native-filebrowser", "native-homeassistant"):
             label = launchd_label or (
@@ -1367,16 +1026,8 @@ def _native_apps(force: bool = False) -> list[dict]:
             try:
                 from hub import cloudflared_svc
                 cf = cloudflared_svc.status()
-                # _mapping_get/_truthy/_field_text on every status field:
-                # the payload is another module's return.  A ``tunnels``
-                # value whose ``__bool__`` raises used to detonate the bare
-                # ``or []`` inside this try — the absorbed bomb silently
-                # flipped a *running* tunnel row to "down".  A junk
-                # ``active_tunnel`` (a ``__str__``-bomb int, a >4300-digit
-                # int, a ``__bool__`` bomb) detonated the status-text
-                # f-string *outside* the try and wiped the whole native
-                # section of GET /api/apps/managed via _collect's fallback;
-                # sanitized here, it costs the tunnel name only.
+                # _mapping_get/_truthy/_field_text on every status field: the
+                # payload is another module's return.
                 running = _truthy(_mapping_get(cf, "running"))
                 state = "ok" if running else "down"
                 auto_id = f"launchd:{cloudflared_svc.LABEL}"
@@ -1386,10 +1037,10 @@ def _native_apps(force: bool = False) -> list[dict]:
                     if running
                     else ["start", "detail", "logs", "uninstall", "autostart"]
                 )
-                # _jsonable_safe: a tunnels list whose one nested value
-                # raises a BaseException subclass detonated the launder
-                # itself past this branch's old Exception-only net — and
-                # silently flipped a *running* tunnel row to "down".
+                # _jsonable_safe: a tunnels list whose one nested value raises
+                # a BaseException subclass would fail on the launder itself
+                # past this branch's old Exception-only net — and silently
+                # flipped a *running* tunnel row to "down".
                 tunnels = _jsonable_safe(_mapping_get(cf, "tunnels"))
                 cf_extra = {
                     "logged_in": _truthy(_mapping_get(cf, "logged_in")),
@@ -1454,11 +1105,11 @@ def _native_detail(source_id: str) -> dict:
     if not app:
         raise api_error("apps.native_not_found")
     # _clean_rows: a subclass ``.get``/``__eq__`` bomb row, or a value
-    # ``__bool__`` bomb behind ``listed.get("running")`` below, used to 500
-    # GET /api/apps/managed/detail for every native app while the listing
-    # itself rendered fine.  The try: a *raising* listing (brew backend
-    # torn mid-probe) must fall back to the static catalog entry, never
-    # 500 the route — _native_apps reaches this same call through
+    # ``__bool__`` bomb behind ``listed.get("running")`` below, can otherwise
+    # trigger HTTP 500 GET /api/apps/managed/detail for every native app while
+    # the listing itself rendered fine. The try: a *raising* listing (brew
+    # backend torn mid-probe) must fall back to the static catalog entry,
+    # never 500 the route — _native_apps reaches this same call through
     # _collect's fallback.
     try:
         listed_rows = _clean_rows(native_catalog.list_native_apps(force=True))
@@ -1473,8 +1124,8 @@ def _native_detail(source_id: str) -> dict:
     pkg = app.get("package")
     pkg_key = pkg.split("@", 1)[0] if _isa(pkg, str) and pkg else ""
     data_paths = []
-    # _user_home, not the bare provider: a raising leftover used to 500 the
-    # native detail route with no seam behind detail().
+    # _user_home, not the bare provider: a raising malformed can otherwise
+    # trigger HTTP 500 the native detail route with no seam behind detail().
     home = _user_home()
     # common brew prefixes
     bases = [Path("/opt/homebrew/var"), Path("/usr/local/var")]
@@ -1549,13 +1200,13 @@ def _native_detail(source_id: str) -> dict:
             from hub import cloudflared_svc
             cf = cloudflared_svc.status()
             # _mapping_get/_truthy/_field_text on every scalar read, the
-            # _native_apps cf-branch convention this detail twin never got:
-            # a junk ``notes`` used to TypeError the bare ``+`` concat and
+            # _native_apps cf-branch convention this detail twin never got: a
+            # junk ``notes`` can otherwise TypeError the bare ``+`` concat and
             # absorb the *whole* cloudflared section into ``ok: false``
             # although every sibling field was sane, and a junk
             # ``active_tunnel`` (a plain default-repr object) rode the bare
-            # f-string into ``status_text`` as its ``object.__repr__`` — a
-            # raw heap address on the wire.  Each junk field costs itself.
+            # f-string into ``status_text`` as its ``object.__repr__`` — a raw
+            # heap address on the wire. Each junk field costs itself.
             cf_running = _truthy(_mapping_get(cf, "running"))
             active = _field_text(_mapping_get(cf, "active_tunnel"), "")
             cf_notes = _field_text(_mapping_get(cf, "notes"), "")
@@ -1608,24 +1259,24 @@ def _native_logs(source_id: str, lines: int = 120) -> dict:
         except _CONTROL_FLOW:
             raise
         except BaseException as e:
-            # A raising backend used to 500 the logs modal; exc_detail, not
-            # bare str(e): a leftover ``\ud800`` / RecursionError in the
-            # message must cost the message, never the modal (the _vm_logs
-            # convention).
+            # A raising backend can otherwise trigger HTTP 500 the logs modal;
+            # exc_detail, not bare str(e): a malformed ``\ud800`` /
+            # RecursionError in the message must cost the message, never the
+            # modal (the _vm_logs convention).
             return {"ok": False, "log": exc_detail(e)}
         # The one branch of logs() that hands another module's payload back
         # verbatim: a return whose ``__class__`` is a raising property (or a
-        # lying dict impostor) used to ride into logs()'s _safe_payload and
-        # 500 GET /api/apps/managed/logs where a *raising* backend already
-        # answered ok:false.  Same contract: junk shapes cost the log body.
+        # lying dict impostor) can otherwise ride into logs()'s _safe_payload
+        # and 500 GET /api/apps/managed/logs where a *raising* backend already
+        # answered ok:false. Same contract: junk shapes cost the log body.
         cleaned = _jsonable_safe(cf_logs) if _isa(cf_logs, dict) else None
         if _isa(cleaned, dict):
             return cleaned
         return {"ok": False, "log": f"unusable log payload ({type(cf_logs).__name__})"}
     pkg = app.get("package")
     chunks = []
-    # _user_home, not the bare provider: a raising leftover used to 500 the
-    # native logs route with no seam behind logs().
+    # _user_home, not the bare provider: a raising malformed can otherwise
+    # trigger HTTP 500 the native logs route with no seam behind logs().
     home = _user_home()
     # brew services log paths
     for logp in (
@@ -1644,12 +1295,13 @@ def _native_logs(source_id: str, lines: int = 120) -> dict:
                 chunks.append(f"{logp}: {_as_text(e)}")
     # launchctl print for brew services
     if pkg:
-        # _sh_triple + _rc_int: the bare unpack and the bare ``rc != 0``
-        # probe each 500'd this route on a leftover ``sh()`` shape (a
-        # wrong-arity tuple, an ``__iter__`` bomb, an rc-subclass whose
-        # ``__ne__`` raises).  _as_text before the ``or``, not ``out or
-        # err``: a str-subclass stdout whose ``__bool__`` raises detonated
-        # the bare truthiness probe while the text underneath was real.
+        # _sh_triple + _rc_int: the bare unpack and the bare ``rc != 0`` probe
+        # each would otherwise trigger HTTP 500 on this route on a malformed
+        # ``sh()`` shape (a wrong-arity tuple, an ``__iter__`` bomb, an
+        # rc-subclass whose ``__ne__`` raises). _as_text before the ``or``,
+        # not ``out or err``: a str-subclass stdout whose ``__bool__`` raises
+        # would fail on the bare truthiness probe while the text underneath
+        # was real.
         rc, out, err = _sh_triple(
             ["/bin/launchctl", "print", f"gui/{os.getuid()}/homebrew.mxcl.{pkg}"],
             timeout=8,
@@ -1682,13 +1334,7 @@ def _catalog_launchd_labels() -> set[str]:
 
 
 def _launchd_apps() -> list[dict]:
-    """LaunchAgents that the Apps page can start, stop, and uninstall.
-
-    Brew formulae already appear as native apps; the panel's own agents are
-    refused by the uninstall guard.  What remains is the self-hosted set
-    (Kiro-Go and the like) that used to show on Services only, with no
-    uninstall on this page.
-    """
+    """LaunchAgents that the Apps page can start, stop, and uninstall."""
     from hub import config
     from hub.launchd_cache import Listing
     from hub.launchd_cache import listing as launchd_listing
@@ -1729,7 +1375,8 @@ def _launchd_apps() -> list[dict]:
             args = data.get("ProgramArguments") or []
             if not _isa(args, list):
                 args = []
-            # leftover RecursionError on ``str(Label)`` / argv used to 500 GET /api/apps.
+            # malformed RecursionError on ``str(Label)`` / argv can otherwise
+            # trigger HTTP 500 GET /api/apps.
             program = _as_text(args[0] if args else data.get("Program"))
             workdir = _as_text(data.get("WorkingDirectory"))
             label = _as_text(data.get("Label") or label) or path.stem
@@ -1737,22 +1384,6 @@ def _launchd_apps() -> list[dict]:
                 workdir = _as_text(Path(program).parent)
         # launchctl prints "-" in the pid column for a loaded-but-idle agent,
         # so the raw column is truthy for a job that is not running at all.
-        # pid_for() tests it for digits; loaded says whether launchd knows the
-        # label, which is the difference between idle and not installed.
-        #
-        # Every reading below is guarded: the apps8 try covers listing()
-        # *raising*, but a leftover listing object rode past it and each
-        # bare read was its own detonation point inside this loop — a raw
-        # 500 on GET /api/apps/managed/detail?id=launchd:* and a silently
-        # emptied launchd section of GET /api/apps/managed via _collect's
-        # fallback.  A ``pid_for`` that raises, a ``loaded`` set whose
-        # ``__contains__`` bombs, a ``jobs.get`` bomb, a job entry whose
-        # ``__bool__``/``__getitem__`` bombs — each costs its own reading
-        # (the agent degrades to "not loaded"), never the agent or the
-        # route.  _field_text on the pid and last-exit values: a
-        # >4300-digit int is ValueError inside the f-string ``str()``
-        # itself, and an ``__eq__``-bomb last exit used to detonate the
-        # tuple ``in`` probe below.
         try:
             pid = listing.pid_for(label)
         except _CONTROL_FLOW:
@@ -1794,14 +1425,14 @@ def _launchd_apps() -> list[dict]:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A torn services.yaml read used to raise out of this loop:
-            # GET /api/apps/managed/detail?id=launchd:* was a raw 500, and
-            # the whole launchd section of the inventory vanished via
-            # _collect's fallback.  The override is cosmetics (name, group,
-            # port, url) — losing it must cost those fields, not the agent.
+            # A torn services.yaml read can otherwise raise out of this loop:
+            # GET /api/apps/managed/detail?id=launchd:* was a raw 500, and the
+            # whole launchd section of the inventory vanished via _collect's
+            # fallback. The override is cosmetics (name, group, port, url) —
+            # losing it must cost those fields, not the agent.
             ov = None
         # _isa, not a bare isinstance: an override whose ``__class__`` is a
-        # raising property used to detonate this gate one line past the
+        # raising property can otherwise detonate this gate one line past the
         # apps8 try — a raw 500 on GET /api/apps/managed/detail?id=launchd:*
         # and a silently emptied launchd section via _collect's fallback.
         if not _isa(ov, dict):
@@ -1883,12 +1514,12 @@ def _launchd_detail(label: str) -> dict:
         raise
     except BaseException:
         raw_preview = None
-    # _jsonable_safe + _salvage_dict, not the bare launder: the launder's
-    # own nets stop at ``Exception``, so *one* nested preview value whose
-    # hooks raise a BaseException subclass used to blank every preview
-    # field at once (program / workdir / plist / remove_data_path) although
-    # the siblings were sane — the ``_safe_payload`` per-field rule, which
-    # this branch's apps13 sweep never got.  The bombed field costs itself.
+    # _jsonable_safe + _salvage_dict, not the bare launder: the launder's own
+    # nets stop at ``Exception``, so *one* nested preview value whose hooks
+    # raise a BaseException subclass can otherwise blank every preview field
+    # at once (program / workdir / plist / remove_data_path) although the
+    # siblings were sane — the ``_safe_payload`` per-field rule, which this
+    # branch's apps13 sweep never got. The bombed field costs itself.
     preview = _jsonable_safe(raw_preview) if _isa(raw_preview, dict) else None
     if not _isa(preview, dict):
         preview = _salvage_dict(raw_preview) if _isa(raw_preview, dict) else None
@@ -1922,12 +1553,7 @@ def _launchd_logs(label: str, lines: int = 120) -> dict:
         try:
             p = Path(str(logp)).expanduser()
         except (OSError, ValueError, TypeError, RuntimeError):
-            # RuntimeError: leftover HOME unset on ``~/Library/Logs/…``.
-            # _as_text, not ``{logp!s}``: an over-cap plist ``<integer>``
-            # (hex spelling dodges the int(str) parse cap) lands here via
-            # the digit-cap ValueError, and formatting it again raised the
-            # same ValueError *inside* the handler — 500ing
-            # GET /api/apps/managed/logs instead of reporting the bad path.
+            # RuntimeError: malformed HOME unset on ``~/Library/Logs/…``.
             chunks.append(f"===== {_as_text(logp) or '(unprintable)'} =====\n(invalid path)")
             continue
         if not _is_file(p):
@@ -1947,14 +1573,7 @@ def _launchd_logs(label: str, lines: int = 120) -> dict:
 # ─── VMs ─────────────────────────────────────────────────────────────────────
 
 def _vm_rows(payload) -> list[dict]:
-    """``list_all_vms()`` rows, laundered.
-
-    A dict-subclass payload whose ``.get`` bombs, per-row subclass
-    ``.get``/``__eq__`` bombs, a list-subclass ``ips`` whose ``__iter__``
-    bombs, and value ``__bool__`` bombs behind ``v.get("state") or ""``
-    all still 500'd GET /api/apps/managed/detail for VMs (and cost the
-    whole VM section of the inventory via _collect's fallback).
-    """
+    """``list_all_vms()`` rows, laundered."""
     return _clean_rows(_mapping_get(payload, "vms"))
 
 
@@ -2017,9 +1636,9 @@ def _vm_detail(source_id: str) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A raising list_all_vms (utmctl torn mid-listing) used to 500 the
-        # detail route; with no rows the lookup below answers the same
-        # coded 404 an unusable payload already does.
+        # A raising list_all_vms (utmctl torn mid-listing) can otherwise
+        # trigger HTTP 500 the detail route; with no rows the lookup below
+        # answers the same coded 404 an unusable payload already does.
         vm_rows = []
     v = next(
         (
@@ -2070,15 +1689,15 @@ def _vm_logs(source_id: str, lines: int = 80) -> dict:
         }
     except HTTPException:
         # apps.vm_not_found (the row vanished between the list and the logs
-        # click) used to be swallowed into ``str(e)`` — the Python dict repr
-        # ``404: {'code': …}`` that the logs modal rendered verbatim.  The
-        # coded 404 is what the SPA translates, exactly as the launchd
-        # branch already answers for a vanished agent.
+        # click) can otherwise be swallowed into ``str(e)`` — the Python dict
+        # repr ``404: {'code': …}`` that the logs modal rendered verbatim. The
+        # coded 404 is what the SPA translates, exactly as the launchd branch
+        # already answers for a vanished agent.
         raise
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # exc_detail, not bare str(e): a leftover ``\ud800`` / RecursionError
+        # exc_detail, not bare str(e): a malformed ``\ud800`` / RecursionError
         # in a backend message must cost the message, never the modal.
         return {"ok": False, "log": exc_detail(e)}
 
@@ -2121,9 +1740,10 @@ def _collect(entry):
         raise
     except BaseException:
         # ``except BaseException``: fan_out re-raises on iteration, so a
-        # collector detonated by a BaseException-shaped leftover used to
-        # 500 GET /api/apps/managed outright instead of costing its own
-        # section — the very wipe this dispatcher exists to stop.
+        # collector would fail on by a BaseException-shaped malformed can
+        # otherwise trigger HTTP 500 GET /api/apps/managed outright instead of
+        # costing its own section — the very wipe this dispatcher exists to
+        # stop.
         return _COLLECTOR_FALLBACK[which]
 
 
@@ -2178,16 +1798,16 @@ def inventory(force: bool = False) -> dict:
         "items": all_items,
         "counts": counts,
         "host_ip": host,
-        # _truthy: a non-bool leftover from the engine probe used to be
-        # stringified into the payload as an object repr; the flag's
-        # contract is a bool, and a value that cannot even answer
-        # __bool__ reads as down (the tools7 convention).
-        # ``type(engine) is bool``, not isinstance: an engine probe leftover
-        # whose ``__class__`` is a raising property detonated the gate
-        # itself, and a *lying* ``__class__`` (claims bool, is not) rode
-        # through it verbatim into Starlette's encoder — both raw 500s on
-        # GET /api/apps/managed.  bool cannot be subclassed, so the exact
-        # check is complete; everything else answers through _truthy.
+        # _truthy: a non-bool remnant from the engine probe can otherwise be
+        # stringified into the payload as an object repr; the flag's contract
+        # is a bool, and a value that cannot even answer __bool__ reads as
+        # down (the tools7 convention). ``type(engine) is bool``, not
+        # isinstance: an engine probe malformed whose ``__class__`` is a
+        # raising property would fail on the gate itself, and a *lying*
+        # ``__class__`` (claims bool, is not) rode through it verbatim into
+        # Starlette's encoder — both raw 500s on GET /api/apps/managed. bool
+        # cannot be subclassed, so the exact check is complete; everything
+        # else answers through _truthy.
         "engine_up": engine if type(engine) is bool else _truthy(engine),
     }
     return _safe_payload(v)
@@ -2216,10 +1836,10 @@ def detail(app_id: str) -> dict:
 def logs(app_id: str, lines: int = 120) -> dict:
     kind, _, source_id = app_id.partition(":")
     if not source_id:
-        # Same bare-id rule as detail(): an empty source used to fall through
-        # — ``_docker_logs("")`` prefix-matched *every* container, so
-        # GET /api/apps/managed/logs?id=docker answered the whole fleet's
-        # logs concatenated for an id that names nothing.
+        # Same bare-id rule as detail(): an empty source can otherwise fall
+        # through — ``_docker_logs("")`` prefix-matched *every* container, so
+        # GET /api/apps/managed/logs?id=docker answered the whole fleet's logs
+        # concatenated for an id that names nothing.
         if app_id.startswith("native-"):
             kind, source_id = "native", app_id
         else:
@@ -2241,24 +1861,7 @@ def logs(app_id: str, lines: int = 120) -> dict:
 
 
 def action(app_id: str, action_name: str, **kwargs) -> dict:
-    """start|stop|restart|update|uninstall|suspend|autostart_on|autostart_off
-
-    The result is laundered like detail() and logs(): most branches hand
-    back another module's payload verbatim (autostart toggles, vm_action,
-    uninstall previews), and a lone surrogate, a >4300-digit int or raw
-    bytes in one of those used to 500 Starlette's encoder *after* the
-    action had already run.
-
-    The same branches hand the *call* to another module too, and a raising
-    collaborator (a torn autostart toggle, ``vm_action``, an uninstall
-    backend, ``_launchctl_load``/``_launchctl_unload``) still 500'd the
-    route where junk in the returned payload no longer could.  The seam is
-    here rather than at each of the dozen call sites because the contract
-    is uniform: coded HTTPExceptions stay coded for the SPA to translate,
-    everything else answers ``ok: false`` with the failure text —
-    exc_detail, not bare str(e), so a leftover ``\\ud800`` /
-    RecursionError in the message costs the message, never the response.
-    """
+    """start|stop|restart|update|uninstall|suspend|autostart_on|autostart_off"""
     try:
         result = _action(app_id, action_name, **kwargs)
     except HTTPException:
@@ -2276,13 +1879,13 @@ def action(app_id: str, action_name: str, **kwargs) -> dict:
     if type(safe) is dict:
         return safe
     # A collaborator that *returned* junk instead of raising it: a
-    # ``__class__``-property bomb or a lying dict impostor rode past the
-    # seam above (the try only covers a raising call) and 500'd — first on
-    # ``_safe_payload``'s old bare isinstance, then in Starlette's encoder
-    # when the unlaunderable shape came back verbatim.  Same contract as a
-    # raising collaborator: the action answers ``ok: false``, never a 500.
-    # ``type(...)`` never consults ``__class__``, so naming the shape in
-    # the message cannot re-detonate the bomb it reports.
+    # ``__class__``-property bomb or a lying dict impostor rode past the seam
+    # above (the try only covers a raising call) and would otherwise trigger
+    # HTTP 500 on — first on ``_safe_payload``'s old bare isinstance, then in
+    # Starlette's encoder when the unlaunderable shape came back verbatim.
+    # Same contract as a raising collaborator: the action answers ``ok:
+    # false``, never a 500. ``type(...)`` never consults ``__class__``, so
+    # naming the shape in the message cannot re-detonate the bomb it reports.
     return {"ok": False, "message": f"unusable action result ({type(result).__name__})"}
 
 
@@ -2290,9 +1893,9 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
     action_name = (action_name or "").strip().lower()
     kind, _, source_id = app_id.partition(":")
     if not source_id:
-        # Same bare-id rule as detail(): an empty source used to fall
-        # through and act on the Services root itself (``docker compose``
-        # at ~/Services, autostart across every prefix-matched container).
+        # Same bare-id rule as detail(): an empty source can otherwise fall
+        # through and act on the Services root itself (``docker compose`` at
+        # ~/Services, autostart across every prefix-matched container).
         if app_id.startswith("native-"):
             kind, source_id = "native", app_id
         else:
@@ -2308,9 +1911,9 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
             # enable for all containers in stack / or single container name
             from hub import containers_svc
             # _container_rows: the raw ``.get("containers") or []`` on a
-            # dict-subclass payload (or hostile rows) used to 500
-            # POST /api/apps/managed/action before any toggle ran.  The
-            # try: a *raising* list_containers falls through to the
+            # dict-subclass payload (or hostile rows) can otherwise trigger
+            # HTTP 500 POST /api/apps/managed/action before any toggle ran.
+            # The try: a *raising* list_containers falls through to the
             # single-container toggle below, same as an empty listing.
             try:
                 containers = _container_rows(
@@ -2358,7 +1961,8 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
                     r = {"ok": False, "message": exc_detail(e)}
                 # _mapping_get/_truthy/_as_text: the toggle result is another
                 # module's payload — a subclass ``.get`` bomb or ``__bool__``
-                # bomb here used to 500 the action after toggles already ran.
+                # bomb here can otherwise trigger HTTP 500 the action after
+                # toggles already ran.
                 results.append(f"{ident}: {_as_text(_mapping_get(r, 'message'))}")
                 ok = ok and _truthy(_mapping_get(r, "ok"))
             return {"ok": ok, "message": "\n".join(results)[-2000:], "autostart": enabled}
@@ -2441,14 +2045,14 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
             except _CONTROL_FLOW:
                 raise
             except BaseException as e:
-                # A torn registry row / raising backend used to 500 the
-                # action instead of reporting the failure.
+                # A torn registry row / raising backend can otherwise trigger
+                # HTTP 500 the action instead of reporting the failure.
                 return {"ok": False, "message": _as_text(e)}
             # _rc_int: an rc-subclass ``__eq__`` bomb in run_action's return
-            # used to detonate the bare ``rc == 0`` probe — the action()
+            # can otherwise detonate the bare ``rc == 0`` probe — the action()
             # seam absorbed it, but the action's own output text was folded
-            # into a bare ``ok: false`` with it.  _truthy on the ``or``:
-            # a ``__bool__`` bomb riding *out* must cost its text only.
+            # into a bare ``ok: false`` with it. _truthy on the ``or``: a
+            # ``__bool__`` bomb riding *out* must cost its text only.
             return {
                 "ok": _rc_int(rc) == 0,
                 "message": _as_text(out if _truthy(out) else err).strip() or action_name,
@@ -2588,10 +2192,10 @@ def _action(app_id: str, action_name: str, **kwargs) -> dict:
             action_name = "delete"
         if action_name == "pause":
             # "suspend" is the verb vms_svc speaks (``utmctl suspend``); the
-            # mapping used to run the other way (suspend → "pause", an action
-            # no backend has), so the Apps-page suspend button on a running
-            # UTM VM — offered by _vm_actions — always answered the coded
-            # vms.utm_unsupported_action 400 instead of suspending.
+            # mapping can otherwise run the other way (suspend → "pause", an
+            # action no backend has), so the Apps-page suspend button on a
+            # running UTM VM — offered by _vm_actions — always answered the
+            # coded vms.utm_unsupported_action 400 instead of suspending.
             action_name = "suspend"
         return vms_svc.vm_action(source_id, action_name)
 

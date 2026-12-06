@@ -125,6 +125,9 @@ let term = null
 let fitAddon = null
 let socket = null
 let resizeObserver = null
+let fitRaf = 0
+let lastCols = 0
+let lastRows = 0
 let intentionalClose = false
 let connectTimer = null
 let pageAlive = true
@@ -264,6 +267,8 @@ async function openTerminal() {
     fitAddon = localFit
     localTerm = null
     localFit = null
+    lastCols = 0
+    lastRows = 0
     fitTerminal()
     term.focus()
 
@@ -285,7 +290,13 @@ async function openTerminal() {
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close(4000, 'terminal handshake timeout')
     }, 10000)
 
-    resizeObserver = new ResizeObserver(() => fitTerminal())
+    resizeObserver = new ResizeObserver(() => {
+      if (fitRaf) return
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = 0
+        fitTerminal()
+      })
+    })
     resizeObserver.observe(terminalEl.value)
   } catch (error) {
     localTerm?.dispose()
@@ -338,7 +349,9 @@ function onSocketMessage(event) {
       opening.value = false
       sessionId.value = finiteText(recGet(message, 'session'), '')
       term?.write('\r\x1b[2K')
-      fitTerminal()
+      lastCols = 0
+    lastRows = 0
+    fitTerminal()
       term?.focus()
     } else if (message.type === 'error') {
       clearConnectTimer()
@@ -367,7 +380,9 @@ function fitTerminal() {
   if (!term || !fitAddon || !terminalEl.value) return
   try {
     fitAddon.fit()
-    if (socket?.readyState === WebSocket.OPEN) {
+    if (socket?.readyState === WebSocket.OPEN && (term.cols !== lastCols || term.rows !== lastRows)) {
+      lastCols = term.cols
+      lastRows = term.rows
       socket.send(jsonDump({ type: 'resize', cols: term.cols, rows: term.rows }))
     }
   } catch {
@@ -391,6 +406,10 @@ function closeTerminal() {
   openGeneration += 1
   intentionalClose = true
   clearConnectTimer()
+  if (fitRaf) cancelAnimationFrame(fitRaf)
+  fitRaf = 0
+  lastCols = 0
+  lastRows = 0
   resizeObserver?.disconnect()
   resizeObserver = null
   if (socket) {

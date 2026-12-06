@@ -34,9 +34,11 @@ import plistlib
 import re
 import subprocess
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 from hub.util import cached_snapshot, fan_out, run_bytes, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -46,125 +48,37 @@ _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 #: The window that matters is one request's worth of overlapping readers.
 _TTL = 5.0
 
-#: A wedged diskutil -- typically an external HDD that has spun down -- used to pin
-#: a whole listing at 12-15s per call.  Matches disk_power_svc._DISKUTIL_TIMEOUT.
+#: A wedged diskutil -- typically an external HDD that has spun down -- can
+#: otherwise pin a whole listing at 12-15s per call. Matches
+#: disk_power_svc._DISKUTIL_TIMEOUT.
 _DISKUTIL_TIMEOUT = 5
 
 _DISK_RE = re.compile(r"/dev/(disk\d+)")
 _WHOLE_RE = re.compile(r"(disk\d+)")
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover token whose ``__class__`` is a *raising property*
-    detonated the sequence gate at the head of both scrubs below — and a
-    raise out of ``_disk_token`` does not drop one identifier, it collapses
-    the whole plist arm of ``root_whole_disks`` (the set the panel refuses
-    to spin down or eject), the exact narrowing storage8 sealed for the
-    ``__bool__``/``__getitem__`` bomb class.  A real subclass still matches
-    through the C-level type check (the storage_svc rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` / ``run_bytes`` (tests and tooling patch
-    them), and an rc-subclass whose ``__eq__`` raises used to detonate the
-    bare ``rc == 0`` probes — one bombed rc raised out of ``df_lines`` into
-    all three consumer modules at once and emptied the volume table where a
-    failed read is the honest degrade (the system/health9 rule).
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and the bare
-    ``rc, out, _ = sh(...)`` unpack dispatched into the answer's own
-    iteration: a tuple *subclass* whose bound ``__iter__`` bombs — or a
-    lying ``__class__`` impostor claiming tuple over no real sequence
-    storage — raised out of ``_df_table`` into all three consumer modules
-    at once and emptied the volume table, the power rows' volume lists and
-    the mount-table arm of the boot-disk safety union in one throw (the
-    vms11/network10 ``_sh3`` rule).  The unbound base reads see the real
-    C-level storage, so an honest answer in a subclass wrapper survives
-    untouched; junk degrades to ``(-255, "", "")`` — nonzero, and never
-    ``sh``'s ``-1`` sentinel.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and a leftover runner that raises
-    instead of answering used to unwind out of the shared reads into every
-    consumer at once, where a failed read (empty table, cache forgotten,
-    next reader retries) is the honest degrade this module already ships
-    (the vms11 runner-seam rule).  A raising runner reads as
-    ``(-255, "", "")``: nonzero, and never the ``-1`` spawn sentinel.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
 def _as_text(value) -> str:
-    """diskutil / df leftovers arrive as bytes / int / inf, not str.
-
-    A leftover ``\\ud800`` in a FUSE volume name used to 500 GET /api/storage
-    under Starlette's UTF-8 encode of ``df`` mount fields.
-    """
+    """diskutil / df leftovers arrive as bytes / int / inf, not str."""
     if _isa(value, (list, tuple)):
-        # Guarded unwrap, matching disk_manage_svc._text / disk_power_svc._text:
-        # a sequence *subclass* whose ``__bool__`` / ``__getitem__`` raises (the
-        # storage4/pool4 iteration-bomb class) used to raise straight out of this
-        # scrub — the one surface in the disk-read family whose list-unwrap was
-        # still bare after storage7 sealed its encode tail.
+        # Guarded unwrap, matching disk_manage_svc._text /
+        # disk_power_svc._text: a sequence *subclass* whose ``__bool__`` /
+        # ``__getitem__`` raises (the storage4/pool4 iteration-bomb class) can
+        # otherwise raise straight out of this scrub — the one surface in the
+        # disk-read family whose list-unwrap was still bare after storage7
+        # sealed its encode tail.
         try:
             value = value[0] if value else ""
         except _CONTROL_FLOW:
@@ -185,8 +99,8 @@ def _as_text(value) -> str:
     elif value is None or value is False or value is True \
             or _isa(value, (dict, set, frozenset)):
         # Identity tests, not ``value in (None, False, True, "")``: the old
-        # containment probe reflected into a leftover's own ``__eq__`` and
-        # raised out of the scrub.  An empty string needs no special case —
+        # containment probe reflected into a malformed value's own ``__eq__``
+        # and raised out of the scrub. An empty string needs no special case —
         # the unbound encode below answers "" for it anyway.
         return ""
     elif type(value) is not str:
@@ -228,11 +142,6 @@ def _as_text(value) -> str:
 def _disk_token(value) -> str:
     """Plist disk identifier as text.
 
-    ``WholeDisks`` / ``ParentWholeDisk`` / ``APFSPhysicalStore`` are strings in
-    a healthy diskutil plist.  Leftover ``bytes`` used to stringify as
-    ``b'disk0'`` (so the boot disk dropped out of the safety union);
-    array-shaped leftovers used to ``re.match`` / ``set.add`` 500.
-
     The token must scrub, never raise: it feeds ``root_whole_disks`` — the set
     the panel refuses to spin down or eject — so a raise here does not merely
     drop one identifier, it collapses the whole plist arm of that safety union
@@ -240,6 +149,7 @@ def _disk_token(value) -> str:
     protection.  A sequence *subclass* whose ``__bool__`` / ``__getitem__``
     raises now degrades to "" like every other unreadable token, so the
     surviving ``APFSPhysicalStores`` disks still contribute.
+    
     """
     if _isa(value, (list, tuple)):
         try:
@@ -279,17 +189,16 @@ def _whole_id(value) -> str:
     return match.group(1) if match else ""
 
 
-#: Why every read here is wrapped: ``cached_snapshot`` keeps any value that is not
-#: ``None``, and an empty tuple or empty mapping is not ``None``.  So a `df` that
-#: timed out would be *remembered as truth* for the whole TTL -- and remembered for
-#: three modules at once, where each used to fail independently and retry on its own
-#: next call.
-#:
-#: That is not a latency question.  ``root_devices()`` is one of three sources for the
-#: set of disks the panel refuses to spin down or eject, so caching a failed read as
-#: "no disk carries /" narrows a safety union for five seconds.  A failed read is
-#: returned to the caller -- degrading exactly as the code it replaced did -- but it
-#: is dropped from the cache so the next reader tries again.
+#: Why every read here is wrapped: ``cached_snapshot`` keeps any value that is
+#: not ``None``, and an empty tuple or empty mapping is not ``None``. So a
+#: `df` that timed out would be *remembered as truth* for the whole TTL -- and
+#: remembered for three modules at once, where each can otherwise fail
+#: independently and retry on its own next call. That is not a latency
+#: question. ``root_devices()`` is one of three sources for the set of disks
+#: the panel refuses to spin down or eject, so caching a failed read as "no
+#: disk carries /" narrows a safety union for five seconds. A failed read is
+#: returned to the caller -- degrading exactly as the code it replaced did --
+#: but it is dropped from the cache so the next reader tries again.
 def _forget_if_empty(cached, value):
     if not value:
         cached.invalidate()
@@ -324,11 +233,11 @@ def root_devices() -> frozenset[str]:
     found: set[str] = set()
     for line in df_lines()[1:]:
         if type(line) is not str:
-            # Exact-type gate (the storage_svc.list_volumes rule): a
-            # *lying* ``__class__`` claiming str passes any isinstance
-            # probe and then AttributeErrors ``line.split()`` — one junk
-            # table line used to collapse this whole arm of the boot-disk
-            # safety union while the healthy ``/`` row sat readable.
+            # Exact-type gate (the storage_svc.list_volumes rule): a *lying*
+            # ``__class__`` claiming str passes any isinstance probe and then
+            # AttributeErrors ``line.split()`` — one junk table line can
+            # otherwise collapse this whole arm of the boot-disk safety union
+            # while the healthy ``/`` row sat readable.
             line = _as_text(line)
             if not line:
                 continue
@@ -389,8 +298,8 @@ def _root_info() -> Mapping[str, Any]:
             runner=subprocess.run,
         )
         # _rc_int (the _physical_whole_disks rule this sibling missed): an
-        # honest rc-bomb zero from a poisoned runner used to raise into the
-        # except arm and read as "no root info" — silently narrowing the
+        # honest rc-bomb zero from a poisoned runner can otherwise raise into
+        # the except arm and read as "no root info" — silently narrowing the
         # plist arm of the boot-disk safety union.
         if _rc_int(rc) == 0 and stdout:
             parsed = plistlib.loads(stdout)
@@ -449,14 +358,10 @@ def _root_whole_disks() -> frozenset[str]:
       disk3 and the disk an operator could actually spin down is disk0, so dropping
       this read would remove the boot disk's protection entirely.
 
-    Being a union is exactly what makes the three safe to overlap: the result does
-    not depend on the order they answer in, and each contributes independently.  They
-    used to run one after another, which showed up as three of the seven waves on
-    /api/storage/disks and three of the eight on /api/tools/hardware.
-
     Each probe returns the empty set the serial version would have produced rather
     than raising, which is what ``fan_out`` requires -- and here it is also what keeps
     one failed read from emptying the whole union.
+    
     """
     def from_text() -> set[str]:
         try:

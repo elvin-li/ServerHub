@@ -368,7 +368,7 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   chatOllamaModel,
   deleteOllamaModel,
@@ -385,7 +385,7 @@ import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, asTrimmed, finiteN as finiteNum, finiteText, recGet } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
-import { jobPollDelay, tabHidden } from '../lib/jobPoll'
+import { createJobPoller } from '../lib/jobPoll'
 import { useDismissable } from '../composables/useDismissable'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import LoadFailure from '../components/LoadFailure.vue'
@@ -393,7 +393,7 @@ import LoadFailure from '../components/LoadFailure.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 
-const data = ref(null)
+const data = shallowRef(null)
 const loaded = ref(false)
 const loading = ref(false)
 const loadError = ref('')
@@ -403,12 +403,12 @@ const unloading = ref(false)
 
 const pullName = ref('')
 const pullBusy = ref(false)
-const pullInfo = ref(null)
+const pullInfo = shallowRef(null)
 
 const testModel = ref('')
 const testPrompt = ref('')
 const testBusy = ref(false)
-const testResult = ref(null)
+const testResult = shallowRef(null)
 // Seconds since the quick test was sent, so a slow answer visibly ticks
 // instead of looking like a hang; the request itself is capped (130s client,
 // 120s server) and ends in a clear error.
@@ -444,10 +444,8 @@ const ollamaSettingsError = ref('')
 
 let statusTimer = null
 let actionTimer = null
-let pullTimer = null
+let pullPoller = null
 let pullGeneration = 0
-// Consecutive failed pull-log reads; backs the tail off while the host is not answering.
-let pullFailures = 0
 
 const models = computed(() => asArray(recGet(data.value, 'models')).map((row) => asRecord(row)))
 const resident = computed(() => asArray(recGet(data.value, 'resident')).map((row) => asRecord(row)))
@@ -725,45 +723,39 @@ useDismissable(() => !!deleteTarget.value, () => closeDelete(), deletePanel)
 // ── pull job (serialized log tail, same shape as the Maintenance page) ──────
 function stopPullPolling() {
   pullGeneration += 1
-  pullFailures = 0
-  if (pullTimer) clearTimeout(pullTimer)
-  pullTimer = null
+  pullPoller?.stop()
+  pullPoller = null
 }
 
-async function pollPullLog(generation) {
-  if (generation !== pullGeneration) return
-  // A hidden tab asks the host for nothing; the tail stays armed.
-  if (tabHidden()) {
-    pullTimer = setTimeout(() => { void pollPullLog(generation) }, 1500)
-    return
-  }
-  try {
-    const j = asRecord(await getOllamaPullLog())
-    if (generation !== pullGeneration) return
-    pullFailures = 0
-    pullInfo.value = j
-    if (!recGet(j, 'running')) {
-      stopPullPolling()
-      void refresh(true)
-      return
-    }
-  } catch (e) {
-    if (generation !== pullGeneration) return
-    pullFailures++
-    // Transient failure: say so in the box (once per outage) and keep tailing,
-    // backing off.
-    if (pullFailures === 1) pullInfo.value = { ...asRecord(pullInfo.value), log: asTrimmed(`${pullInfo.value?.log || ''}\n⚠ ${finiteText(e.message || e)}`) }
-  }
-  if (generation === pullGeneration) {
-    pullTimer = setTimeout(() => { void pollPullLog(generation) }, jobPollDelay(1500, pullFailures))
-  }
+function armPullPolling(immediate = true) {
+  stopPullPolling()
+  const generation = pullGeneration
+  pullPoller = createJobPoller({
+    intervalMs: 1500,
+    immediate,
+    poll: async () => {
+      if (generation !== pullGeneration) return false
+      const j = asRecord(await getOllamaPullLog())
+      if (generation !== pullGeneration) return false
+      pullInfo.value = j
+      if (!recGet(j, 'running')) {
+        stopPullPolling()
+        void refresh(true)
+        return false
+      }
+      return true
+    },
+    onError: (e, failures) => {
+      if (generation !== pullGeneration) return
+      // Surface transient failure once per outage while backing off.
+      if (failures === 1) pullInfo.value = { ...asRecord(pullInfo.value), log: asTrimmed(`${pullInfo.value?.log || ''}\n⚠ ${finiteText(e.message || e)}`) }
+    },
+  })
 }
 
 function startPullPolling() {
   if (!pageAlive) return
-  stopPullPolling()
-  const generation = pullGeneration
-  void pollPullLog(generation)
+  armPullPolling(true)
 }
 
 async function startPull() {
@@ -795,9 +787,7 @@ async function resumePullTail() {
     if (!pageAlive) return
     if (recGet(j, 'running')) {
       pullInfo.value = j
-      stopPullPolling()
-      const generation = pullGeneration
-      pullTimer = setTimeout(() => { void pollPullLog(generation) }, 1500)
+      armPullPolling(false)
     }
   } catch {
     // No tail to resume — the status poll reports the daemon state anyway.
@@ -881,13 +871,8 @@ async function runTest() {
 }
 
 let pageAlive = true
-// loadGeneration orders status reads only: refresh() bumps it on every 10s
-// poll so a stale status answer cannot overwrite a newer one.  User actions
-// (quick test, unload, delete, pull, service control, settings) must NOT key
-// on it — a poll landing mid-request used to throw the finished answer away,
-// so a quick test that took longer than the next poll tick (any test on a
-// cold cache) ended with no result at all.  They key on pageEpoch, which only
-// changes when the page is left.
+// loadGeneration orders status reads only so a 10s poll never discards slower
+// user actions; actions key on pageEpoch, which bumps only on leave.
 let loadGeneration = 0
 let appliedSeq = 0
 let appliedForcedSeq = 0

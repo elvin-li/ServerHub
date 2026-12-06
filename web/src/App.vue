@@ -221,7 +221,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue'
 import {
   LayoutDashboard, HardDrive, FolderOpen, Share2, Users, Container, Layers,
   Package, Monitor, Server, Terminal, TerminalSquare, Network, Router, Bookmark, Globe,
@@ -249,7 +249,7 @@ const { theme, themes, setTheme, followSystem, setFollowSystem } = injectTheme()
 const themeSelectValue = computed(() => (followSystem?.value ? 'system' : (theme?.value ?? theme)))
 
 const toast = ref('')
-const status = ref(null)
+const status = shallowRef(null)
 const photoHubOk = ref(false)
 const menuOpen = ref(false)
 const navPanel = ref(null)
@@ -349,7 +349,7 @@ const assistLoaded = ref(false)
 watch(assistOpen, (open) => { if (open) assistLoaded.value = true })
 const assistSeed = ref('')
 const assistAction = ref('')
-const assistCatalog = ref([])
+const assistCatalog = shallowRef([])
 const canAssist = computed(() => authState.canManage)
 let toastTimer = null
 let ptrTimer = null
@@ -678,9 +678,8 @@ function shareStatus(next) {
 provide('shareStatus', shareStatus)
 
 function probePhotoHub() {
-  // Members (and the login shell) are not on the photoshub whitelist;
-  // probing here would 403 on every landing the way the Dashboard ollama
-  // chip used to.
+  // Members and the login shell are outside the photoshub whitelist; skip
+  // probing here to avoid unnecessary 403 responses on landing.
   if (!authState.canManage) {
     photoHubOk.value = false
     return
@@ -957,10 +956,8 @@ const cmdFlat = computed(() => {
   }
   return items
 })
-// Arrowing down and then narrowing the query used to strand the highlight
-// past the end of the shortened list: no row looked selected, and Enter ran
-// cmdGo() on an index that no longer existed, so the palette did nothing at
-// all.  Only fires when the cursor is actually out of range, so a result
+// Clamp highlight index when filtering shrinks the list; runs only when out of
+// range so matching results preserve cursor position.
 // list that grows underneath (the assistant catalogue arrives async) does
 // not yank the reader back to the top.
 watch(cmdFlat, (items) => {
@@ -1034,9 +1031,7 @@ function cmdArrowDown(e) {
   cmdIdx.value = Math.min(asArray(cmdFlat.value).length - 1, cmdIdx.value + 1)
 }
 
-// Escape used to be bound to the search input alone, so it stopped working the
-// moment focus moved off it, and Tab wandered into the page behind the overlay.
-// The composable owns Escape at the document level, traps Tab inside the panel,
-// and returns focus to whatever was focused before Cmd+K.
+// Delegate Escape (document-level), Tab trapping inside the panel, and trigger
+// focus restoration to the shared dialog composable.
 useDismissable(cmdOpen, () => { cmdOpen.value = false }, cmdPanel)
 </script>

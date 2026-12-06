@@ -148,9 +148,7 @@ function render(d){
   $("summary").textContent=`${num(c.ok,"?")} 正常 · ${num(c.warn,"?")} 警告 · ${num(c.down,"?")} 停止`;
   document.title=(num(c.down,0)>0?`🔴${num(c.down,"?")} `: num(c.warn,0)>0?`🟡 `:"🟢 ")+"ServerHub";
   const sys=d.system||{},sm=sys.smart||{};
-  // Every value here is escaped. These come from `uptime`, smartctl and df
-  // output rather than from a form, but they are still API-supplied strings
-  // reaching innerHTML, and this block previously interpolated all of them raw.
+  // Escape every API-supplied string before interpolating into innerHTML.
   $("sys").innerHTML=
     `<div class="stat"><div class="k">负载 (1m/5m)</div><div class="v">${esc(sys.load)}</div></div>`+
     `<div class="stat"><div class="k">内存空闲</div><div class="v">${esc(num(sys.mem_free_pct,"?"))}%</div><div class="bar"><i style="width:${100-pct(sys.mem_free_pct??50)}%"></i></div></div>`+

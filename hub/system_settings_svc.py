@@ -8,6 +8,7 @@ Inspired by:
   CasaOS / TrueNAS (simple panels, resource alerts)
 """
 from __future__ import annotations
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -28,239 +29,57 @@ from hub.util import LazyPool, cached_snapshot, fan_out, sh, strftime_now, ttl_m
 _pool = LazyPool(12, "hub-syssettings")
 
 
-def shutdown_executor() -> None:
-    _pool.shutdown()
+_isa = _safe.safe_isinstance
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the sanitizer gates themselves — one step ahead of every
-    scrub in this module (the dash9 host_address / nas8 rule).  A real
-    subclass still matches through the C-level type check; only a value
-    that cannot answer what it is takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_rc_int = _safe.rc_int
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==``/``!=`` probes; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__``/``__ne__`` raises used to detonate the
-    bare ``rc != 0`` probes in :func:`set_power_pref` — a raw 500 on
-    POST /api/settings/power after the pmset spawn had already run (the
-    identity_svc / health9 rule).  ``-255`` is no honest exit status, so a
-    bomb keeps the failure branch — and it is never the ``-1`` spawn
-    sentinel, so junk cannot forge the vanished-pmset 503 either.
-    """
-    try:
-        if _isa(rc, bool):
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
-
-
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    The bare ``rc, out, err = sh(...)`` unpack in :func:`set_power_pref`
-    dispatched into the *answer's* own iteration: a tuple/list subclass
-    whose bound ``__iter__`` bombs, a lying-``__class__`` sequence
-    impostor, or a torn two-field answer each raised straight out of
-    POST /api/settings/power — a raw 500 one step before any rc probe
-    (the vms/system ``_sh3`` rule).  Junk degrades to ``(-255, "", "")``:
-    nonzero, and never the ``-1`` sentinel the vanished-pmset classifier
-    trusts.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    try:
-        if len(items) != 3:
-            return (-255, "", "")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises, but this module does not own it,
-    and :func:`set_power_pref` called it bare on the request path: a
-    leftover runner that raises instead of answering 500'd
-    POST /api/settings/power after validation had already passed (the
-    vms11 / identity runner-seam rule).  A raising runner reads as
-    ``(-255, "", "")`` — nonzero, never the ``-1`` spawn sentinel — so it
-    can neither claim success nor forge the vanished-pmset 503, which
-    stays reserved for an honest sentinel plus the on-disk confirm.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    # _isa, not a bare isinstance: a ``__class__``-property bomb riding a
-    # timer row used to detonate this gate itself and 500 the scheduler trio.
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # Unbound base decode (the tools_svc._as_text rule): the old
-            # ``bytes(value)`` copy dispatched into a subclass's own
-            # ``__bytes__``, so a leftover ``__bytes__`` bomb raised out of
-            # the sanitizer just like the decode() bomb it was guarding
-            # against.  The base read survives both and salvages the real
-            # bytes.  The try is for a *lying* ``__class__`` (claims bytes,
-            # is not): the unbound call TypeErrors and the impostor renders
-            # like any other junk object below instead of 500ing.
-            base = bytes if _isa(value, bytes) else bytearray
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    # Unbound str.encode, not text.encode: ``str(x)`` of a str *subclass*
-    # whose ``__str__`` returns itself keeps the subclass, so the bound
-    # ``.encode`` dispatched into a leftover override — a bomb there raised
-    # out of the sanitizer and 500'd GET /api/settings/other, /thresholds
-    # and /disk (the jobs6 class, sealed elsewhere).
-    return str.encode(text, "utf-8", "replace").decode("utf-8")
+_utf8_text = _safe.as_text
 
 
-def _as_text(value) -> str:
-    # _isa on every rank gate: a ``__class__``-property bomb used to
-    # detonate the first bare isinstance and raise out of the scrub itself.
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # Unbound base decode: ``bytes(value)`` ran a subclass ``__bytes__``
-            # bomb (and the bound ``.decode`` was the subclass's own) — either
-            # one raised out of the sanitizer.  The try is for a lying
-            # ``__class__`` impostor, which renders as junk text below.
-            base = bytes if _isa(value, bytes) else bytearray
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    if _isa(value, float):
-        try:
-            # Base coercion to an exact float: a subclass ``__eq__``/``__ne__``
-            # bomb used to blow the NaN/inf probes below.
-            value = float.__float__(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-        if value != value or value in (float("inf"), float("-inf")):
-            return ""
-        return _utf8_text(value)
-    if value is None or _isa(value, (dict, list, tuple, set, bool)):
-        return ""
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_as_text = _safe.as_text_finite
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that neither a dict-subclass ``.get`` bomb nor a leftover
-    *hash-shadowing* key can detonate.
-
-    ``dict.get`` (unbound) bypasses a subclass's own ``.get`` override, but
-    the C-level lookup still calls the *stored* key's ``__eq__`` when the
-    probe's hash lands on its slot — so a leftover key carrying
-    ``hash("label")`` / ``hash("server_comment")`` with a raising ``__eq__``
-    used to 500 GET /api/settings/scheduler, /disk, /other and
-    /api/identity straight out of the compare (the alerts/notify_channels
-    ``_mapping_get`` rule, which these host surfaces never got).
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _finite_number(value, default=None):
-    """YAML leftover ``.inf`` / a date used to 500 GET /api/settings/other."""
+    """YAML malformed ``.inf`` / a date can otherwise trigger HTTP 500 GET
+    /api/settings/other.
+    """
     # type-is for the bool gate and _isa for the ranks: a ``__class__``-
-    # property bomb used to detonate the first bare isinstance itself and
-    # 500 GET /api/settings/other on the metrics_interval read.
+    # property bomb can otherwise detonate the first bare isinstance itself
+    # and 500 GET /api/settings/other on the metrics_interval read.
     if type(value) is bool or value is None:
         return default
     if _isa(value, int):
         try:
             # Base coercion to an exact int first: an int *subclass* whose
-            # ``__index__``/``__str__`` bombs (the modules5 class) used to
-            # raise past the ValueError-only digit-cap catch and 500
+            # ``__index__``/``__str__`` bombs (the modules5 class) can
+            # otherwise raise past the ValueError-only digit-cap catch and 500
             # GET /api/settings/thresholds and /other.
             value = int.__index__(value)
             str(value)
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A >4300-digit leftover int is unrenderable by json.dumps
+            # A >4300-digit malformed int is unrenderable by json.dumps
             # (CPython's int->str digit cap) — fall back like inf.
             return default
         return value
     if _isa(value, float):
         try:
-            # Base coercion to an exact float: a subclass ``__eq__``/``__ne__``
-            # bomb used to blow the NaN/inf probes below.
+            # Base coercion to an exact float: a subclass
+            # ``__eq__``/``__ne__`` bomb can otherwise blow the NaN/inf probes
+            # below.
             value = float.__float__(value)
         except _CONTROL_FLOW:
             raise
@@ -272,33 +91,18 @@ def _finite_number(value, default=None):
     return default
 
 
-def _truthy(value) -> bool:
-    """Guarded ``bool(...)``: a leftover ``__bool__``/``__len__`` bomb in a
-    stored flag must degrade to False, never raise out of a settings read."""
-    # ``type(value) is bool``, not isinstance: a *bool-liar* (lying
-    # ``__class__`` claims bool, is not) passed isinstance and was returned
-    # raw into the payload, where the C encoder's exact-type check refused
-    # it — a raw 500 on GET /api/settings/system.  bool() below coerces the
-    # liar to an honest True/False without ever consulting ``__class__``.
-    if type(value) is bool:
-        return value
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _as_map(value) -> dict:
     """A plain-dict copy of *value*, or ``{}``.
 
-    ``dict(subclass)`` copies through CPython's C-level storage, bypassing
-    a leftover's overridden ``.get``/``.items``/``keys`` (the bomb class
-    usage5/json5 sealed elsewhere), so every read on the returned map is on
-    a plain dict.
+    ``dict(subclass)`` copies through CPython's C-level storage, bypassing a
+    malformed value's overridden ``.get``/``.items``/``keys`` (the bomb class
+    usage5/json5 sealed elsewhere), so every read on the returned map is on a
+    plain dict.
     """
-    # _isa: a ``__class__``-property bomb handed in as a row used to
+    # _isa: a ``__class__``-property bomb handed in as a row can otherwise
     # detonate the gate itself instead of degrading to {}.
     if not _isa(value, dict):
         return {}
@@ -313,10 +117,10 @@ def _as_map(value) -> dict:
 def _as_list(value) -> list:
     """A plain-list copy of *value*, or ``[]``.
 
-    ``list.__iter__`` (unbound) reads CPython's C-level storage, bypassing
-    a leftover list-subclass's own ``__iter__``/``__len__``/``__getitem__``
+    ``list.__iter__`` (unbound) reads CPython's C-level storage, bypassing a
+    malformed list-subclass's own ``__iter__``/``__len__``/``__getitem__``
     overrides — so honest rows in a subclass wrapper survive while a bomb
-    costs only the copy, never the route.  A lying-``__class__`` impostor
+    costs only the copy, never the route. A lying-``__class__`` impostor
     (claims list over no real list storage) TypeErrors the unbound read and
     degrades to empty the same way.
     """
@@ -333,12 +137,12 @@ def _as_list(value) -> list:
 def _settings_map() -> dict:
     """Laundered ``settings`` mapping off ``cfg()`` for the readers here.
 
-    ``cfg().get("settings") or {}`` reflected into the leftover itself
-    twice: a config root that is a dict *subclass* with a bombing ``.get``
-    raised on the read, and a ``settings`` value whose ``__bool__`` bombs
-    raised on the ``or`` — each a raw 500 on GET /api/settings/other (the
-    same reads inside get_management_access degraded that section of the
-    Settings bundle to an error row).
+    ``cfg().get("settings") or {}`` reflected into the malformed itself twice:
+    a config root that is a dict *subclass* with a bombing ``.get`` raised on
+    the read, and a ``settings`` value whose ``__bool__`` bombs raised on the
+    ``or`` — each a raw 500 on GET /api/settings/other (the same reads inside
+    get_management_access degraded that section of the Settings bundle to an
+    error row).
     """
     try:
         data = cfg()
@@ -347,31 +151,33 @@ def _settings_map() -> dict:
     except BaseException:
         return {}
     # _isa, not a bare isinstance (the settings_section host12 rule): a
-    # snapshot root whose ``__class__`` is a *raising property* detonated
-    # this gate itself and 500'd GET /api/settings/other one step ahead of
-    # the laundering — the raising-provider try above never saw it because
-    # the answer, not the call, is the bomb.
+    # snapshot root whose ``__class__`` is a *raising property* would fail on
+    # this gate itself and would otherwise trigger HTTP 500 on GET
+    # /api/settings/other one step ahead of the laundering — the
+    # raising-provider try above never saw it because the answer, not the
+    # call, is the bomb.
     if not _isa(data, dict):
         return {}
     # _mapping_get, not a bare ``dict.get``: the unbound read dodges a
-    # subclass ``.get`` bomb but a hash-shadowing "settings" key still
-    # raised inside the C lookup and 500'd GET /api/settings/other.
+    # subclass ``.get`` bomb but a hash-shadowing "settings" key still raised
+    # inside the C lookup and would otherwise trigger HTTP 500 on GET
+    # /api/settings/other.
     return _as_map(_mapping_get(data, "settings"))
 
 
 def _json_bool(value, default: bool = True) -> bool:
     # ``type(value) is bool``: a bool-liar (lying ``__class__``) passed
     # isinstance and rode raw into the payload — the C encoder's exact-type
-    # check refused it and 500'd GET /api/settings/other.  A class-bomb
-    # (raising ``__class__``) detonated the isinstance itself.  type() never
-    # dispatches into the leftover.
+    # check refused it and would otherwise trigger HTTP 500 on GET
+    # /api/settings/other. A class-bomb (raising ``__class__``) would fail on
+    # the isinstance itself. type() never dispatches into the malformed value.
     return value if type(value) is bool else default
 
 
 def _json_atom(value):
-    """Drop leftover inf/bytes/dates/sets/``\\ud800`` so Starlette cannot 500."""
-    # _isa on every rank gate (the dash9 rule): a ``__class__``-property
-    # bomb used to detonate the first bare isinstance and 500 every rider.
+    """Drop malformed inf/bytes/dates/sets/``\\ud800`` so Starlette cannot 500."""
+    # _isa on every rank gate (the dash9 rule): a ``__class__``-property bomb
+    # can otherwise detonate the first bare isinstance and 500 every rider.
     if _isa(value, (bytes, bytearray)):
         try:
             # Unbound base decode: ``bytes(value)`` ran a subclass ``__bytes__``
@@ -389,8 +195,9 @@ def _json_atom(value):
         return _utf8_text(value)
     if _isa(value, float):
         try:
-            # Base coercion to an exact float: a subclass ``__eq__``/``__ne__``
-            # bomb used to blow the NaN/inf probes below.
+            # Base coercion to an exact float: a subclass
+            # ``__eq__``/``__ne__`` bomb can otherwise blow the NaN/inf probes
+            # below.
             value = float.__float__(value)
         except _CONTROL_FLOW:
             raise
@@ -406,9 +213,10 @@ def _json_atom(value):
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A raising ``isoformat`` property used to blow the probe itself
+        # A raising ``isoformat`` property can otherwise blow the probe itself
         # (the _plist_jsonable rule from host7): getattr's default only
-        # swallows AttributeError, so the bomb 500'd every _json_atom rider.
+        # swallows AttributeError, so the bomb would otherwise trigger HTTP
+        # 500 on every _json_atom rider.
         iso = None
     if callable(iso):
         try:
@@ -423,10 +231,8 @@ def _json_atom(value):
     if _isa(value, int) and type(value) is not bool:
         try:
             # Base coercion first: an int subclass ``__index__``/``__str__``
-            # bomb used to raise past the ValueError-only digit-cap catch.
-            # A *bool-liar* (lying ``__class__`` claims bool) lands here too
-            # — bool subclasses int — and the coercion TypeErrors it into
-            # the same drop instead of returning it raw.
+            # bomb can otherwise raise past the ValueError-only digit-cap
+            # catch.
             value = int.__index__(value)
             str(value)
         except _CONTROL_FLOW:
@@ -451,13 +257,7 @@ def _json_atom(value):
 
 
 def _json_tree(value, depth: int = 0):
-    """Drop leftover inf/bytes/``\\ud800`` so diagnostics cannot 500 UTF-8.
-
-    ``isoformat()`` returning inf used to skip the float sanitizer.
-    Unknown leftovers (Path, complex) used to TypeError Starlette.
-    A >4300-digit leftover int still passed through untouched: CPython's
-    int->str digit limit then ValueError'd ``json.dumps`` itself.
-    """
+    """Drop malformed inf/bytes/``\\ud800`` so diagnostics cannot 500 UTF-8."""
     if depth > 32:
         return None
     if value is None or type(value) is bool:
@@ -472,7 +272,8 @@ def _json_tree(value, depth: int = 0):
     if _isa(value, int):
         try:
             # Base coercion first: an int subclass ``__index__``/``__str__``
-            # bomb used to raise past the ValueError-only digit-cap catch.
+            # bomb can otherwise raise past the ValueError-only digit-cap
+            # catch.
             value = int.__index__(value)
             str(value)
         except _CONTROL_FLOW:
@@ -484,8 +285,9 @@ def _json_tree(value, depth: int = 0):
         return value
     if _isa(value, float):
         try:
-            # Base coercion to an exact float: a subclass ``__eq__``/``__ne__``
-            # bomb used to blow the NaN/inf probes below.
+            # Base coercion to an exact float: a subclass
+            # ``__eq__``/``__ne__`` bomb can otherwise blow the NaN/inf probes
+            # below.
             value = float.__float__(value)
         except _CONTROL_FLOW:
             raise
@@ -527,15 +329,15 @@ def _json_tree(value, depth: int = 0):
                 raise
             except BaseException:
                 # A subclass items() answering torn pairs (three-tuples, a
-                # bombing pair iterator) used to ValueError out of the walk
-                # itself; the torn entry drops and its siblings survive.
+                # bombing pair iterator) can otherwise ValueError out of the
+                # walk itself; the torn entry drops and its siblings survive.
                 continue
             # _isa on the key rank too: a ``__class__``-property bomb as a
-            # mapping key used to detonate this gate and 500 the walk.
+            # mapping key can otherwise detonate this gate and 500 the walk.
             if _isa(k, (bytes, bytearray)):
                 try:
                     # Unbound base decode, matching the value arm: a key-rank
-                    # ``__bytes__`` bomb used to raise out of the walk.
+                    # ``__bytes__`` bomb can otherwise raise out of the walk.
                     kbase = bytes if _isa(k, bytes) else bytearray
                     k = kbase.decode(k, "utf-8", "replace")
                 except _CONTROL_FLOW:
@@ -568,10 +370,11 @@ def _json_tree(value, depth: int = 0):
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # A raising ``isoformat`` property used to blow the probe itself
+        # A raising ``isoformat`` property can otherwise blow the probe itself
         # (the _plist_jsonable rule from host7): getattr's default only
-        # swallows AttributeError, so the bomb 500'd GET /api/scheduler,
-        # GET /api/system/scheduler and every other _json_tree rider.
+        # swallows AttributeError, so the bomb would otherwise trigger HTTP
+        # 500 on GET /api/scheduler, GET /api/system/scheduler and every other
+        # _json_tree rider.
         iso = None
     if callable(iso):
         try:
@@ -665,16 +468,17 @@ def get_datetime_info() -> dict:
     try:
         unix = int(time.time())
     except (TypeError, ValueError, OverflowError):
-        # Leftover ``time.time() = inf`` OverflowError'd GET /api/settings datetime.
+        # Malformed ``time.time() = inf`` would otherwise raise OverflowError
+        # on GET /api/settings datetime.
         unix = 0
     return _json_tree({
         "now": _as_text(now),
         # _truthy, not a bare ``or``: the timezone answer comes from a seam
-        # this module does not own (identity_svc.time_zone, patched by
-        # tests and tooling), and a leftover ``__bool__`` bomb answered
-        # into ``tz or ""`` detonated the truth test itself — a raw 500 on
-        # GET /api/settings/datetime before _as_text ever saw the value
-        # (the get_identity ``_pick`` rule this route never got).
+        # this module does not own (identity_svc.time_zone, patched by tests
+        # and tooling), and a malformed ``__bool__`` bomb answered into ``tz
+        # or ""`` would fail on the truth test itself — a raw 500 on GET
+        # /api/settings/datetime before _as_text ever saw the value (the
+        # get_identity ``_pick`` rule this route never got).
         "timezone": _as_text(tz) if _truthy(tz) else "",
         "ntp_enabled": ntp_on,
         "ntp_server": _as_text(ntp_server) if ntp_server is not None else None,
@@ -704,9 +508,9 @@ def get_ups_info() -> dict:
                 try:
                     # Clamped like ups_svc: ``(\d+)`` bounds the charset, not
                     # the length, and ``int()`` of a >4300-digit pmset percent
-                    # is ValueError (CPython's str->int cap).  It used to null
-                    # the whole UPS leg of GET /api/settings/power through
-                    # get_power_info's fan-out.
+                    # is ValueError (CPython's str->int cap). It can otherwise
+                    # null the whole UPS leg of GET /api/settings/power
+                    # through get_power_info's fan-out.
                     percent = max(0, min(100, int(m.group(1))))
                 except ValueError:
                     percent = None
@@ -729,7 +533,7 @@ def _pmset_settings() -> dict:
     if rc == 0:
         for line in _as_text(out).splitlines():
             line = line.strip()
-            if not line or line.startswith("System-wide") or line.startswith("Currently"):
+            if not line or line.startswith(("System-wide", "Currently")):
                 continue
             parts = line.split()
             if len(parts) >= 2 and parts[0].isalpha():
@@ -831,9 +635,9 @@ def set_power_pref(key: str, value: int) -> dict:
         return soft_fail("power.bad_value")
     if value < 0 or value > 180:
         return soft_fail("power.value_range")
-    # _spawn + _rc_int on every probe: a raising or shape-junk sh answer
-    # used to blow the bare unpack, and an rc-subclass ``__ne__``/``__eq__``
-    # bomb detonated the bare ``rc != 0`` / ``rc == 0`` reads — each a raw
+    # _spawn + _rc_int on every probe: a raising or shape-junk sh answer can
+    # otherwise blow the bare unpack, and an rc-subclass ``__ne__``/``__eq__``
+    # bomb would fail on the bare ``rc != 0`` / ``rc == 0`` reads — each a raw
     # 500 on POST /api/settings/power after the spawn had already run.
     rc, out, err = _spawn([power_svc.PMSET, "-a", key, str(value)], 8)
     rc = _rc_int(rc)
@@ -842,12 +646,12 @@ def set_power_pref(key: str, value: int) -> dict:
         # the honest ``-1`` sentinel, so the coded 503 below still fires
         # only after a real vanished-spawn answer plus the disk confirm.
         if power_svc._pmset_missing(rc, err):
-            # A vanished pmset used to answer ok:false with a message telling
-            # the operator to run ``sudo pmset -a`` by hand — blaming
+            # A vanished pmset can otherwise answer ok:false with a message
+            # telling the operator to run ``sudo pmset -a`` by hand — blaming
             # privileges for a binary the disk confirm just proved is gone
-            # (the sudo fallback below cannot spawn it either).  Coded 503
-            # like set_wol; the sentinel alone never classifies, and the disk
-            # probe runs on this failure path only.
+            # (the sudo fallback below cannot spawn it either). Coded 503 like
+            # set_wol; the sentinel alone never classifies, and the disk probe
+            # runs on this failure path only.
             raise api_error("power.pmset_missing")
         rc, out, err = _spawn(["/usr/bin/sudo", "-n", power_svc.PMSET, "-a", key, str(value)], 8)
         rc = _rc_int(rc)
@@ -902,12 +706,12 @@ def get_disk_settings() -> dict:
         raise
     except BaseException:
         power, storage, power_disks = {}, ({}, []), []
-    # _as_map, not the bare isinstance gate: a leftover dict-*subclass*
-    # power snapshot with a bombing ``.get`` passed the gate and raised on
-    # the disksleep read — a raw 500 on GET /api/settings/disk.
+    # _as_map, not the bare isinstance gate: a malformed dict-*subclass* power
+    # snapshot with a bombing ``.get`` passed the gate and raised on the
+    # disksleep read — a raw 500 on GET /api/settings/disk.
     power = _as_map(power)
-    # _isa + guarded indexing: a class-bomb storage answer used to blow the
-    # bare isinstance itself, and a sequence subclass whose ``__len__`` /
+    # _isa + guarded indexing: a class-bomb storage answer can otherwise blow
+    # the bare isinstance itself, and a sequence subclass whose ``__len__`` /
     # ``__getitem__`` bombs passed the gate and raised on the unpack.
     try:
         if _isa(storage, (tuple, list)) and len(storage) >= 2:
@@ -919,25 +723,25 @@ def get_disk_settings() -> dict:
     except BaseException:
         smart, disks = {}, []
     # _as_list on both inventories: a list *subclass* answer passed the old
-    # isinstance gates whole, and its bombing ``__len__`` detonated the
+    # isinstance gates whole, and its bombing ``__len__`` would fail on the
     # ``len(disks) or len(power_disks)`` count below while a bombing
-    # ``__getitem__``/``__iter__`` blew the ``power_disks[:20]`` slice —
-    # raw 500s on GET /api/settings/disk one step past the row laundering.
-    # The plain-list copy reads the C-level storage, so honest rows in a
-    # subclass wrapper survive untouched.
+    # ``__getitem__``/``__iter__`` blew the ``power_disks[:20]`` slice — raw
+    # 500s on GET /api/settings/disk one step past the row laundering. The
+    # plain-list copy reads the C-level storage, so honest rows in a subclass
+    # wrapper survive untouched.
     disks = _as_list(disks)
     power_disks = _as_list(power_disks)
     rows = []
     for d in power_disks[:20]:
-        # _isa: a class-bomb row used to blow the gate itself and 500
+        # _isa: a class-bomb row can otherwise blow the gate itself and 500
         # GET /api/settings/disk before the laundering ever ran.
         if not _isa(d, dict):
             continue
         # Launder each row: a power-disk row that is a dict subclass with a
-        # bombing ``.get`` (the jobs/metrics row-bomb class) used to raise
-        # out of the field reads below and 500 GET /api/settings/disk.
+        # bombing ``.get`` (the jobs/metrics row-bomb class) can otherwise
+        # raise out of the field reads below and 500 GET /api/settings/disk.
         # _mapping_get on the field reads: a hash-shadowing "id"/"name" key
-        # survives the plain-dict copy and used to detonate the C-level
+        # survives the plain-dict copy and can otherwise detonate the C-level
         # compare under the laundered ``.get`` — the same 500.
         d = _as_map(d)
         rows.append({
@@ -947,11 +751,8 @@ def get_disk_settings() -> dict:
             "size_gb": _finite_number(_mapping_get(d, "size_gb")),
         })
     cleaned = _json_tree({
-        # ``smart`` used to pass through raw — the one section of this
-        # payload the sanitizer never touched.  A leftover ``\ud800`` /
-        # over-cap int / non-UTF-8 bytes / items()-bomb subclass inside the
-        # SMART snapshot 500'd GET /api/settings/disk while the same data
-        # rendered fine inside the bundle (which _json_tree's everything).
+        # ``smart`` can otherwise pass through raw — the one section of this
+        # payload the sanitizer never touched.
         "disksleep_minutes": _finite_number(_mapping_get(power, "disksleep")),
         "smart": smart,
         "disk_count": len(disks) or len(power_disks),
@@ -976,17 +777,19 @@ def _panel_update_snapshot() -> dict:
 def get_management_access() -> dict:
     """Unraid Management Access style summary."""
     # The old ``cfg().get("settings") or {}`` read was dead (nothing below
-    # consumed it) and reflected into a leftover dict-subclass ``.get`` /
-    # ``__bool__`` bomb — degrading this whole section of the Settings
-    # bundle to an error row.
+    # consumed it) and reflected into a malformed dict-subclass ``.get`` /
+    # ``__bool__`` bomb — degrading this whole section of the Settings bundle
+    # to an error row.
     auth = settings_section("auth")
-    # _mapping_get: a hash-shadowing key in the stored auth section used to
-    # detonate the bare ``.get`` reads and degrade this whole section.
+    # _mapping_get: a hash-shadowing key in the stored auth section can
+    # otherwise detonate the bare ``.get`` reads and degrade this whole
+    # section.
     username = _json_atom(_mapping_get(auth, "username"))
     if not _isa(username, str) or not username:
         username = "admin"
-    # leftover ``\ud800`` in host_ip() / configured_host() used to 500
-    # GET /api/settings/system and the Management Access tile.
+    # malformed ``\ud800`` in host_ip() / configured_host() can otherwise
+    # trigger HTTP 500 GET /api/settings/system and the Management Access
+    # tile.
     cleaned = _json_tree({
         "panel_port": 8086,
         "auth_enabled": _truthy(_mapping_get(auth, "enabled")),
@@ -1027,19 +830,20 @@ def get_thresholds() -> dict:
     s = settings_section("thresholds")
     out = dict(DEFAULT_THRESHOLDS)
     for k, v in s.items():
-        # Scrub mapping keys before they become response keys: a leftover
-        # ``\ud800`` YAML key blew up Starlette's UTF-8 encode, and a
-        # >4300-digit int key ValueError'd the encoder's key stringify —
-        # both 500'd GET /api/settings/thresholds.
-        # _isa on the key gates (the _json_tree key-arm rule): a
-        # ``__class__``-property bomb as a key detonated the first bare
-        # isinstance itself and 500'd the route one step ahead of the scrub.
+        # Scrub mapping keys before they become response keys: a malformed
+        # ``\ud800`` YAML key would fail on Starlette's UTF-8 encode, and a
+        # >4300-digit int key would otherwise raise ValueError on the
+        # encoder's key stringify — both would otherwise trigger HTTP 500 on
+        # GET /api/settings/thresholds. _isa on the key gates (the _json_tree
+        # key-arm rule): a ``__class__``-property bomb as a key would fail on
+        # the first bare isinstance itself and would otherwise trigger HTTP
+        # 500 on the route one step ahead of the scrub.
         if _isa(k, (bytes, bytearray)):
             try:
                 # Unbound base decode: the old ``bytes(k)`` copy ran a
-                # subclass ``__bytes__`` bomb and 500'd GET
-                # /api/settings/thresholds and /other.  The try is for a
-                # lying ``__class__`` (claims bytes, is not): the entry
+                # subclass ``__bytes__`` bomb and would otherwise trigger HTTP
+                # 500 on GET /api/settings/thresholds and /other. The try is
+                # for a lying ``__class__`` (claims bytes, is not): the entry
                 # drops, its siblings stay.
                 k = (bytes if _isa(k, bytes) else bytearray).decode(
                     k, "utf-8", "replace",
@@ -1059,7 +863,7 @@ def get_thresholds() -> dict:
         if not k or v is None:
             continue
         if k in ("enabled", "smart_enabled"):
-            # type-is, not isinstance: a class-bomb value detonated the
+            # type-is, not isinstance: a class-bomb value would fail on the
             # gate and a bool-liar rode raw into the payload.
             if type(v) is bool:
                 out[k] = v
@@ -1072,20 +876,21 @@ def get_thresholds() -> dict:
 
 def get_other_settings() -> dict:
     """Unraid Other Settings + OMV-style toggles."""
-    # _settings_map, not ``cfg().get("settings") or {}``: a leftover config
+    # _settings_map, not ``cfg().get("settings") or {}``: a malformed config
     # root / settings map that is a dict subclass with a bombing ``.get`` /
-    # ``__bool__`` used to 500 GET /api/settings/other on the very first
-    # read (the json5 bomb class, already laundered in settings_api).
+    # ``__bool__`` can otherwise trigger HTTP 500 GET /api/settings/other on
+    # the very first read (the json5 bomb class, already laundered in
+    # settings_api).
     s = _settings_map()
     alias = settings_section("ip_aliases")
     # _mapping_get on every stored read: the section maps are plain-dict
-    # copies but a leftover *hash-shadowing* key inside them (same hash as
-    # "ips"/"adaptive"/…, raising ``__eq__``) survived the laundering copy
-    # and detonated the C-level compare under a bare ``.get`` — a raw 500
-    # on GET /api/settings/other.
+    # copies but a malformed *hash-shadowing* key inside them (same hash as
+    # "ips"/"adaptive"/…, raising ``__eq__``) survived the laundering copy and
+    # would fail on the C-level compare under a bare ``.get`` — a raw 500 on
+    # GET /api/settings/other.
     ips = _mapping_get(alias, "ips")
     clean_ips = []
-    # _isa: a class-bomb ips value used to blow the gate itself.
+    # _isa: a class-bomb ips value can otherwise blow the gate itself.
     if _isa(ips, list):
         try:
             items = list(ips)
@@ -1093,7 +898,8 @@ def get_other_settings() -> dict:
             raise
         except BaseException:
             # A list *subclass* whose __iter__ raises passes the isinstance
-            # gate; iterating it 500'd GET /api/settings/other.
+            # gate; iterating it would otherwise trigger HTTP 500 on GET
+            # /api/settings/other.
             items = []
         for item in items:
             text = _json_atom(item)
@@ -1103,7 +909,7 @@ def get_other_settings() -> dict:
     if not _isa(netmask, str):
         netmask = "255.255.255.255"
     # _as_text first, then membership: the raw tuple compare gave a
-    # str-subclass ``__eq__`` bomb (and any non-str leftover's reflected
+    # str-subclass ``__eq__`` bomb (and any non-malformed str's reflected
     # ``__eq__``) priority — a raw 500 where every sibling degraded fine.
     resource_mode = _as_text(_mapping_get(s, "resource_mode"))
     return {
@@ -1130,13 +936,8 @@ def get_other_settings() -> dict:
 
 
 def _first_truthy(mapping: dict, *keys):
-    """First truthy ``mapping[key]``, with a leftover ``__bool__`` bomb in a
-    value degrading to "not it" instead of raising out of the ``or`` chain.
-
-    _mapping_get, not a bare ``.get``: the rows are laundered plain dicts
-    but a hash-shadowing key (same hash as "label"/"interval"/…, raising
-    ``__eq__``) survives the copy and used to detonate the C-level compare
-    — a raw 500 on GET /api/settings/scheduler.
+    """First truthy ``mapping[key]``, with a malformed ``__bool__`` bomb in a value
+    degrading to "not it" instead of raising out of the ``or`` chain.
     """
     for key in keys:
         value = _mapping_get(mapping, key)
@@ -1155,18 +956,19 @@ def get_scheduler_summary() -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # leftover ``str(e)`` RecursionError / ``\\ud800`` used to 500 GET /api/settings.
+        # malformed ``str(e)`` RecursionError / ``\\ud800`` can otherwise
+        # trigger HTTP 500 GET /api/settings.
         return {"timers": [], "count": 0, "error": _as_text(e)}
     slim = []
     for t in timers[:40]:
-        # _isa: a class-bomb row used to blow this gate itself and 500
+        # _isa: a class-bomb row can otherwise blow this gate itself and 500
         # GET /api/settings/scheduler ahead of the laundering.
         if not _isa(t, dict):
             continue
         # Launder the row: a timer row that is a dict subclass with a bombing
         # ``.get`` passed the isinstance gate and raised out of the field
-        # reads — a raw 500 on GET /api/settings/scheduler.  The bare ``or``
-        # chains reflected into a leftover value's own ``__bool__`` the same
+        # reads — a raw 500 on GET /api/settings/scheduler. The bare ``or``
+        # chains reflected into a malformed value's own ``__bool__`` the same
         # way; _first_truthy keeps the fallback order without the dispatch.
         t = _as_map(t)
         slim.append({
@@ -1262,11 +1064,6 @@ def _diag_host() -> dict:
     Goes through ``identity_svc.platform_string`` rather than ``platform.platform()``
     so that this and the ``identity`` section beside it -- which also wants it -- share
     one answer instead of racing to shell out twice.
-
-    Absorbs its own failure like every ``_diag_*`` sibling: this header rides
-    the same fan-out as the sections, whose ``ex.map`` re-raises on iteration,
-    so a raise here used to 500 the whole GET /api/diagnostics — the one
-    collector in the wave without the try the module docstring promises.
     """
     try:
         from hub.identity_svc import platform_string
@@ -1510,8 +1307,9 @@ def _persist_diagnostics(bundle: dict) -> tuple[str | None, str | None]:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # Assigned onto the JSON body after ``_json_tree``; leftover ``\\ud800``
-        # / RecursionError on ``str(e)`` used to 500 GET /api/diagnostics.
+        # Assigned onto the JSON body after ``_json_tree``; malformed
+        # ``\\ud800`` / RecursionError on ``str(e)`` can otherwise trigger
+        # HTTP 500 GET /api/diagnostics.
         return None, _as_text(e) or "save failed"
 
 
@@ -1522,13 +1320,7 @@ def unraid_settings_bundle(force: bool = False) -> dict:
     from hub import identity_svc, network_svc
 
     # Twelve independent collectors, each shelling out one to three times
-    # (systemsetup, pmset, sharing, launchctl, diskutil, scutil …). They were run
-    # one after another — several of them inline in the dict literal below — so
-    # the Settings page paid for the whole chain in sequence on every cache miss.
-    # Nothing here reads another's output, so the sequence bought nothing.
-    #
-    # Every collector is absorbed: `.result()` re-raises, and one wedged
-    # ``pmset`` / ``systemsetup`` used to 500 the whole Settings page.
+    # (systemsetup, pmset, sharing, launchctl, diskutil, scutil …).
     f_identity = _pool.submit(identity_svc.get_identity)
     f_alias = _pool.submit(network_svc.alias_auto_status)
     f_shares = _pool.submit(get_share_globals)
@@ -1640,8 +1432,8 @@ def unraid_settings_bundle(force: bool = False) -> dict:
         ],
         "cached_ttl": _BUNDLE_TTL,
     }
-    # identity / alias_auto / exception strings used to skip the sanitizer
-    # that collect_diagnostics already applies; leftover inf / ``\ud800``
-    # 500'd GET /api/settings/system.
+    # identity / alias_auto / exception strings can otherwise skip the
+    # sanitizer that collect_diagnostics already applies; malformed inf /
+    # ``\ud800`` would otherwise trigger HTTP 500 on GET /api/settings/system.
     cleaned = _json_tree(v)
     return cleaned if _isa(cleaned, dict) else v

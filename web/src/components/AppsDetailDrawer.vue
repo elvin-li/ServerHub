@@ -139,8 +139,7 @@
                 {{ finiteText(recGet(tn, 'name')) }} ({{ String(finiteText(recGet(tn, 'id'))).slice(0, 8) }}…){{ recGet(tn, 'active') ? ` · ${t('apps.cf_connected')}` : '' }}
               </option>
             </select>
-            <!-- Error vs empty: a failed tunnel-list fetch used to render as
-                 "No tunnels found", silently hiding the failure. -->
+            <!-- Distinguish tunnel-list fetch failures from an empty tunnel list. -->
             <div class="field-help" v-if="!asArray(recGet(cfStatus, 'tunnels')).length" role="status">
               <template v-if="recGet(cfStatus, 'logged_in') && finiteText(recGet(cfStatus, 'tunnels_error'), '')">{{ t('apps.cf_tunnels_failed') }} {{ finiteText(recGet(cfStatus, 'tunnels_error'), '') }}</template>
               <template v-else>{{ recGet(cfStatus, 'logged_in') ? t('apps.cf_no_tunnels') : t('apps.cf_login_to_list') }}</template>
@@ -468,40 +467,6 @@ useDismissable(detail, closeDetail, detailPanel, {
   line-height: 1.4;
 }
 
-.notes {
-  font-size: 12px;
-  color: var(--txt);
-  background: color-mix(in srgb, var(--warn) 12%, var(--card));
-  border-left: 3px solid var(--warn);
-  padding: 8px 10px;
-  margin: 0 0 10px;
-  white-space: pre-wrap;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.install-log {
-  margin-top: 12px;
-  max-height: 220px;
-  overflow: auto;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--txt);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
-}
-
-.sub-line {
-  font-size: 11px;
-  color: var(--sub);
-  margin-top: 2px;
-  line-height: 1.35;
-}
-
 .auto-toggle {
   display: inline-flex;
   align-items: center;
@@ -535,25 +500,15 @@ useDismissable(detail, closeDetail, detailPanel, {
 }
 
 .drawer-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
   margin-bottom: 12px;
 }
 
 .drawer-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
   line-height: 1.3;
   word-break: break-word;
 }
 
 .drawer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-bottom: 16px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line);

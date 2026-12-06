@@ -87,8 +87,9 @@
 import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { forgetServiceSignature, getServiceSignatures, upsertServiceSignature } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, asTrimmed, finiteN, finiteText, recGet } from '../lib/finite'
+import { asArray, asRecord, finiteN, finiteText, recGet } from '../lib/finite'
 import { backendText } from '../lib/backendText'
+import { parseList } from '../lib/formatHelpers'
 import LoadFailure from './LoadFailure.vue'
 
 const toast = inject('toast')
@@ -115,13 +116,6 @@ function httpValue(http) {
 function fmtPorts(ports) {
   const parts = asArray(ports).map((p) => finiteText(p, '')).filter(Boolean)
   return parts.length ? parts.join(', ') : '—'
-}
-
-function parseList(raw) {
-  return asTrimmed(raw)
-    .split(/[\s,]+/)
-    .map((s) => asTrimmed(s))
-    .filter(Boolean)
 }
 
 async function load() {

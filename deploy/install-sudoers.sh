@@ -3,11 +3,8 @@
 #
 # Why a script instead of `install -m 0440 ...`:
 #
-#  1. The template cannot hardcode an account. The previously installed copy
-#     granted its rules to a user named "serverhub" while the panel ran as
-#     someone else, so every narrowed rule silently missed. Features that needed
-#     them either prompted for a password (impossible from a web request) or
-#     leaned on a separate, far broader grant.
+#  1. The template injects the actual runtime account rather than hardcoding
+#     "serverhub", so every narrowed rule matches the panel user directly.
 #  2. A malformed sudoers file breaks sudo for everyone. `visudo -cf` validates
 #     the generated file BEFORE it is put in place, and the previous file is
 #     backed up so a bad outcome is recoverable.
@@ -61,12 +58,9 @@ if ! id -u "$RUN_USER" >/dev/null 2>&1; then
   exit 1
 fi
 
-# The two substituted values end up inside sudoers command specs, where a
-# space, comma, colon, equals sign or backslash changes what the rule means
-# (and `&`, `|` or a backslash would corrupt the sed replacement below).  A
-# state root such as "/Users/me/My Services/serverhub" used to produce a file
-# that passed `visudo -c` yet granted a different command line than intended.
-# Refuse instead of guessing at the escaping.
+# Substituted values sit inside sudoers command specs where whitespace,
+# punctuation (`&`, `|`), or backslashes alter rule semantics or sed syntax.
+# Refuse unsafe RUN_USER / STATE_ROOT values instead of guessing escaping.
 case "$RUN_USER" in
   ''|*[!A-Za-z0-9_.-]*)
     echo "refusing: account name '$RUN_USER' has characters that are not safe in a sudoers rule" >&2

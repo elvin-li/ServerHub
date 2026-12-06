@@ -74,7 +74,8 @@
 import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { deleteGroupRule, getGroupRules, saveGroupRules } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, asTrimmed, finiteText, recGet } from '../lib/finite'
+import { asArray, asRecord, finiteText, recGet } from '../lib/finite'
+import { parseList } from '../lib/formatHelpers'
 import LoadFailure from './LoadFailure.vue'
 
 const toast = inject('toast')
@@ -109,13 +110,6 @@ function matchSummary(row) {
   const owner = fmtList(rec.auto_port_owner)
   if (owner) parts.push(owner)
   return parts.length ? parts.join(' · ') : '—'
-}
-
-function parseList(raw) {
-  return asTrimmed(raw)
-    .split(/[\s,]+/)
-    .map((s) => asTrimmed(s))
-    .filter(Boolean)
 }
 
 async function load() {

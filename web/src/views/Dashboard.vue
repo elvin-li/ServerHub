@@ -128,9 +128,7 @@
                  already say, so it is decoration for a screen reader. -->
             <component :is="upsIcon" :size="13" aria-hidden="true" />
             <span v-if="finiteN(ups.battery_percent, null) != null" class="ups-pct">{{ withUnit(ups.battery_percent, '%') }}</span>
-            <!-- role=status: mid-outage the poll promotes engaged/restoring/
-                 on-battery/low into this word — the chip's whole signal —
-                 and it used to change silently for a screen reader. -->
+            <!-- role=status announces UPS state transitions to assistive tech. -->
             <span v-if="upsStateLabel" role="status">{{ upsStateLabel }}</span>
           </span>
           <router-link
@@ -772,7 +770,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   Battery, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium,
   Bot, Monitor, Play, Square, Copy, Moon, RefreshCw, Power, Sparkles,
@@ -790,6 +788,7 @@ import {
 import { openAssistant } from '../lib/assistant'
 import { copyToClipboard } from '../lib/clipboard'
 import { asArray, asRecord, barPct, finiteN, finiteText, fmtGb, fmtTs, hrefText, withUnit } from '../lib/finite'
+import { barClass, cpuNum, shortImage } from '../lib/formatHelpers'
 import { enumLabels } from '../lib/enumLabels'
 import { dockerStatusLabel } from '../lib/dockerStatus'
 import { injectI18n } from '../i18n'
@@ -814,14 +813,14 @@ const PROC_CHART_HEIGHT = 128
 // guard refreshed authState before this component was allowed to mount.
 const isMemberView = computed(() => authState.authenticated && authState.role === 'member')
 
-const status = ref(null)
+const status = shallowRef(null)
 const highMode = computed(() => status.value?.resource_mode === 'high')
-const storage = ref(null)
-const host = ref(null)
-const metrics = ref([])
-const alerts = ref(null)
-const containers = ref(null)
-const cstats = ref({})
+const storage = shallowRef(null)
+const host = shallowRef(null)
+const metrics = shallowRef([])
+const alerts = shallowRef(null)
+const containers = shallowRef(null)
+const cstats = shallowRef({})
 // When the CPU/MEM figures in cstats were last actually collected.  The 90s
 // heavy tick deliberately skips `docker stats` (it costs ~2s), so those columns
 // would otherwise freeze at whatever the first paint captured with no hint to
@@ -835,27 +834,23 @@ const clock = ref(Date.now())
 const cstatsStale = computed(
   () => cstatsAt.value > 0 && clock.value - cstatsAt.value > 180000
 )
-const ports = ref(null)
+const ports = shallowRef(null)
 // UPS / battery snapshot; the tile renders only when `present` is true, so a
 // desktop with no UPS never shows an empty card.
-const ups = ref(null)
-const ollama = ref(null)
-const sensors = ref(null)
-const bookmarks = ref([])
-const health = ref(null)
+const ups = shallowRef(null)
+const ollama = shallowRef(null)
+const sensors = shallowRef(null)
+const bookmarks = shallowRef([])
+const health = shallowRef(null)
 const busy = ref(false)
 const loading = ref(false)
-// Latched failure for the three loads the page cannot render without (status,
-// sensors, host). Every loader here used to swallow its rejection, which had two
-// consequences on the landing page: a backend that started failing left the
-// previous numbers on screen indefinitely with nothing marking them stale, and a
-// failed *first* load left the skeleton up forever because the skeleton is gated
-// on host/sensors still being null. Secondary tiles (bookmarks, health, ports)
-// keep their quiet .catch: one failing probe should not raise a page-level alarm.
+// Latched failure for the three required landing probes (status, sensors, host)
+// so a dead backend shows an alert rather than stalling on stale data or a
+// permanent skeleton. Secondary tiles keep quiet fallbacks.
 const loadError = ref('')
 const pwrBusy = ref(false)
 const ssBusy = ref(false)
-const powerData = ref({})
+const powerData = shallowRef({})
 // False until getPower() has succeeded at least once, and again after a failure.
 // Gates the Screen Sharing toggle so an unreadable state is never rendered as
 // "off" with an Enable button next to it.
@@ -872,7 +867,7 @@ function savedMetricRange() {
 }
 const metricRange = ref(savedMetricRange())
 // { since, until } of the last range response; null on the legacy shape.
-const metricsMeta = ref(null)
+const metricsMeta = shallowRef(null)
 // True only while an operator-initiated range switch is in flight; the 90s
 // background refresh must not flash a loading line under stable charts.
 const metricsSwitching = ref(false)
@@ -1116,10 +1111,8 @@ const upsIcon = computed(() => {
 const upsStateLabel = computed(() => {
   if (upsPolicyPhase.value === 'engaged') return t('dashboard.ups_policy_engaged')
   if (upsPolicyPhase.value === 'restoring') return t('dashboard.ups_policy_restoring')
-  // The red paint (upsChipClass danger) used to be the *only* low-battery
-  // signal — e.g. recharging under the alert floor after an outage, back on
-  // AC: a red chip with no word for sighted users, nothing at all for a
-  // screen reader. Spell the state, the Containers/Network LED rule.
+  // Pair explicit state text with danger color so screen readers and color-blind
+  // users both see low-battery status cleanly.
   if (upsLow.value) return t('dashboard.ups_low')
   if (ups.value?.on_battery) return t('dashboard.ups_on_battery')
   return ''
@@ -1242,9 +1235,7 @@ function bmLabel(b) {
   return t('dashboard.bm_down')
 }
 
-// Shared x-axis for the three resource charts. Index-based x used to
-// squeeze omitted rollup windows together so a 30d hole looked like a
-// 90s gap; LineChart plots these as (t - tMin) / (tMax - tMin).
+// Shared timestamp axis across resource charts so rollup gaps keep real scale.
 const metricTimes = computed(() => asArray(metrics.value).map(p => p.t ?? null))
 
 // The `*_max` peak series only exist on aggregated points (5m/1h tiers and
@@ -1277,12 +1268,15 @@ const cpuChartSeries = computed(() => [
 
 // History only stores total cpu_used_pct; split by the live user/sys mix so
 // the Activity Monitor stack still reads as system (bottom) + user (top).
-const cpuAppleChartSeries = computed(() => {
+const cpuSysRatio = computed(() => {
   const u = finiteN(cpu.value.user, 0)
   const s = finiteN(cpu.value.sys, 0)
   const busy = u + s
-  const sysR = busy > 0 ? s / busy : 0.35
-  const userR = busy > 0 ? u / busy : 0.65
+  return busy > 0 ? Math.round((s / busy) * 20) / 20 : 0.35
+})
+const cpuAppleChartSeries = computed(() => {
+  const sysR = cpuSysRatio.value
+  const userR = 1 - sysR
   const pts = asArray(metrics.value)
   return [
     {
@@ -1470,11 +1464,6 @@ async function copyOllamaApi() {
   if (!dashAlive) return
   toast(ok ? '✅ ' + t('common.copied') : '❌ ' + t('common.copy_failed'))
 }
-function barClass(pct) {
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warn'
-  return ''
-}
 function shortMount(v) {
   const mount = finiteText(v.mount, '')
   if (mount === '/') return t('dashboard.mount_system')
@@ -1482,12 +1471,6 @@ function shortMount(v) {
   if (mount.startsWith('/Volumes/')) return mount.slice(9)
   if (v.kind === 'orbstack') return t('dashboard.mount_orbstack')
   return mount || '—'
-}
-function shortImage(img) {
-  const s = String(finiteText(img, ''))
-  if (!s) return ''
-  const leaf = s.split('/').pop()
-  return leaf.length > 36 ? leaf.slice(0, 34) + '…' : leaf
 }
 function led(state) {
   if (state === 'ok') return 'on'
@@ -1512,11 +1495,6 @@ function fmtN(v) {
   const n = typeof v === 'number' ? v : Number(v)
   if (!Number.isFinite(n)) return '—'
   return Math.abs(n) >= 10 ? Math.round(n * 10) / 10 : Number(n.toFixed(2))
-}
-function cpuNum(s) {
-  if (!s) return null
-  const n = parseFloat(String(s).replace('%', ''))
-  return Number.isFinite(n) ? n : null
 }
 function formatBps(bps) {
   const n = Number(bps)
@@ -1549,11 +1527,8 @@ async function refresh() {
     return false
   }
 }
-// The full (non-light) sensors request still waiting on the host, if any.  A
-// tick that comes due while it runs shares it instead of sending a second
-// request for the same data: the second one used to take a newer generation,
-// so the full answer (Top CPU, RX/TX) was thrown away when it arrived.
-// Refresh (force) still re-probes.
+// In-flight full sensors request, shared by overlapping ticks so newer timers
+// do not discard the first full answer; forced Refresh still re-probes.
 let fullSensorsInflight = null
 async function loadSensors(force = false, { light = false } = {}) {
   if (!force && fullSensorsInflight) return fullSensorsInflight
@@ -1592,8 +1567,7 @@ async function fetchSensors(force, { light }) {
     } else {
       sensors.value = next
     }
-    // Do not clear a banner another loader raised: a sensors tick used to
-    // hide a failed host/status read and then Attention said "all healthy".
+    // Preserve any error banner already raised by another loader.
   } catch (e) {
     if (!dashAlive || generation !== sensorsGeneration) return false
     loadError.value = finiteText(e.message || String(e), '')
@@ -1652,11 +1626,8 @@ async function refreshHeavy(forceSensors = false, withDockerStats = false) {
       loadError.value = finiteText(e.message || String(e), '')
       hostOk = false
     }),
-    // Failures leave these null rather than fabricating []: an empty array is
-    // the tile's "fetched, and none" claim, and a dead backend used to make
-    // Ports say "None" and Recent alerts say "None" as if that were verified.
-    // Null keeps the placeholder row, which reads load_failed once loadError
-    // (the host probe, the canonical liveness signal) reports the tick failed.
+    // Leave failed slices null rather than fabricating [] so placeholders show
+    // load_failed cleanly when loadError reflects host probe failure.
     getAlerts(12).then(a => { if (stillHere()) alerts.value = asArray(a.alerts) }).catch(() => {}),
     getListeningPorts(40).then(p => { if (stillHere()) ports.value = asArray(p.ports) }).catch(() => {}),
     getUps().then(u => { if (stillHere()) ups.value = u }).catch(() => {}),
@@ -1744,8 +1715,10 @@ function onPtrRefresh() {
   else void refreshAll()
 }
 
+let dashReady = false
 onMounted(() => {
   dashAlive = true
+  dashReady = false
   window.addEventListener('ptr-refresh', onPtrRefresh)
   void (async () => {
     await refresh()
@@ -1755,16 +1728,18 @@ onMounted(() => {
       void refreshHeavy(false, highMode.value)
     }
     if (!dashAlive) return
+    dashReady = true
     startDashTimers()
   })()
 })
 watch(highMode, (_mode, _prev, onCleanup) => {
-  if (!dashAlive) return
+  if (!dashAlive || !dashReady) return
   startDashTimers()
   onCleanup(stopDashTimers)
 })
 onUnmounted(() => {
   dashAlive = false
+  dashReady = false
   heavyGeneration += 1
   metricsGeneration += 1
   sensorsGeneration += 1
@@ -2133,8 +2108,7 @@ button.host-assist { cursor: pointer; font: inherit; color: inherit; }
 .disk-temp { color: var(--txt); font-weight: 700; font-family: ui-monospace, Menlo, monospace; }
 .disk-unavailable, .disk-empty { margin-top: 2px; color: var(--sub); font-size: 10px; line-height: 1.25; }
 
-/* Now an h3 inside an h2-headed tile, so `.tile h3` claims margin-bottom where
-   `.section-title` used to.  Pinned here so the level change is invisible. */
+/* Top-CPU h3 inside an h2-headed tile keeps compact `.section-title` spacing. */
 .top-cpu-head { justify-content: space-between; margin: 10px 0 8px; }
 .ollama-api-wrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .ollama-api {

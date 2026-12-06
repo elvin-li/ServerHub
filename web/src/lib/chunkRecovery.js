@@ -2,20 +2,14 @@
  * Recover when a lazily-loaded route chunk no longer exists on the server.
  *
  * Every page except the dashboard is a dynamic import, and the service worker
- * serves `/assets/` cache-first. So a tab holding a previous build's `index.html`
- * asks for that build's chunk hashes. For a route the user already visited the
- * chunk is in the SW cache and still works; for a route they have *not* visited
- * the request goes to the network, where a rebuild has since removed that hash —
- * the import rejects and the page simply never opens, with no error the user can
- * act on. Observed exactly this way: every previously-visited page worked while
- * one new route was dead.
+ * serves `/assets/` cache-first. A tab holding an older build's `index.html`
+ * fails when importing an unvisited route whose chunk hash no longer exists
+ * on the server.
  *
- * The fix is to treat a failed chunk fetch as "my shell is stale" and reload once
- * so the browser picks up the current `index.html`. Reloading is guarded by a
- * session flag because if the chunk is genuinely missing server-side, an
- * unguarded reload becomes an infinite refresh loop — worse than the dead route.
- * The flag is cleared on the next successful navigation, so a later staleness
- * can recover again.
+ * Treat a failed chunk fetch as a stale shell and reload once to pick up the
+ * current `index.html`, guarded by a session flag so genuinely missing server
+ * chunks do not cause an infinite reload loop. The flag clears on the next
+ * successful navigation so later updates recover too.
  */
 const FLAG = 'serverhub-chunk-reload'
 

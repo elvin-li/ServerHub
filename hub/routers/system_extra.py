@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import platform
-import re
 from typing import Optional
 from urllib.parse import quote
 
@@ -15,9 +14,9 @@ from hub.resource_mode import is_high
 from hub.host_address import default_interface, host_ip, interface_address
 from hub.paths import DOCKER, ORB
 from hub.util import LazyPool, cached_snapshot, fan_out, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def _audit_host_change(event: str, request: Request | None, **fields) -> None:
@@ -35,135 +34,19 @@ def _audit_host_change(event: str, request: Request | None, **fields) -> None:
     )
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property* — an
-    ``sh`` output from a patched/odd ``sh`` — used to detonate ``_as_text``'s
-    bytes gate itself and 500 GET /api/system/host (the dash9 host_address
-    rule).
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==``/``!=`` probes; a bomb reads as failure.
-
-    This router does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__``/``__ne__`` raises used to detonate the
-    bare ``rc == 0`` / ``rc != 0`` probes in ``_host_snapshot`` / ``_mem_gb``
-    / ``_ncpu_int`` — a raw 500 on GET /api/system/host (the health9 /
-    dash9 host_address rule).  ``-255`` is no honest exit status, so a bomb
-    keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            return int.__index__(rc)
-        return int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    The nginx/docker11 guarded-shape rule: this router does not own ``sh``
-    (tests and tooling patch it), and a leftover riding the *shape* of the
-    return — a 2-tuple, a scalar, a tuple subclass whose ``__iter__``
-    raises, a lying-``__class__`` tuple impostor — used to detonate the
-    bare ``rc, hostname, _ = …`` unpacks in ``_host_snapshot``, one seam
-    past the ``_result`` guard that only absorbs a *raising* future — a
-    raw 500 on GET /api/system/host.  Junk degrades to ``(-255, "", "")``:
-    nonzero, never a success rc, so the platform fallbacks stay in force.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb (fails False)."""
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _as_text(value) -> str:
-    """``sh`` leftovers arrive as bytes/None; ``.isdigit`` / JSON need text."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 #: Dashboard heavy tick is 90s in low mode. A 20s snapshot expired before
 #: every sit tick, so each one re-ran engine_up (~800ms) plus the iface
@@ -279,10 +162,13 @@ def _iface_addresses(route_iface: str) -> list[dict]:
 
 
 def _mem_gb(rc, memsize):
-    """``hw.memsize`` as GiB, or None.  A 400-digit leftover OverflowError'd ``/``."""
+    """``hw.memsize`` as GiB, or None. A 400-digit malformed would otherwise raise
+    OverflowError on ``/``.
+    """
     try:
-        # _rc_int: an rc-subclass ``__ne__`` bomb raised RuntimeError past
-        # the typed catch below and 500'd GET /api/system/host.
+        # _rc_int: an rc-subclass ``__ne__`` bomb raised RuntimeError past the
+        # typed catch below and would otherwise trigger HTTP 500 on GET
+        # /api/system/host.
         if _rc_int(rc) != 0 or not memsize.isdigit():
             return None
         gb = round(int(memsize) / 2**30, 1)
@@ -294,12 +180,7 @@ def _mem_gb(rc, memsize):
 
 
 def _ncpu_int(rc, ncpu):
-    """``hw.ncpu`` as int, or None.
-
-    ``isdigit()`` does not bound length: ``int()`` of a >4300-digit leftover
-    is ValueError (CPython's str->int cap), which used to 500
-    GET /api/system/host — one line below the already-guarded ``_mem_gb``.
-    """
+    """``hw.ncpu`` as int, or None."""
     try:
         # _rc_int: same rc-``__ne__`` bomb class as _mem_gb.
         if _rc_int(rc) != 0 or not ncpu.isdigit():
@@ -350,17 +231,17 @@ def _host_snapshot() -> dict:
         except BaseException:
             return fallback
 
-    # `.result()` re-raises; one sysctl/docker timeout must not 500 /api/system/host.
-    # _sh3 on the raw sh futures: an answer-shape bomb used to detonate
-    # the bare unpack itself, which no _result fallback could absorb.
+    # `.result()` re-raises; one sysctl/docker timeout must not 500
+    # /api/system/host.
     rc, hostname, _ = _sh3(_result(f_hostname, (1, "", "")))
     rc3, model, _ = _sh3(_result(f_model, (1, "", "")))
     rc4, ncpu, rc_m, memsize = _result(f_hw, (1, "", 1, ""))
     hostname, model = _as_text(hostname), _as_text(model)
     ncpu, memsize = _as_text(ncpu), _as_text(memsize)
-    # _truthy, not a bare ``bool``: a leftover ``__bool__`` bomb planted in
-    # the engine cache used to detonate the eagerly-evaluated fallback (it
-    # ran even when the probe future succeeded) and 500 GET /api/system/host.
+    # _truthy, not a bare ``bool``: a malformed ``__bool__`` bomb planted in
+    # the engine cache can otherwise detonate the eagerly-evaluated fallback
+    # (it ran even when the probe future succeeded) and 500 GET
+    # /api/system/host.
     if f_engine is not None:
         engine = _result(f_engine, None)
         orbstack = _truthy(engine if engine is not None else peek_engine())
@@ -372,7 +253,7 @@ def _host_snapshot() -> dict:
     # times and both fields are documented to carry it.
     ip = host_ip()
     # _rc_int on the hostname/model probes: an rc-subclass ``__eq__`` bomb
-    # from a patched/odd ``sh`` used to detonate these bare reads.
+    # from a patched/odd ``sh`` can otherwise detonate these bare reads.
     return {
         "hostname": hostname if _rc_int(rc) == 0 else _as_text(platform.node()),
         "platform": _as_text(identity_svc.platform_string()),
@@ -386,7 +267,8 @@ def _host_snapshot() -> dict:
         "interfaces": ifaces,
         "orbstack": orbstack,
         # shutil.which resolves these at import from a surrogateescape-decoded
-        # PATH; a leftover lone surrogate served raw 500'd the UTF-8 encode.
+        # PATH; a lone surrogate served raw would otherwise trigger HTTP 500
+        # on the UTF-8 encode.
         "docker_cli": _as_text(DOCKER),
         "orb_cli": _as_text(ORB),
     }
@@ -414,8 +296,9 @@ class NetDnsBody(BaseModel):
 
 @router.get("/api/system/network/services")
 def network_services():
-    # The listing wrapper, not the raw read: a vanished networksetup used
-    # to answer 200 {"services": []} here — see network_services_listing.
+    # The listing wrapper, not the raw read: a vanished networksetup can
+    # otherwise answer 200 {"services": []} here — see
+    # network_services_listing.
     return {"services": network_svc.network_services_listing()}
 
 
@@ -631,9 +514,9 @@ def system_diagnostics():
 @router.get("/api/system/scheduler")
 def system_scheduler():
     # _json_tree, not a raw passthrough (the /api/scheduler alias rule from
-    # host6): this route used to hand the timer rows straight to Starlette
-    # while both scheduler siblings sanitized the same data — a leftover
-    # ``\ud800`` label, an over-cap plist int or a subclass row bomb
+    # host6): this route can otherwise hand the timer rows straight to
+    # Starlette while both scheduler siblings sanitized the same data — a
+    # malformed ``\ud800`` label, an over-cap plist int or a subclass row bomb
     # answered a raw 500 here and a 200 there.
     timers = system_settings_svc._json_tree(tools_svc.launchd_timers())
     if not _isa(timers, list):

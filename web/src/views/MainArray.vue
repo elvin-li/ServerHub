@@ -475,9 +475,7 @@
           <label>{{ t('main_extra.vol_name') }}</label>
           <input v-model="formatName" type="text" :aria-label="t('main_extra.vol_name')" />
           <label>{{ t('main_extra.confirm') }}</label>
-          <!-- The aria-label used to repeat the placeholder, so the control was
-               announced as its example value instead of what it is; the grid
-               <label> above carries the real name. -->
+          <!-- Keep aria-label paired with the field name while placeholder shows the example value. -->
           <input v-model="formatConfirm" type="text" :placeholder="t('main_extra.format_type_ph', { name: finiteText(recGet(formatTarget, 'volume_name'), '') || finiteText(recGet(formatTarget, 'id')) })" :aria-label="t('main_extra.confirm')"/>
         </div>
         <p style="font-size:11px;color:var(--sub);margin:8px 0 12px">
@@ -661,7 +659,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { getStorage, getThresholds, manageStorageDevice, setDiskPower, getSmartOverview, startSmartTest } from '../api/client'
 import { injectI18n } from '../i18n'
 import { startVisibleInterval } from '../lib/poll'
@@ -674,7 +672,7 @@ import LoadFailure from '../components/LoadFailure.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 const { volumeKind } = enumLabels(t)
-const data = ref(null)
+const data = shallowRef(null)
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -692,7 +690,7 @@ const formatName = ref('')
 const formatConfirm = ref('')
 const smartModal = ref(false)
 const smartPanel = ref(null)
-const smartData = ref(null)
+const smartData = shallowRef(null)
 const smartLoading = ref(false)
 const smartError = ref('')
 const smartTestBusy = ref(false)
@@ -710,9 +708,8 @@ const refreshTimers = new Set()
 // loadSeq guards that backfill so it can never overwrite a newer refresh.
 const pendingFull = ref(false)
 let loadSeq = 0
-// Bumped only on unmount; disk actions and their scheduled re-reads check it.
-// They used to check loadSeq, which every 45s poll bumps, so an action that
-// overlapped a tick lost its toast, its status line and its follow-up read.
+// Bumped only on unmount so periodic 45s status polls never discard an in-flight
+// disk action toast, status line, or scheduled follow-up read.
 let pageGeneration = 0
 let pageAlive = true
 

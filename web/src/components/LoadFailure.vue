@@ -10,9 +10,8 @@
   A toast cannot carry this. It is gone in four seconds, while the wrong empty
   state stays on screen indefinitely and offers no way to retry.
 
-  Rendered above the content rather than instead of it: on a *re*-load failure the
-  previously fetched rows are still the best information available, and blanking
-  them would lose data the operator was reading.
+  Rendered above the content rather than instead of it: on a reload failure the
+  already fetched rows stay visible so operators keep reading while retrying.
 -->
 <template>
   <div class="load-failure" role="alert">

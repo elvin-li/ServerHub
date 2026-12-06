@@ -8,11 +8,8 @@
 # which fills in the account actually running the panel, validates the result with
 # `visudo -cf` before it is put in place, and keeps a backup.
 #
-# Do NOT copy this file directly.  Hardcoding an account name is the bug this
-# template exists to prevent: the previously installed copy granted its rules to a
-# user named "serverhub" while the panel ran as someone else, so every narrowed
-# rule silently missed and the features relying on them fell back to either an
-# interactive password prompt or a separate, far broader grant.
+# Do NOT copy this file directly: install-sudoers.sh injects the active runtime
+# account in place of __SERVERHUB_USER__ so narrowed rules always match.
 #
 # Verify with:
 #     deploy/install-sudoers.sh --verify
@@ -184,13 +181,8 @@ Cmnd_Alias SERVERHUB_SCREENSHARING = \
 # Managed IP aliases and Wi-Fi power.  `alias`/`-alias` only; the panel cannot
 # reconfigure an interface's primary address, MTU, or bring a link down.
 #
-# These rules used to mix `*` globs with a trailing regex, on the belief that a
-# regex was only legal as the last argument.  It is not: because a regex spans
-# the entire argument string (see the header), every field can be pinned at once,
-# so the globs are gone.  That closes a real hole -- sudo's `*` does not mean
-# "one token", so `-setairportpower * on` also matched `-setairportpower en0 evil
-# on` (verified on macOS sudo 1.9.17p2).  Now the interface name is constrained
-# to a plausible name and the operand to `on`/`off`, with nothing after it.
+# Pin every argument inside one anchored regex (instead of mixing `*` globs)
+# so sudo enforces exact token boundaries such as interface name and on/off.
 #
 # Shapes come from hub/network_svc: add_alias() runs `ifconfig <dev> alias <ip>
 # netmask <mask>`, remove_alias() runs `ifconfig <dev> -alias <ip>`.

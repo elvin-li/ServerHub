@@ -7,6 +7,7 @@ import time
 from types import MappingProxyType
 
 from hub import docker_api
+from hub import config as hub_config
 from hub.config import override
 from hub.docker_cli import note_engine_up
 from hub.group_rules import configured_group_rules, resolve_group
@@ -14,20 +15,12 @@ from hub.host_address import resolve_value
 from hub.paths import DOCKER
 from hub.service_signatures import configured_signatures, identify, image_basename
 from hub.util import sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
+_ORIG_OVERRIDE = override
 
 
 _TTL = 4.0
@@ -207,6 +200,8 @@ def _refresh():
     extras = configured_signatures() if rc == 0 else []
     rules = configured_group_rules() if rc == 0 else []
     if rc == 0:
+        use_cached_ov = override is _ORIG_OVERRIDE and hub_config.override is _ORIG_OVERRIDE
+        ov_all = hub_config.overrides_map() if use_cached_ov else None
         for line in out.splitlines():
             # maxsplit=4: the last field is a Docker *label*, which is an
             # arbitrary string.  A plain split() turned a label containing a tab
@@ -224,7 +219,8 @@ def _refresh():
             # `{{.Names}}` joins a container's names with commas.
             for alias in name.split(","):
                 states[alias] = (st, status)
-            ov = resolve_value(override(name))
+            raw_ov = hub_config.override_from(ov_all, name) if use_cached_ov else override(name)
+            ov = resolve_value(raw_ov)
             if not _isinst(ov, dict):
                 ov = {}
             if ov.get("hide"):

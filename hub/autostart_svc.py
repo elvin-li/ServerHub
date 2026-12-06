@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import plistlib
-import re
 from pathlib import Path
 
 from hub import cli_args
@@ -17,7 +16,7 @@ from hub.errors import CODES, api_error
 from hub.launchd_cache import invalidate_launchd, loaded_labels
 from hub.util import (
     cached_snapshot, fan_out, launchctl_timeout_text, read_bytes_capped, reap_async, run_capped, sh,
-    strftime_now, utf8_env,
+    strftime_now, utf8_env, brew_env as _brew_env_impl,
 )
 from hub.brew_cache import brew_services_list, invalidate_brew_services
 
@@ -35,12 +34,12 @@ from hub.paths import AGENTS_DIR, user_home  # noqa: E402
 # autostart quietly reported "brew missing" on a host where other pages using
 # hub.paths.BREW worked fine.
 from hub.paths import BREW  # noqa: E402
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 _TTL = 12.0
-#: Leftover multi-MB LaunchAgent plist used to OOM GET /api/apps/autostart.
+#: Multi-MB LaunchAgent plist can otherwise OOM GET /api/apps/autostart.
 _PLIST_CAP = 256 * 1024
 
 # Same code (and localized string) native_catalog registers for its own
@@ -52,91 +51,14 @@ CODES.setdefault(
 )
 
 
-def _isinstance(value, types) -> bool:
-    """isinstance that survives a leftover raising ``__class__`` property.
-
-    When the type check fails, CPython's isinstance consults
-    ``value.__class__`` — so a leftover object whose ``__class__`` is a
-    raising property used to blow the snapshot gate / field probes in
-    :func:`_brew_service_items` (wiping every Homebrew row into overview()'s
-    _safe fallback) and the ``_plain_rc`` probes that run outside the toggle
-    trys.  A real subclass never reaches the ``__class__`` lookup (the type
-    check answers first) — the brew_svc/brew_cache ``_isinstance`` convention.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinstance = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """JSON-safe leftover. ``\\ud800`` in brew/Popen messages used to 500 autostart JSON.
-
-    Unbound through the base types, like brew_svc._as_text: a leftover
-    bytes-subclass whose bound ``.decode`` raises (or a str-subclass whose
-    ``.encode`` does — including one minted by a self-``__str__``) used to
-    raise out of the launchctl log tail below and 500 POST /api/apps/autostart.
-    Guarded isinstance: a ``__class__`` property bomb used to blow the chain.
-    """
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _plain_rc(value):
-    """Exact-type launchctl/brew rc for the post-spawn tails below.
-
-    The vanished-brew sentinel check in :func:`set_brew_autostart` and the
-    ``ok`` render must run *outside* the spawn try (its broad except used to
-    swallow the coded 503 raise), so a leftover numeric-subclass rc whose
-    ``__eq__`` raises used to 500 POST /api/apps/autostart after the run had
-    already finished — the exact class brew_svc.service_action sealed, left
-    over in this sibling.  Unbound base-type calls dodge the override;
-    anything non-numeric degrades to None.  Guarded isinstance: a leftover
-    rc whose ``__class__`` property raises used to blow the first probe here.
-    """
+    """Exact-type launchctl/brew rc for the post-spawn tails below."""
     if type(value) is bool:
         return int(value)
     if _isinstance(value, int) and type(value) is not bool:
@@ -157,12 +79,7 @@ def _plain_rc(value):
 
 
 def _rc_note(op: str, rc) -> str:
-    """``{op} rc={rc}`` for the launchctl toggle message, whatever rc's shape.
-
-    A leftover over-cap rc (hex-minted ints dodge CPython's str->int digit
-    cap) used to ValueError the f-string and 500 POST /api/apps/autostart
-    after launchctl had already run; subclass rc bombs degrade via _plain_rc.
-    """
+    """``{op} rc={rc}`` for the launchctl toggle message, whatever rc's shape."""
     rc = _plain_rc(rc)
     if rc is None:
         return f"{op} rc=unknown"
@@ -172,25 +89,13 @@ def _rc_note(op: str, rc) -> str:
         return f"{op} rc=unknown"
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
-def _is_file(path: Path) -> bool:
-    try:
-        return path.is_file()
-    except OSError:
-        return False
+_is_file = _safe.safe_is_file
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
 def _plist_label(pl: dict, fallback: str) -> str:
@@ -240,15 +145,7 @@ SCRIPT_LABEL_CANDIDATES = (
 
 
 def _brew_env() -> dict:
-    env = dict(os.environ)
-    path = env.get("PATH", "")
-    for p in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
-        if p not in path:
-            path = p + ":" + path
-    env["PATH"] = path
-    env.setdefault("HOMEBREW_NO_AUTO_UPDATE", "1")
-    env.setdefault("HOMEBREW_NO_ANALYTICS", "1")
-    return env
+    return _brew_env_impl()
 
 
 def _uid_domain() -> str:
@@ -270,13 +167,14 @@ def _write_plist(path: Path, data: dict) -> None:
     try:
         secure_io.replace_bytes(path, plistlib.dumps(data))
     except (OSError, OverflowError, ValueError, TypeError, RecursionError) as exc:
-        # plistlib.loads reads any <integer> — the 0x… spelling parses uncapped
-        # past CPython's digit limit — but the dumps writer refuses ints outside
-        # the 64-bit window with OverflowError (the files_svc/ondemand class).
-        # That, or an unwritable LaunchAgents dir (OSError from replace_bytes),
-        # used to 500 POST /api/apps/autostart for a launchd/script toggle on a
-        # plist that had already passed the bad_plist gate — homebrew.mxcl.*
-        # agents included.  Same coded 409 as native_catalog's agent writes.
+        # plistlib.loads reads any <integer> — the 0x… spelling parses
+        # uncapped past CPython's digit limit — but the dumps writer refuses
+        # ints outside the 64-bit window with OverflowError (the
+        # files_svc/ondemand class). That, or an unwritable LaunchAgents dir
+        # (OSError from replace_bytes), can otherwise trigger HTTP 500 POST
+        # /api/apps/autostart for a launchd/script toggle on a plist that had
+        # already passed the bad_plist gate — homebrew.mxcl.* agents included.
+        # Same coded 409 as native_catalog's agent writes.
         label = data.get("Label") if _isinstance(data.get("Label"), str) else path.stem
         raise api_error(
             "catalog.plist_write_failed", label=label, detail=_as_text(exc)
@@ -286,20 +184,9 @@ def _write_plist(path: Path, data: dict) -> None:
 def _loaded_labels() -> frozenset[str]:
     """Every loaded job in this session, from one `launchctl list`.
 
-    This used to be called once *per label* from inside the plist loop, which is
-    what made /api/apps/autostart cost 63 subprocesses on a 29-agent host:
-    `launchctl list` already reports every job, so asking it again for each agent
-    was N-1 invocations of one command answering one question.
-
     The listing itself now lives in :mod:`hub.launchd_cache`, shared with the health
     checks and the native catalog -- `/api/apps/managed` walks both this module and
     that one, and so ran two listings per page.
-
-    A set of labels rather than the raw text it used to return, because the caller's
-    test was ``label in text``: a substring match, which answers yes for
-    ``local.foo`` when only ``local.foobar`` is loaded.  Exact matching can only
-    move an answer from a wrong yes to the per-label probe below, which is the one
-    that can actually tell.
     """
     return loaded_labels()
 
@@ -376,11 +263,8 @@ def _brew_service_items() -> list[dict]:
     if not _is_file(Path(BREW)):
         return []
     items = []
-    # Shared TTL cache: this list was being fetched once per caller, and
-    # `brew services list --json` costs ~1.3s each time.  Guarded probes:
-    # a snapshot object — or one element — whose ``__class__`` property
-    # raises used to blow the gates below (which run outside any try here)
-    # into overview()'s _safe fallback and wipe every Homebrew row.
+    # Shared TTL cache: this list was being fetched once per caller, and `brew
+    # services list --json` costs ~1.3s each time.
     try:
         data = brew_services_list()
     except _CONTROL_FLOW:
@@ -390,10 +274,11 @@ def _brew_service_items() -> list[dict]:
     if not _isinstance(data, list):
         return []
     # Unbound base iteration into an exact list, the brew_cache._copy_items
-    # convention: a leftover list-subclass ``__iter__`` bomb (or a
-    # dict-subclass row whose ``get`` raises below) used to raise out of this
-    # collector into overview()'s _safe fallback and wipe every Homebrew row
-    # from GET /api/apps/autostart instead of costing only the poisoned value.
+    # convention: a malformed list-subclass ``__iter__`` bomb (or a
+    # dict-subclass row whose ``get`` raises below) can otherwise raise out of
+    # this collector into overview()'s _safe fallback and wipe every Homebrew
+    # row from GET /api/apps/autostart instead of costing only the poisoned
+    # value.
     try:
         rows = [s for s in list.__iter__(data) if _isinstance(s, dict)]
     except _CONTROL_FLOW:
@@ -403,8 +288,8 @@ def _brew_service_items() -> list[dict]:
     from hub.brew_svc import _HIDE_BREW
     for s in rows:
         # _as_text yields an exact, surrogate-scrubbed str: a str-subclass
-        # name/status whose ``__format__``/``.lower()`` raises used to bomb
-        # the f-string / bound-lower below the same way.
+        # name/status whose ``__format__``/``.lower()`` raises can otherwise
+        # bomb the f-string / bound-lower below the same way.
         name = _as_text(dict.get(s, "name"))
         if not name or name in _HIDE_BREW:
             continue
@@ -412,7 +297,7 @@ def _brew_service_items() -> list[dict]:
         raw_file = dict.get(s, "file")
         if _isinstance(raw_file, (str, bytes, bytearray)):
             # _as_text, not bound ``.decode``: a bytes-subclass decode bomb
-            # used to raise here and cost the whole collector.
+            # can otherwise raise here and cost the whole collector.
             file_path = _as_text(raw_file)
         else:
             file_path = ""
@@ -473,7 +358,8 @@ def set_brew_autostart(name: str, enabled: bool) -> dict:
         )
         msg = _as_text(msg).strip()
     except RecursionError:
-        # leftover ``str(e)`` RecursionError is not OSError; PUT brew autostart used to 500.
+        # malformed ``str(e)`` RecursionError is not OSError; PUT brew
+        # autostart can otherwise trigger HTTP 500.
         return {"ok": False, "message": "action failed"}
     except _CONTROL_FLOW:
         raise
@@ -481,20 +367,13 @@ def set_brew_autostart(name: str, enabled: bool) -> dict:
         return {"ok": False, "message": _as_text(e) or "action failed"}
     # Exact-type rc before the comparisons below: they run outside the try
     # (deliberately, so the coded 503 raise cannot be swallowed), which meant
-    # a leftover numeric-subclass rc whose ``__eq__`` raises 500'd the toggle
-    # after brew had already run — the class service_action's tail sealed.
+    # a malformed numeric-subclass rc whose ``__eq__`` raises would otherwise
+    # trigger HTTP 500 on the toggle after brew had already run — the class
+    # service_action's tail sealed.
     rc = _plain_rc(rc)
     if rc == -1 and msg == "not found":
         # run_capped reports a FileNotFoundError spawn as (-1, "not found") —
-        # a sentinel, never a real brew exit.  Homebrew vanished between the
-        # _is_file(BREW) gate above and the spawn, so answer with the same
-        # coded 503 that gate raises instead of the uncoded {ok: false,
-        # message: "not found"} the SPA cannot translate (the exact leftover
-        # brew_svc.brew_service_action already fixed; this sibling call kept
-        # it).  Sits outside the try above so the broad except cannot swallow
-        # the raise into that uncoded shape.  Confirmed against the
-        # filesystem, mirroring the docker classifiers' forced engine probe:
-        # a brew that is still present keeps its raw result.
+        # a sentinel, never a real brew exit.
         if not _is_file(Path(BREW)):
             raise api_error("brew.not_found")
     # `brew services start/stop` is exactly what the shared snapshot
@@ -631,7 +510,7 @@ def set_launchd_autostart(label: str, enabled: bool) -> dict:
         raise api_error("autostart.plist_missing", label=label)
 
     pl = _read_plist(path)
-    # A torn/non-dict plist used to come back as {} and this wrote
+    # A torn/non-dict plist can otherwise come back as {} and this wrote
     # {RunAtLoad, Disabled} over the live agent, wiping ProgramArguments.
     if not _isinstance(pl.get("Label"), str) or not pl.get("Label"):
         raise api_error("autostart.bad_plist", label=label)
@@ -646,10 +525,11 @@ def set_launchd_autostart(label: str, enabled: bool) -> dict:
     dom = _uid_domain()
     logs = []
     # ``_as_text(out) or _as_text(err)``, not ``_as_text(out or err)``: the
-    # bare ``or`` asked the raw value for truth, so a leftover str-subclass
-    # ``__bool__`` bomb from a hostile sh 500'd the toggle before the text
-    # was ever laundered.  ``_rc_note`` renders the rc fallback: an over-cap
-    # rc used to ValueError the bare f-string here too.
+    # bare ``or`` asked the raw value for truth, so a malformed str-subclass
+    # ``__bool__`` bomb from a hostile sh would otherwise trigger HTTP 500 on
+    # the toggle before the text was ever laundered. ``_rc_note`` renders the
+    # rc fallback: an over-cap rc can otherwise ValueError the bare f-string
+    # here too.
     if enabled:
         # bootout then bootstrap to pick up RunAtLoad
         sh(["/bin/launchctl", "bootout", f"{dom}/{label}"], timeout=8)
@@ -723,11 +603,12 @@ def _resolve_script_agent() -> tuple[Path, str]:
 
 
 def _script_status(loaded_snapshot: frozenset[str] | None = None) -> dict:
-    # Resolved, never hard-coded: see SCRIPT_LABEL_CANDIDATES for what the fixed
-    # ``local.serverhub.autostart`` spelling did to this row on a distribution
-    # install.  The resolved label also feeds the skip in ``_launchd_items()``, so
-    # the same agent stops being listed twice with contradictory states -- it used
-    # to appear here as "未启用" and again under "LaunchAgents" as autostart=True.
+    # Resolved, never hard-coded: see SCRIPT_LABEL_CANDIDATES for what the
+    # fixed ``local.serverhub.autostart`` spelling did to this row on a
+    # distribution install. The resolved label also feeds the skip in
+    # ``_launchd_items()``, so the same agent stops being listed twice with
+    # contradictory states -- it can otherwise appear here as "未启用" and again
+    # under "LaunchAgents" as autostart=True.
     plist, label = _resolve_script_agent()
     home = user_home()
     script = (home / "Services" / "autostart.sh") if home is not None else None
@@ -779,7 +660,8 @@ def run_autostart_now() -> dict:
     except RecursionError:
         return {"ok": False, "message": "start failed"}
     except (OSError, ValueError, TypeError) as e:
-        # Leftover ``\\ud800`` env UnicodeEncodeError is ValueError, not OSError.
+        # Malformed ``\\ud800`` env UnicodeEncodeError is ValueError, not
+        # OSError.
         return {"ok": False, "message": _as_text(e) or "start failed"}
     except _CONTROL_FLOW:
         raise

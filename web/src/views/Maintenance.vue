@@ -125,7 +125,7 @@ const filtered = computed(() => {
   // String(...): the API deliberately serves an under-cap int name/desc
   // verbatim (YAML `desc: 123`), and `(row.desc || '').toLowerCase()` threw
   // on it — typing one character in the filter box blanked the whole page.
-  // recGet: leftover getter bombs on name/id/desc used to blank the page.
+  // recGet guards getter throws on name, id, and desc during filtering.
   return list.filter((row) => {
     return String(recGet(row, 'name') ?? '').toLowerCase().includes(qq)
       || String(recGet(row, 'id') ?? '').toLowerCase().includes(qq)
@@ -140,11 +140,8 @@ async function refresh() {
   try {
     const list = await getMaintenance()
     if (generation !== listGeneration || !pageAlive) return false
-    // asArray first: a leftover mapping (or ``{tasks: …}`` envelope) used
-    // to throw on ``.length`` / ``.filter`` / ``v-for``.  asRecord on the
-    // envelope, then asArray of ``.tasks``, fail-closes a hostile nested
-    // list.  Each row is asRecord so a leftover null cell cannot throw
-    // later.  Do not wrap a Set as asArray — this payload is never a Set.
+    // Coerce payloads (`[...]`, `{tasks: [...]}`) and rows fail-closed without
+    // wrapping Sets via asArray.
     const rows = asArray(list)
     const fromEnvelope = asArray(recGet(list, 'tasks'))
     tasks.value = (rows.length ? rows : fromEnvelope).map((row) => asRecord(row))
@@ -164,14 +161,9 @@ async function run(task) {
   if (anyRunning.value) return
   // Always confirm. Every maintenance entry is an arbitrary shell command that
   // runs against the host (brew upgrade, HA update, container rebuild), so the
-  // safe default cannot be "fire on one click". Previously this was gated on
-  // task.confirm, which defaults to false in the API (hub/routers/api.py) and is
-  // absent from the documented example task, so the destructive entries shipped
-  // unguarded.
-  if (!confirm(t('maintenance.confirm_run', { name: finiteText(recGet(rec, 'name')) }))) return
-  // Only leaving the page makes this reply stale. It used to compare the list
-  // read counter, so the 15s list refresh landing mid-request dropped the
-  // reply: a started task opened no log and a refused one showed no error.
+  // Always confirm before running arbitrary host maintenance commands.
+  // Reply staleness tracks pageAlive (unmount only) so 15s list refreshes
+  // never drop a started task or error reply.
   rec.running = true
   try {
     await runMaintenance(recGet(rec, 'id'))

@@ -22,86 +22,27 @@ from hub.config import cfg
 from hub.errors import CODES, api_error
 from hub.paths import CONFIG_FILE, DATA_DIR, user_home
 from hub.util import read_text_capped, run_capped, safe_json_loads, strftime_now, utf8_env
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_decode_bytes = _safe.decode_bytes_or_str
 
 
-def _as_text(value) -> str:
-    """``run_capped`` leftovers arrive as bytes/None; JSON and ``.strip`` need text."""
-    # _isa on the gate, try on the decode (the ollama10 rule): a lying
-    # ``__class__`` impostor (claims bytes, is not — the dash10/json9 shape)
-    # passed the bare isinstance and the unbound ``bytes.decode`` TypeError'd
-    # *inside* the broad catches around the immich/postgres/configs jobs —
-    # the successful artefact was ``_discard``'ed and the 200 lied ok:false
-    # with descriptor gibberish as the run's failure.  The impostor drops to
-    # "", so the message falls back to the honest ``_exit_text(rc)``.
-    if _isa(value, (bytes, bytearray)):
-        try:
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    if value is None:
-        return ""
-    try:
-        value = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _home_dir() -> Path:
-    """Best-effort HOME.  ``Path.home()`` leftover used to 500 import."""
+    """Best-effort HOME. ``Path.home()`` stale can otherwise trigger HTTP 500 import."""
     return user_home() or Path("/var/empty/serverhub-backups")
 
 
 _HOME = _home_dir()
 BACKUP_ROOT = _HOME / "Services" / "backups"
 
-#: Leftover multi-MB panel_status / .env / inflight markers used to OOM
-#: GET /api/backups and POST /api/backups/immich.
+#: Multi-MB panel_status / .env / inflight markers can otherwise OOM GET
+#: /api/backups and POST /api/backups/immich.
 _JSON_CAP = 256 * 1024
 _ENV_CAP = 64 * 1024
 _MARKER_CAP = 64 * 1024
@@ -111,13 +52,7 @@ _MARKER_CAP = 64 * 1024
 #: refused with ``compose_config_failed``.
 _COMPOSE_JSON_CAP = 256 * 1024
 
-#: This host's Immich cluster is PostgreSQL 18 on :5433.  PATH ``pg_dump`` is
-#: 17.x and a version-mismatched dump of that database is empty or truncated,
-#: which is why the neighbouring ``~/Services/immich/backup-db.sh`` pins the
-#: Homebrew @18 binary and writes ``immich_*.sql.gz``.  The Backups page used
-#: to expose that job; after postgres targets became configuration only
-#: TeslaMate remained on the button.  These paths rediscover the Immich dump
-#: without putting its password in services.yaml.
+#: This host's Immich cluster is PostgreSQL 18 on :5433.
 IMMICH_ROOT = _HOME / "Services" / "immich"
 IMMICH_SCRIPT = IMMICH_ROOT / "backup-db.sh"
 IMMICH_DB_ENV = IMMICH_ROOT / "db.env"
@@ -138,12 +73,12 @@ _DUMP_CHUNK = 1 << 20
 PHOTOSHUB_CFG = _HOME / "PhotosHub" / "config" / "config.json"
 PHOTOSHUB_STATE = _HOME / "PhotosHub" / "state"
 _GENERATED_DIRS = ("thumbs", "encoded-video", "upload", "library")
-# 0700, not the umask default: a config backup contains services.yaml verbatim,
-# which holds the admin password hash and any tunnel/API tokens, and a database
-# dump contains whatever the database holds.  The originals are 0600, so leaving
-# the copies at 0644 in a traversable directory handed every other local account
-# the exact secrets the originals protect.
-# Skip mkdir when HOME is the /var/empty fallback: that used to 500 import.
+# 0700, not the umask default: a config backup contains services.yaml
+# verbatim, which holds the admin password hash and any tunnel/API tokens, and
+# a database dump contains whatever the database holds. The originals are
+# 0600, so leaving the copies at 0644 in a traversable directory handed every
+# other local account the exact secrets the originals protect. Skip mkdir when
+# HOME is the /var/empty fallback: that can otherwise trigger HTTP 500 import.
 if user_home() is not None:
     secure_io.make_secret_dir(BACKUP_ROOT)
 
@@ -194,8 +129,8 @@ def _private_dest(base: Path) -> Path:
     try:
         base.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
-        # Leftover file occupying the backup directory, dying volume: let
-        # the writer fail the same way as any other unwritable dest.
+        # Stale file occupying the backup directory, dying volume: let the
+        # writer fail the same way as any other unwritable dest.
         return base
     head, dot, tail = base.name.partition(".")
     for attempt in range(1, _MAX_COLLISIONS + 1):
@@ -220,15 +155,7 @@ _job_locks: dict[str, threading.Lock] = {}
 
 @contextlib.contextmanager
 def _only_one(job: str):
-    """Refuse a second concurrent run of the same backup job in this process.
-
-    Distinct from the filename guard above, which stops two runs corrupting one
-    file.  This stops them happening at all: five clicks on "dump the database"
-    used to start five pg_dumps, each reading the whole database and each writing
-    its own multi-gigabyte file.  Non-blocking, because the honest answer is "one
-    is already running" rather than a request that sits for ten minutes and then
-    produces a redundant archive.
-    """
+    """Refuse a second concurrent run of the same backup job in this process."""
     with _job_locks_guard:
         if job not in _job_locks and len(_job_locks) > 64:
             for k in [k for k, lk in _job_locks.items() if not lk.locked()]:
@@ -302,12 +229,7 @@ def _prune(pattern: str, retain: int = RETAIN) -> None:
 
 
 def _written_bytes(dest: Path) -> int:
-    """Size of a produced archive, or 0 when it is missing, empty, or leftover junk.
-
-    A FUSE/network fs reporting ``st_size = inf`` used to leak into
-    POST /api/backups/* ``size_mb`` and 500 Starlette's ``allow_nan=False``
-    encoder.  A 400-digit leftover size OverflowError'd ``size / 1024``.
-    """
+    """Size of a produced archive, or 0 when it is missing, empty, or stale junk."""
     try:
         st = dest.stat()
     except OSError:
@@ -317,13 +239,7 @@ def _written_bytes(dest: Path) -> int:
 
 
 def _stat_numbers(st) -> tuple[int, int] | None:
-    """``(size, mtime)`` as finite ints, or None when the stat is leftover junk.
-
-    A FUSE/network fs reporting ``st_mtime = inf`` used to OverflowError
-    ``int()`` inside :func:`scan_backups` and 500 GET /api/backups.
-    A 400-digit leftover ``st_size`` is a valid int, then ``size / 1024``
-    OverflowError'd the size_mb field on the same path.
-    """
+    """``(size, mtime)`` as finite ints, or None when the stat is stale junk."""
     try:
         size = int(st.st_size)
         mtime = int(st.st_mtime)
@@ -373,22 +289,7 @@ def _tool_on_disk(tool) -> bool:
 
 
 def _exit_code(rc):
-    """*rc* as an exact int, or None when it is seam junk (never raises).
-
-    ``run_capped`` results are the same seam the backups7 sweep sealed for
-    *text* — and the *rc* half still ran raw dunders everywhere it landed.
-    An int subclass whose ``__eq__``/``__ne__`` raises passed
-    ``isinstance`` and detonated ``_cli_vanished``'s ``rc != -1`` (a bare
-    500 out of POST /api/backups/immich, whose comparisons sit outside the
-    spawn's try) and the jobs' ``ok = rc == 0`` — inside the postgres /
-    configs broad catches, where the raise ``_discard``'ed an artefact that
-    had already written every byte and reported a 200 that lied ok:false
-    with the bomb's text as the dump's failure.  ``int.__index__`` is the
-    unbound base coercion ``_jsonable`` already uses: it reads the real
-    exit status underneath the override, so a bomb wrapping a genuine 0
-    keeps its successful run.  Anything uncoercible is junk, not an exit
-    status — None fails every ``== 0`` / ``!= -1`` probe closed.
-    """
+    """*rc* as an exact int, or None when it is seam junk (never raises)."""
     if type(rc) is int:
         return rc
     try:
@@ -402,14 +303,6 @@ def _exit_code(rc):
 def _exit_text(rc) -> str:
     """``exit <rc>`` for result messages, or ``exit unknown`` when *rc* cannot
     be rendered at all (the brew_svc rule).
-
-    Past CPython's 4300-digit int->str cap the bare f-string raises the
-    digit-cap ValueError.  In ``_backup_immich_script`` that render sat
-    outside every try and 500'd POST /api/backups/immich after the run had
-    already finished; the postgres dump's broad catch kept the 200 but
-    answered with CPython's digit-cap internals as the whole message.  The
-    compose stop/start/config and tar renders feed the scheduler journal
-    through the same f-strings.
     """
     if rc is None:
         return "exit unknown"
@@ -418,23 +311,16 @@ def _exit_text(rc) -> str:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # ValueError past the digit cap — but the f-string's empty format
-        # spec also dispatches to a subclass ``__str__``, so a seam rc
-        # bomb raised RuntimeError past the old narrow tuple and 500'd
-        # POST /api/backups/immich on the empty-output failure path.
+        # ValueError past the digit cap — but the f-string's empty format spec
+        # also dispatches to a subclass ``__str__``, so a seam rc bomb raised
+        # RuntimeError past the old narrow tuple and would otherwise trigger
+        # HTTP 500 on POST /api/backups/immich on the empty-output failure
+        # path.
         return "exit unknown"
 
 
 def _cli_vanished(rc, text, tool) -> bool:
     """Whether a ``run_capped`` result means the job's own binary is gone.
-
-    ``run_capped`` reports a FileNotFoundError spawn as ``(-1, "not found")``
-    — a sentinel, never a real CLI exit (the vms_svc._cli_missing /
-    brew_svc convention).  A binary that vanished between a job's up-front
-    probe (or its install) and the spawn used to fall through as an uncoded
-    ``{ok: false, message: "not found"}`` the SPA cannot translate.  A
-    timeout keeps its own shape and a genuine non-zero exit keeps its raw
-    output — that message is then the truth.
 
     The sentinel alone must not classify: rc -1 is also what a SIGHUP-killed
     run reports through ``subprocess.run``, so a *still-present* tool whose
@@ -443,48 +329,42 @@ def _cli_vanished(rc, text, tool) -> bool:
     disk probe confirms *tool* actually left the disk does the coded answer
     apply — the vms ``_cli_missing`` / ollama ``delete_model`` rule.  The
     re-check runs only on this failure path, never on a successful spawn.
+    
     """
-    # _exit_code, not the bare compare: ``!=`` dispatches to the value's
-    # own ``__ne__`` first, so a seam rc bomb 500'd POST /api/backups/immich
-    # out of this very probe.  The spawn sentinel is a literal exact -1, so
-    # junk that cannot coerce (None) is never the sentinel.
+    # _exit_code, not the bare compare: ``!=`` dispatches to the value's own
+    # ``__ne__`` first, so a seam rc bomb would otherwise trigger HTTP 500 on
+    # POST /api/backups/immich out of this very probe. The spawn sentinel is a
+    # literal exact -1, so junk that cannot coerce (None) is never the
+    # sentinel.
     if _exit_code(rc) != -1 or _as_text(text).strip() != "not found":
         return False
     return not _tool_on_disk(tool)
 
 
 # ── configurable backup targets (services.yaml `backups:`) ───────────────────
-#
-# The machine-specific parts of the one-click backups used to be hardcoded
-# here: the pg_dump connection named one specific TeslaMate database (with a
-# literal fallback password), and the config archive carried two compose paths
-# from this host's ~/Services.  On any other install those were dead code at
-# best and a dump of a database that does not exist at worst.  They are
-# configuration now:
-#
-#   backups:
-#     postgres:                 # pg_dump targets, one artefact per entry
-#       - id: teslamate         # names the artefact: <id>_<stamp>.sql.bak
-#         host: localhost
-#         port: 5432            # the default port is omitted from argv
-#         db: teslamate
-#         user: teslamate       # defaults to db
-#         password_env: VAR     # optional, see the password note below
-#     config_archive:
-#       agent_keywords: [...]   # merged after DEFAULT_AGENT_KEYWORDS
-#       extra_paths: [...]      # archived beside services.yaml
-#
-# Passwords never enter services.yaml: that file is returned verbatim by the
-# settings export and archived verbatim by backup_configs, so a password in it
-# would leak into every copy.  Following the split notify_channels.py uses
-# (non-secret parameters in services.yaml, secrets in a 0600 data/ file), a
-# target's password is looked up in data/backup-credentials.json
-# (``{"<id>": {"password": "..."}}``), then in the environment variable named
-# by ``password_env``, and otherwise left to the ambient environment
-# (PGPASSWORD / ~/.pgpass), which is what unconfigured installs relied on.
+# The machine-specific parts of the one-click backups can otherwise be
+# hardcoded here: the pg_dump connection named one specific TeslaMate database
+# (with a literal fallback password), and the config archive carried two
+# compose paths from this host's ~/Services. On any other install those were
+# dead code at best and a dump of a database that does not exist at worst.
+# They are configuration now: backups: postgres: # pg_dump targets, one
+# artefact per entry - id: teslamate # names the artefact:
+# <id>_<stamp>.sql.bak host: localhost port: 5432 # the default port is
+# omitted from argv db: teslamate user: teslamate # defaults to db
+# password_env: VAR # optional, see the password note below config_archive:
+# agent_keywords: [...] # merged after DEFAULT_AGENT_KEYWORDS extra_paths:
+# [...] # archived beside services.yaml Passwords never enter services.yaml:
+# that file is returned verbatim by the settings export and archived verbatim
+# by backup_configs, so a password in it would leak into every copy. Following
+# the split notify_channels.py uses (non-secret parameters in services.yaml,
+# secrets in a 0600 data/ file), a target's password is looked up in
+# data/backup-credentials.json (``{"<id>": {"password": "..."}}``), then in
+# the environment variable named by ``password_env``, and otherwise left to
+# the ambient environment (PGPASSWORD / ~/.pgpass), which is what unconfigured
+# installs relied on.
 
 BACKUP_SECRETS_FILE = DATA_DIR / "backup-credentials.json"
-#: Leftover multi-MB credentials used to OOM POST /api/backups/postgres.
+#: Multi-MB credentials can otherwise OOM POST /api/backups/postgres.
 _SECRETS_CAP = 256 * 1024
 
 #: Target ids become filenames and prune globs, so the charset is pinned the
@@ -499,18 +379,7 @@ def _pg_conninfo_chars(value: str) -> bool:
 
 
 def _cfg_text(value) -> str | None:
-    """A ``backups.postgres`` scalar as clean text, or None when it cannot be.
-
-    YAML hex/octal integers load uncapped (``int(x, 16)`` is exempt from
-    CPython's 4300-digit conversion limit), so a leftover ``db: 0xFF…`` was
-    an *already-int* here and the bare ``str()`` raised the digit-cap
-    ValueError — 500ing GET /api/backups and POST /api/backups/postgres
-    through :func:`pg_targets`, which promises to drop malformed entries
-    one by one instead.  A quoted ``"\\ud800…"`` loads as a lone-surrogate
-    str, passed every check, and 500'd Starlette's UTF-8 encode on the same
-    routes.  No real host/db/role name is un-encodable, so both shapes mean
-    "drop this entry", never "raise".
-    """
+    """A ``backups.postgres`` scalar as clean text, or None when it cannot be."""
     if value is None:
         return ""
     try:
@@ -519,16 +388,16 @@ def _cfg_text(value) -> str | None:
         raise
     except BaseException:
         # ValueError past the int->str digit cap; RecursionError on a
-        # leftover self-referential __str__.
+        # malformed self-referential __str__.
         return None
     try:
         # Unbound base encode, and the round-trip rather than a bare probe:
         # ``str()`` of a subclass whose ``__str__`` answers *self* skips
-        # CPython's exact-str copy, so a leftover bound ``encode`` bomb
-        # raised RuntimeError past the UnicodeEncodeError catch and 500'd
-        # GET /api/backups — and the subclass's ``.strip()`` / ``__eq__``
-        # were the next overrides in pg_targets' path.  The decode of the
-        # exact bytes hands back an exact str.
+        # CPython's exact-str copy, so a malformed bound ``encode`` bomb
+        # raised RuntimeError past the UnicodeEncodeError catch and would
+        # otherwise trigger HTTP 500 on GET /api/backups — and the subclass's
+        # ``.strip()`` / ``__eq__`` were the next overrides in pg_targets'
+        # path. The decode of the exact bytes hands back an exact str.
         return str.encode(text, "utf-8").decode("utf-8")
     except UnicodeEncodeError:
         return None
@@ -539,16 +408,7 @@ def _cfg_text(value) -> str | None:
 
 
 def _exact_str(value) -> str | None:
-    """Exact-str copy of *value* without calling any overridable method.
-
-    ``agent_keywords`` / ``extra_paths`` entries pass ``_isa(x, str)``
-    as odd subclasses too, and the bound ``.strip()`` that followed used to
-    raise out of :func:`agent_keywords` / :func:`config_archive_extra_paths`
-    and 500 POST /api/backups/configs.  surrogatepass, not the
-    :func:`_cfg_text` reject: these values name real on-disk files, and an
-    undecodable filename legitimately carries lone surrogates
-    (os surrogateescape) all the way into tar's argv.
-    """
+    """Exact-str copy of *value* without calling any overridable method."""
     if type(value) is str:
         return value
     try:
@@ -561,88 +421,20 @@ def _exact_str(value) -> str | None:
         return None
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a poisoned ``backups`` / ``config_archive`` / ``postgres``
-    value (or one of its entries) whose ``__class__`` is a *raising
-    property* detonated the very type gates below — every one of which sits
-    *outside* a try — and 500'd GET /api/backups, POST /api/backups/postgres
-    and POST /api/backups/configs before any of this module's ``_mapping_get``
-    / ``_truthy`` / ``_iter_list`` unbound reads got a turn.  A real subclass
-    still matches through the C-level type check; only a value that cannot
-    answer what it is takes the non-matching branch (the worker_health /
-    smart_test_svc ``_isa`` rule) — which for these gates means "drop this
-    entry" or "treat as unset", never a raise.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb.
-
-    The ``hub.jobs._truthy`` rule: the truth test hidden in
-    ``entry.get(key) or ""`` used to detonate a junk config value whose
-    ``__bool__`` raises and 500 GET /api/backups.  Fails closed to False —
-    a bomb value is junk, not a name.
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
-def _mapping_get(mapping, key):
-    """Field read that a dict-subclass ``.get`` bomb cannot 500.
-
-    The ``hub.ups_svc._mapping_get`` rule, which these cfg-readers never
-    got: ``_isa(x, dict)`` passes an odd subclass whose ``get``
-    raises, and one such block planted as ``backups`` / ``config_archive``
-    / a postgres entry used to raise out of :func:`pg_targets` /
-    :func:`config_archive_extra_paths` and 500 GET /api/backups,
-    POST /api/backups/postgres and POST /api/backups/configs at once.
-    ``dict.get`` reads the real storage underneath the override.
-    """
-    if not _isa(mapping, dict):
-        return None
-    try:
-        return mapping.get(key)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        try:
-            return dict.get(mapping, key)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
+_mapping_get = _safe.mapping_get
 
 
 def _iter_list(value):
-    """Unbound base iteration over a list (the ``hub.modules._jsonable``
-    rule): a list-subclass ``__iter__`` bomb planted as
-    ``backups.postgres`` / ``agent_keywords`` / ``extra_paths`` used to
-    raise out of the ``for`` and 500 the route; the real elements still
-    come through.
-
-    The unbound call runs in a try (the ollama10 rule): ``_isa`` lets a
-    *lying* ``__class__`` impostor through — a plain object whose
-    ``__class__`` property *returns* ``list`` passes ``isinstance``, and
-    the descriptor TypeError then detonated at the ``for`` itself, a bare
-    500 out of GET /api/backups, POST /api/backups/postgres (via
-    ``pg_targets``) and POST /api/backups/configs (via ``agent_keywords``
-    / ``config_archive_extra_paths``).  The impostor has no real list
-    storage to read, so it degrades to "no entries" — the same treat-as-
-    unset answer a raising ``__class__`` bomb already gets — and a real
-    list subclass still yields its real elements.
+    """Unbound base iteration over a list (the ``hub.modules._jsonable`` rule): a
+    list-subclass ``__iter__`` bomb planted as ``backups.postgres`` /
+    ``agent_keywords`` / ``extra_paths`` can otherwise raise out of the
+    ``for`` and 500 the route; the real elements still come through.
     """
     try:
         return list(list.__iter__(value))
@@ -655,19 +447,6 @@ def _iter_list(value):
 def _cfg_map() -> dict:
     """The config snapshot as a dict — or ``{}`` when the provider itself
     raises (the ``hub.config.settings_section`` rule these readers never got).
-
-    Every cfg read in this module goes through ``_mapping_get`` — but the
-    ``cfg()`` *call* sat outside every guard, so a snapshot provider that
-    raises 500'd GET /api/backups and POST /api/backups/postgres straight
-    out of ``pg_targets`` (and once more per listed row via ``scan_backups``
-    → ``restore_hint``), and POST /api/backups/configs out of
-    ``config_archive_extra_paths`` (outside the tar try) and
-    ``agent_keywords`` (inside a catch that only covers OSError) — all
-    before any job's broad catch got a turn.  In ``_pg_env`` the same raise
-    landed *inside* the dump's broad catch instead, which ``_discard``'ed
-    the finished artefact and blamed pg_dump for a config leftover the dump
-    never read.  A snapshot that cannot be read means the same thing an
-    empty services.yaml means: nothing is configured.
     """
     try:
         raw = cfg()
@@ -679,20 +458,7 @@ def _cfg_map() -> dict:
 
 
 def _user_home() -> Path | None:
-    """Best-effort HOME through the module seam (never raises, always a Path).
-
-    ``hub.paths.user_home`` already guards ``Path.home()`` — but the seam
-    itself is a snapshot provider like ``cfg``, and this module joined its
-    answer bare: ``home / "Services" / …`` in :func:`scan_backups` and the
-    LaunchAgents join in :func:`_backup_configs`.  A leftover provider that
-    raises — or answers *text* instead of a Path — detonated those joins
-    (TypeError on ``str.__truediv__``) and 500'd GET /api/backups and
-    POST /api/backups/configs outside every catch.  A textual answer still
-    names a real directory, so it is kept as a Path (``_exact_str``:
-    surrogates in an undecodable HOME are legitimate there); junk that
-    cannot name one degrades to None — the same "no home" answer an
-    unresolvable HOME already gets.
-    """
+    """Best-effort HOME through the module seam (never raises, always a Path)."""
     try:
         home = user_home()
     except _CONTROL_FLOW:
@@ -735,8 +501,8 @@ def _user_home() -> Path | None:
 
 def _backups_cfg() -> dict:
     # _isa, not bare isinstance: a ``backups:`` value whose ``__class__`` is a
-    # raising property detonated this gate itself — a 500 on GET /api/backups
-    # and both POST dumps before any reader ran.
+    # raising property would fail on this gate itself — a 500 on GET
+    # /api/backups and both POST dumps before any reader ran.
     raw = _mapping_get(_cfg_map(), "backups")
     return raw if _isa(raw, dict) else {}
 
@@ -757,8 +523,9 @@ def pg_targets(raw: list | None = None) -> list[dict]:
     if raw is None:
         raw = _mapping_get(_backups_cfg(), "postgres")
     # _isa, not bare isinstance: a ``backups.postgres`` value (or one of its
-    # entries) whose ``__class__`` is a raising property detonated these gates
-    # and 500'd GET /api/backups instead of dropping the one bad entry.
+    # entries) whose ``__class__`` is a raising property would fail on these
+    # gates and would otherwise trigger HTTP 500 on GET /api/backups instead
+    # of dropping the one bad entry.
     if not _isa(raw, list):
         return []
     out: list[dict] = []
@@ -767,11 +534,12 @@ def pg_targets(raw: list | None = None) -> list[dict]:
         if not _isa(entry, dict):
             continue
         # _cfg_text, not str(): a YAML hex over-cap int or lone-surrogate
-        # value in any of these fields used to raise out of this loop and
-        # 500 GET /api/backups instead of dropping the one bad entry.
+        # value in any of these fields can otherwise raise out of this loop
+        # and 500 GET /api/backups instead of dropping the one bad entry.
         # _mapping_get / _truthy, not ``entry.get(key) or ""``: a
-        # dict-subclass ``.get`` bomb or a value whose ``__bool__`` raises
-        # used to 500 the same routes instead of costing its entry.
+        # dict-subclass ``.get`` bomb or a value whose ``__bool__`` raises can
+        # otherwise trigger HTTP 500 the same routes instead of costing its
+        # entry.
         fields = {}
         for key in ("id", "db", "host", "user", "password_env"):
             value = _mapping_get(entry, key)
@@ -784,15 +552,16 @@ def pg_targets(raw: list | None = None) -> list[dict]:
         user = fields["user"].strip() or db
         port_raw = _mapping_get(entry, "port")
         try:
-            # None/"" mean "unset" and take the default; 0 is a typo, not a port.
-            # YAML ``port: .inf`` used to OverflowError GET /api/backups.
+            # None/"" mean "unset" and take the default; 0 is a typo, not a
+            # port. YAML ``port: .inf`` can otherwise OverflowError GET
+            # /api/backups.
             port = int(5432 if port_raw in (None, "") else port_raw)
         except (TypeError, ValueError, OverflowError):
             continue
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A leftover comparison / __int__ bomb in ``port`` (the ``in``
+            # A malformed comparison / __int__ bomb in ``port`` (the ``in``
             # check runs the value's ``__eq__``) is the same "drop this
             # entry", never a 500 out of GET /api/backups.
             continue
@@ -827,7 +596,7 @@ def _ensure_secret_mode(path: Path) -> None:
     bits — matching the 0600-at-creation guarantee the other secret stores make.
     """
     try:
-        # A leftover directory named backup-credentials.json is not a secret
+        # A stale directory named backup-credentials.json is not a secret
         # file; chmod 0600 would lock the directory itself, not fix a mode.
         if not path.is_file():
             return
@@ -850,13 +619,14 @@ def _pg_password(target_id: str) -> str:
             return ""
         raw = safe_json_loads(
             read_text_capped(BACKUP_SECRETS_FILE, _SECRETS_CAP, encoding="utf-8"),
-            # One leftover >4300-digit stamp anywhere in the store used to
-            # ValueError the whole decode, read every password back as ""
-            # and send pg_dump off unauthenticated (see _capped_json_int).
+            # One malformed value >4300-digit stamp anywhere in the store can
+            # otherwise ValueError the whole decode, read every password back
+            # as "" and send pg_dump off unauthenticated (see
+            # _capped_json_int).
             parse_int=_capped_json_int,
         )
     except (OSError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested credentials is not ValueError.
+        # RecursionError: deeply-nested credentials is not ValueError.
         return ""
     entry = raw.get(target_id) if _isa(raw, dict) else None
     if not _isa(entry, dict):
@@ -884,25 +654,16 @@ def _pg_env(target: dict) -> dict:
     """Subprocess environment for one dump: maintenance_env over os.environ,
     plus the target's password resolved per the note above."""
     env = dict(os.environ)
-    # Read through this module's ``cfg`` so a test (or a future caller)
-    # that stubs ``backups.cfg`` also stubs the overlay.  ``maintenance_env()``
-    # always goes back to ``hub.config.cfg`` and would silently pick up the
-    # live services.yaml PATH instead.
-    # _mapping_get / dict.items: a dict-subclass ``.get`` / ``items()``
-    # bomb in settings used to be swallowed by the broad catch around the
-    # dump and reported as its failure ("leftover .get bomb") — a lie that
-    # blamed pg_dump for a config leftover the dump never even read.
-    # _cfg_map, not a bare cfg(): a snapshot provider that raises was the
-    # same swallowed-and-blamed lie — the finished artefact discarded and
-    # the provider's text reported as pg_dump's failure.
+    # Read through this module's ``cfg`` so a test (or a future caller) that
+    # stubs ``backups.cfg`` also stubs the overlay.
     settings = _mapping_get(_cfg_map(), "settings")
     raw = _mapping_get(settings, "maintenance_env")
-    # _isa + a try around the unbound view: a raising ``__class__`` bomb
-    # detonated the bare isinstance, and a *lying* ``__class__`` dict
-    # impostor passed it and TypeError'd ``dict.items`` — both inside the
-    # broad catch around the dump, which ``_discard``'ed the successful
-    # artefact and reported descriptor gibberish as pg_dump's failure.
-    # A junk overlay is junk, not an environment: skip it, keep the dump.
+    # _isa + a try around the unbound view: a raising ``__class__`` bomb would
+    # fail on the bare isinstance, and a *lying* ``__class__`` dict impostor
+    # passed it and TypeError'd ``dict.items`` — both inside the broad catch
+    # around the dump, which ``_discard``'ed the successful artefact and
+    # reported descriptor gibberish as pg_dump's failure. A junk overlay is
+    # junk, not an environment: skip it, keep the dump.
     if _isa(raw, dict):
         try:
             entries = list(dict.items(raw))
@@ -910,8 +671,9 @@ def _pg_env(target: dict) -> dict:
             raise
         except BaseException:
             entries = []
-        # leftover RecursionError on ``str(env-item)`` / leftover ``\\ud800``
-        # used to UnicodeEncodeError Popen on POST /api/backups.
+        # malformed RecursionError on ``str(env-item)`` / malformed
+        # ``\\ud800`` can otherwise UnicodeEncodeError Popen on POST
+        # /api/backups.
         env.update({
             _as_text(k): _as_text(v) for k, v in entries if _as_text(k)
         })
@@ -979,26 +741,14 @@ def restore_hint(name: str) -> str:
 
 
 def apply_restore_path(hint: str, path: str) -> str:
-    """Put *path* into a hint without treating the rest as format fields.
-
-    Hints for configured pg targets already interpolate host/user/db via an
-    f-string.  ``str.format(path=…)`` then re-parses the whole string, so a
-    user or database name containing braces raised KeyError and 500'd the
-    Backups page.  The only placeholder these templates use is ``{path}``.
-    """
+    """Put *path* into a hint without treating the rest as format fields."""
     if not hint:
         return ""
     return hint.replace("{path}", str(path))
 
 
 def backup_root_text() -> str:
-    """:data:`BACKUP_ROOT` as UTF-8-clean text for the GET /api/backups payload.
-
-    A BACKUP_ROOT under an undecodable HOME carries lone surrogates
-    (os surrogateescape); the route's bare ``str()`` used to 500 the whole
-    Backups page at Starlette's UTF-8 encode while every row it listed was
-    already scrubbed.
-    """
+    """:data:`BACKUP_ROOT` as UTF-8-clean text for the GET /api/backups payload."""
     return _as_text(BACKUP_ROOT)
 
 
@@ -1010,8 +760,9 @@ def scan_backups() -> list:
     older than the cap were deleted.
     """
     items = []
-    # _user_home, not the bare seam: a raising or text-answering provider
-    # used to 500 this join — and with it the whole GET /api/backups page.
+    # _user_home, not the bare seam: a raising or text-answering provider can
+    # otherwise trigger HTTP 500 this join — and with it the whole GET
+    # /api/backups page.
     home = _user_home()
     roots = [BACKUP_ROOT, DATA_DIR]
     if home is not None:
@@ -1103,214 +854,21 @@ def _immich_latest() -> dict | None:
     }
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    # _isa on the gate, try on the decode: a raising ``__class__`` bomb
-    # detonated the bare isinstance; a lying ``__class__`` impostor (claims
-    # bytes, is not) TypeErrors the unbound decode and renders below.
-    if _isa(value, (bytes, bytearray)):
-        try:
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's encoder cannot 500 GET /api/backups.
-
-    PhotosHub ``1e400`` floats in dicts/lists were already dropped; bytes,
-    tuple-inf, and ``.inf`` keys still leaked into the page payload.
-    A leftover ``\\ud800`` in ``reason`` / ``size_human`` / a status key
-    still 500'd the same encoder (``ensure_ascii=False`` then UTF-8).
-    A >4300-digit int still passed through untouched: CPython's int->str
-    digit limit then ValueError'd ``json.dumps`` itself.
-    Subclass bombs (the hub.modules._jsonable unbound convention this copy
-    never got) each 500'd the page out of ``_json_object``, whose
-    ``_jsonable(raw)`` call sits outside its load-time catch: a dict whose
-    ``items()`` raises, a container whose ``__iter__`` raises, an int whose
-    ``__str__`` blows the digit-cap probe, a float whose ``__eq__`` blows
-    the NaN/inf probes, bytes whose ``decode`` raises, and an ``isoformat``
-    probe on an object whose ``__getattr__`` raises.
-    """
-    if depth > 32:
-        return None
-    # _isa on every rank gate (the ollama10 parity): a raising ``__class__``
-    # bomb used to detonate the first bare isinstance; a *lying* ``__class__``
-    # impostor passes the gate and must drop at its unbound base call instead
-    # of riding the claimed rank into the encoder.
-    if value is None:
-        return value
-    if type(value) is bool:
-        # ``bool`` cannot be subclassed, so anything passing this gate that
-        # is not the exact type is a lying ``__class__`` impostor (the
-        # dash10/json9 shape).  It used to be returned verbatim — every
-        # other liar drops at its unbound base call, but the bool gate had
-        # nothing to call — and the C-level JSON encoder then refused it.
-        return value if type(value) is bool else None
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # The try is for a lying ``__class__`` (claims bytes, is not):
-            # the unbound decode TypeErrors and the impostor drops.
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, dict):
-        out = {}
-        # Unbound base view: a dict subclass whose ``items()`` raises used
-        # to 500 the page; the real storage underneath still comes through.
-        # The try is for a lying-``__class__`` dict impostor, which
-        # TypeErrors the unbound view itself.
-        try:
-            entries = list(dict.items(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-        for k, v in entries:
-            if _isa(k, (bytes, bytearray)):
-                try:
-                    k = _decode_bytes(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            elif not _isa(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if _isa(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot 500 and the real elements still survive.  The
-                # try is for a lying-``__class__`` impostor, which
-                # TypeErrors the unbound iteration itself.
-                try:
-                    items = list(base.__iter__(value))
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    return None
-                return [_jsonable(v, depth + 1) for v in items]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 GET /api/backups.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, iso_fallback=False)
 
 
-def _capped_json_int(text):
-    """``json.loads`` parse_int hook: an over-cap digit run drops to None.
-
-    ``int()`` of a >4300-digit number is the digit-cap *ValueError* (not
-    JSONDecodeError) for the whole document.  One poisoned number used to
-    wipe whole Backups stores at once: a status counter in
-    panel_status.json / backup_status.json blanked every layer card on the
-    page; a stray stamp beside a target's entry in backup-credentials.json
-    read the *password* back as "" (the dump then ran unauthenticated and
-    failed); a huge label in resolved compose JSON refused the whole stack
-    backup as ``compose_config_failed``; and one in an inflight marker made
-    crash recovery forget which compose file to ``start``.  Dropping just
-    the number keeps the document, same as the notify_channels /
-    smart_test_svc / docker_cli hooks.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
+_capped_json_int = _safe.capped_json_int
 
 
 def _json_object(path: Path) -> dict:
     try:
-        # Leftover directory named backup_status.json is IsADirectoryError;
-        # a dying FUSE mount re-raises EIO from is_file() itself.
+        # Stale directory named backup_status.json is IsADirectoryError; a
+        # dying FUSE mount re-raises EIO from is_file() itself.
         if not path.is_file():
             return {}
         raw = safe_json_loads(
@@ -1318,9 +876,9 @@ def _json_object(path: Path) -> dict:
             parse_int=_capped_json_int,
         )
     except (OSError, ValueError, RecursionError):
-        # ValueError covers json.JSONDecodeError *and* UnicodeDecodeError:
-        # a torn panel_status.json used to 500 the Backups page.
-        # RecursionError: leftover deeply-nested status is not ValueError.
+        # ValueError covers json.JSONDecodeError *and* UnicodeDecodeError: a
+        # torn panel_status.json can otherwise trigger HTTP 500 the Backups
+        # page.
         return {}
     raw = _jsonable(raw) if _isa(raw, dict) else {}
     return raw if _isa(raw, dict) else {}
@@ -1438,8 +996,9 @@ def immich_layers() -> dict:
         "generated": {**generated_root, "dirs": generated_dirs},
         "external": external,
     }
-    # Leftover Infinity in backup_status.json / panel_status.json used to
-    # leak into GET /api/backups under Starlette's allow_nan=False encoder.
+    # Malformed Infinity in backup_status.json / panel_status.json can
+    # otherwise leak into GET /api/backups under Starlette's allow_nan=False
+    # encoder.
     cleaned = _jsonable(payload)
     return cleaned if _isa(cleaned, dict) else payload
 
@@ -1492,12 +1051,12 @@ def _immich_conn() -> dict:
     try:
         # A torn IPv6 literal in the netloc ("[::1" with no closing bracket)
         # makes urlsplit — which urlparse calls — raise ValueError("Invalid
-        # IPv6 URL"), the catalog5 leftover class.  That is a raw stdlib error,
-        # not this helper's documented RuntimeError, and but for the caller's
-        # broad catch it would surface CPython-internal text ("Invalid IPv6
-        # URL") as the immich dump's failure instead of a coded reason.  A
-        # torn DB_URL means the same operator-facing state every other bad
-        # db.env here gets: unusable, raise the coded refusal.
+        # IPv6 URL"), the catalog5 malformed class. That is a raw stdlib
+        # error, not this helper's documented RuntimeError, and but for the
+        # caller's broad catch it would surface CPython-internal text
+        # ("Invalid IPv6 URL") as the immich dump's failure instead of a coded
+        # reason. A torn DB_URL means the same operator-facing state every
+        # other bad db.env here gets: unusable, raise the coded refusal.
         parsed = urlparse(raw) if raw else None
     except ValueError as exc:
         raise RuntimeError("Immich db.env has an unparsable DB_URL") from exc
@@ -1568,13 +1127,15 @@ def _backup_immich_script() -> dict:
         text = _as_text(text)
         # _exit_code beside _as_text: the rc half of the seam still ran raw
         # dunders through ``rc == 0`` and ``_exit_text`` *outside* this try,
-        # so an int-subclass ``__eq__`` / ``__str__`` bomb 500'd the route
-        # after the script had already produced its artefact.
+        # so an int-subclass ``__eq__`` / ``__str__`` bomb would otherwise
+        # trigger HTTP 500 on the route after the script had already produced
+        # its artefact.
         rc = _exit_code(rc)
     except _CONTROL_FLOW:
         raise
     except BaseException as exc:
-        # leftover ``str(exc)`` RecursionError / ``\\ud800`` used to 500 POST /api/backups.
+        # malformed ``str(exc)`` RecursionError / ``\\ud800`` can otherwise
+        # trigger HTTP 500 POST /api/backups.
         return {"ok": False, "message": _as_text(exc)[:500]}
     if _cli_vanished(rc, text, IMMICH_SCRIPT):
         # immich_backup_info() said "script", but it vanished between that
@@ -1587,11 +1148,11 @@ def _backup_immich_script() -> dict:
     ok = rc == 0 and bool(created)
     return {
         "ok": ok,
-        # _as_text: an artefact whose on-disk name is undecodable surfaces
-        # as lone surrogates (os surrogateescape); raw, it used to 500
-        # POST /api/backups/immich at Starlette's UTF-8 encode.  The
-        # created-check above stays raw on purpose — it compares glob
-        # results with glob results.
+        # _as_text: an artefact whose on-disk name is undecodable surfaces as
+        # lone surrogates (os surrogateescape); raw, it can otherwise trigger
+        # HTTP 500 POST /api/backups/immich at Starlette's UTF-8 encode. The
+        # created-check above stays raw on purpose — it compares glob results
+        # with glob results.
         "path": _as_text(BACKUP_ROOT / latest["name"]) if ok and latest else None,
         "message": (text or _exit_text(rc))[:500],
         "size_mb": latest["size_mb"] if ok and latest else 0,
@@ -1712,8 +1273,8 @@ def _backup_immich_native() -> dict:
             finally:
                 watchdog.cancel()
                 errfile.seek(0)
-                # Callers only surface [:500]; an unbounded read of a
-                # chatty pg_dump stderr used to RSS-bomb the panel.
+                # Callers only surface [:500]; an unbounded read of a chatty
+                # pg_dump stderr can otherwise RSS-bomb the panel.
                 err_text = errfile.read(2048).decode("utf-8", "replace")
     except RecursionError:
         _discard(dest)
@@ -1757,8 +1318,9 @@ def _backup_immich_native() -> dict:
     return {
         "ok": True,
         # _as_text on both: a BACKUP_ROOT under an undecodable HOME carries
-        # lone surrogates, and raw they 500'd POST /api/backups/immich at
-        # Starlette's UTF-8 encode — on the successful run.
+        # lone surrogates, and raw they would otherwise trigger HTTP 500 on
+        # POST /api/backups/immich at Starlette's UTF-8 encode — on the
+        # successful run.
         "path": _as_text(dest),
         "message": f"immich backup ok: {_as_text(dest.name)}",
         "size_mb": round(size / 1024 / 1024, 2),
@@ -1806,8 +1368,8 @@ def _dump_one_postgres(target: dict) -> dict:
         rc, text = run_capped(cmd, timeout=600, env=_pg_env(target))
         text = _as_text(text)
         # _exit_code beside _as_text: an int-subclass ``__eq__`` bomb in the
-        # rc half of the seam used to raise at ``ok = rc == 0`` inside this
-        # broad catch — the *successful* dump was ``_discard``'ed and the
+        # rc half of the seam can otherwise raise at ``ok = rc == 0`` inside
+        # this broad catch — the *successful* dump was ``_discard``'ed and the
         # 200 lied ok:false with the bomb's text as the dump's failure.
         rc = _exit_code(rc)
         if _cli_vanished(rc, text, cmd[0]):
@@ -1827,9 +1389,10 @@ def _dump_one_postgres(target: dict) -> dict:
         return {
             "ok": ok,
             # _as_text: a BACKUP_ROOT under an undecodable HOME surfaces as
-            # lone surrogates (os surrogateescape); raw, the *successful*
-            # dump used to 500 POST /api/backups/postgres at Starlette's
-            # UTF-8 encode.  _discard/_prune above keep the raw Path.
+            # lone surrogates (os surrogateescape); raw, the *successful* dump
+            # can otherwise trigger HTTP 500 POST /api/backups/postgres at
+            # Starlette's UTF-8 encode. _discard/_prune above keep the raw
+            # Path.
             "path": _as_text(dest) if ok else None,
             "message": (text or _exit_text(rc))[:500],
             "size_mb": round(size / 1024 / 1024, 2) if ok else 0,
@@ -1883,15 +1446,16 @@ def agent_keywords() -> tuple[str, ...]:
     """
     merged = list(DEFAULT_AGENT_KEYWORDS)
     extras = _mapping_get(_config_archive_cfg(), "agent_keywords")
-    # _isa, not bare isinstance: a keywords list (or entry) whose ``__class__``
-    # is a raising property detonated these gates and 500'd
-    # POST /api/backups/configs instead of degrading to the defaults.
+    # _isa, not bare isinstance: a keywords list (or entry) whose
+    # ``__class__`` is a raising property would fail on these gates and would
+    # otherwise trigger HTTP 500 on POST /api/backups/configs instead of
+    # degrading to the defaults.
     if _isa(extras, list):
         for kw in _iter_list(extras):
             if _isa(kw, str):
                 # _exact_str first: a str-subclass entry whose bound
-                # ``.strip()`` / ``__eq__`` raises used to 500
-                # POST /api/backups/configs as soon as one LaunchAgents
+                # ``.strip()`` / ``__eq__`` raises can otherwise trigger HTTP
+                # 500 POST /api/backups/configs as soon as one LaunchAgents
                 # plist was up for the _wanted_agent test.
                 kw = _exact_str(kw)
                 if kw is None:
@@ -1914,22 +1478,25 @@ def config_archive_extra_paths() -> list[Path]:
     out: list[Path] = []
     raw = _mapping_get(_config_archive_cfg(), "extra_paths")
     # _isa, not bare isinstance: an extra_paths list (or entry) whose
-    # ``__class__`` is a raising property detonated these gates and 500'd
-    # POST /api/backups/configs out of this loop.
+    # ``__class__`` is a raising property would fail on these gates and would
+    # otherwise trigger HTTP 500 on POST /api/backups/configs out of this
+    # loop.
     if not _isa(raw, list):
         return out
     for entry in _iter_list(raw):
         if not _isa(entry, str):
             continue
         # _exact_str first: a str-subclass entry whose bound ``.strip()``
-        # raises used to 500 POST /api/backups/configs out of this loop.
+        # raises can otherwise trigger HTTP 500 POST /api/backups/configs out
+        # of this loop.
         entry = _exact_str(entry)
         if entry is None or not entry.strip():
             continue
         try:
             path = Path(os.path.expanduser(entry.strip()))
         except (OSError, ValueError, RuntimeError):
-            # RuntimeError: leftover HOME unset on a ``~/…`` extra_paths entry.
+            # RuntimeError: malformed HOME unset on a ``~/…`` extra_paths
+            # entry.
             continue
         if path.is_absolute() and path not in out:
             out.append(path)
@@ -1970,13 +1537,6 @@ def _run_argv(argv: list[str], *, timeout: int, cap: int = 4000) -> tuple[int, s
     try:
         rc, text = run_capped(argv, timeout=timeout, cap=cap)
         # Combined stream: callers already do ``(err or out)``.
-        # Leftover bytes/None used to TypeError ``.strip()`` / JSON-encode
-        # POST /api/backups/stack and the postgres/immich/config dumps.
-        # _exit_code on the rc half: _backup_stack compares ``rc != 0``
-        # bare (including in its finally-restart), so a seam rc bomb used
-        # to raise past the one promise this module makes — the compose
-        # start after an attempted stop — and out into the scheduler run.
-        # Junk that cannot coerce maps to the same -1 the except arm uses.
         rc = _exit_code(rc)
         return (-1 if rc is None else rc), _as_text(text), ""
     except _CONTROL_FLOW:
@@ -2034,13 +1594,13 @@ def _stack_mounts(compose_path: str, workdir: str | None) -> tuple[list[str], li
     if rc != 0 or not out.strip():
         return [], [], (err or out or f"compose config {_exit_text(rc)}").strip()[:300]
     try:
-        # parse_int hook: one leftover >4300-digit number anywhere in the
-        # resolved config (a label, an x- extension) used to ValueError the
-        # decode itself and refuse the whole stack backup as
+        # parse_int hook: one malformed value >4300-digit number anywhere in
+        # the resolved config (a label, an x- extension) can otherwise
+        # ValueError the decode itself and refuse the whole stack backup as
         # ``compose_config_failed`` — a number tar never even looks at.
         resolved = safe_json_loads(out, loads=json.loads, parse_int=_capped_json_int)
     except (TypeError, ValueError, RecursionError) as e:
-        # RecursionError: leftover deeply-nested compose JSON is not ValueError.
+        # RecursionError: deeply-nested compose JSON is not ValueError.
         return [], [], "unparsable compose config: " + (_as_text(e) or "error")
     if not _isa(resolved, dict):
         return [], [], "compose config is not an object"
@@ -2128,7 +1688,8 @@ def _write_inflight(stack_id: str, compose_path: str) -> None:
             (json.dumps(payload, allow_nan=False) + "\n").encode("utf-8"),
         )
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested inflight marker after _jsonable is not ValueError.
+        # RecursionError: malformed nested inflight marker after _jsonable is
+        # not ValueError.
         pass
 
 
@@ -2143,7 +1704,7 @@ def recover_interrupted_stack_backups() -> list[dict]:
     """Start any stack whose backup was cut short by a panel death.
 
     Called once from the app lifespan (on a background thread — a compose
-    start can take minutes and must not delay startup).  Each leftover marker
+    start can take minutes and must not delay startup). Each malformed marker
     gets a `compose start`, an operator-visible alert, and is then removed:
     the alert is the durable record, and keeping a stale marker would re-run
     this on every subsequent restart.
@@ -2155,9 +1716,10 @@ def recover_interrupted_stack_backups() -> list[dict]:
         return recovered
     for marker in markers:
         try:
-            # parse_int hook: a leftover >4300-digit ``ts`` used to ValueError
-            # the decode, so recovery forgot the recorded compose_path and —
-            # unless the stack was still discoverable — left it stopped.
+            # parse_int hook: a malformed value >4300-digit ``ts`` can
+            # otherwise ValueError the decode, so recovery forgot the recorded
+            # compose_path and — unless the stack was still discoverable —
+            # left it stopped.
             info = safe_json_loads(
                 read_text_capped(marker, _MARKER_CAP), parse_int=_capped_json_int,
             )
@@ -2410,36 +1972,7 @@ def _backup_stack(stack_id: str, *, retain: int, stop_first: bool, log: list) ->
 
 
 # ── data/ state & secret files in the config archive ─────────────────────────
-#
-# services.yaml alone does not bring a panel back.  What stands between a
-# restored install and an admin lockout lives under data/: twofa.json (TOTP
-# secrets -- without it every 2FA-enrolled account is locked out),
-# api-keys.json, notify-credentials.json, backup-credentials.json,
-# service-credentials.json, .session-secret, .local-client-token,
-# wireguard-peers.json, and whatever secret store ships next.  Losing data/
-# used to mean lockout plus every integration token gone, because the config
-# archive carried none of it.
-#
-# Selection is a rule rather than a filename allowlist, for the reason
-# DEFAULT_AGENT_KEYWORDS documents: an under-matching manifest is a blind
-# spot nobody notices until the restore fails.  A secret store added next
-# month must land in the archive without anyone remembering to extend a list
-# here.  The rule -- every small regular file directly under data/ -- minus
-# the classes that are bulk, derived, or harmful to restore:
-#
-#   * anything with .jsonl in the name: alert/audit/metrics history, the
-#     multi-megabyte bulk this archive must not carry;
-#   * services.yaml.bak.*: up to BACKUP_RETENTION pre-images of a file the
-#     archive already contains live;
-#   * *.lock: flock targets, contentless by design;
-#   * *.out: stray process logs (audit_monitor.out);
-#   * stack-backup-inflight-*: crash markers -- restoring one makes the next
-#     panel boot "recover" a stack that was never stopped (a compose start
-#     plus a spurious alert);
-#   * anything over _DATA_FILE_MAX: no state file is anywhere near that
-#     size, so a runaway file must not quietly bloat every nightly archive;
-#   * symlinks: every writer under data/ creates regular files; a link is
-#     not panel state, and tar would archive the link rather than the state.
+# services.yaml alone does not bring a panel back.
 _DATA_EXCLUDE_PREFIXES: tuple[str, ...] = ("services.yaml.bak.", _INFLIGHT_PREFIX)
 _DATA_EXCLUDE_SUFFIXES: tuple[str, ...] = (".lock", ".out")
 _DATA_FILE_MAX = 1024 * 1024
@@ -2478,9 +2011,9 @@ def _backup_configs() -> dict:
     # each member's mode, so the 0600 files come back 0600 -- the archive
     # itself is 0600 in a 0700 directory via _private_dest, same as before.
     paths = [CONFIG_FILE, *data_state_paths(), *config_archive_extra_paths()]
-    # include launchagents selectively
-    # _user_home, not the bare seam: a raising or text-answering provider
-    # used to 500 POST /api/backups/configs at this join, outside the tar try.
+    # include launchagents selectively _user_home, not the bare seam: a
+    # raising or text-answering provider can otherwise trigger HTTP 500 POST
+    # /api/backups/configs at this join, outside the tar try.
     home = _user_home()
     agents = (home / "Library" / "LaunchAgents") if home is not None else None
     try:
@@ -2506,7 +2039,8 @@ def _backup_configs() -> dict:
         return {
             "ok": False,
             # _as_text: CONFIG_FILE under an undecodable HOME carries lone
-            # surrogates; raw, this refusal itself used to 500 the route.
+            # surrogates; raw, this refusal itself can otherwise trigger HTTP
+            # 500 the route.
             "message": (
                 f"refusing to write a config backup without "
                 f"{_as_text(CONFIG_FILE.name)}: "
@@ -2525,9 +2059,9 @@ def _backup_configs() -> dict:
             timeout=120,
         )
         text = _as_text(text)
-        # _exit_code beside _as_text: same rc-seam rule as the postgres dump
-        # — a subclass ``__eq__`` bomb used to discard the finished archive
-        # inside the broad catch and report a 200 that lied ok:false.
+        # _exit_code beside _as_text: same rc-seam rule as the postgres dump —
+        # a subclass ``__eq__`` bomb can otherwise discard the finished
+        # archive inside the broad catch and report a 200 that lied ok:false.
         rc = _exit_code(rc)
         if _cli_vanished(rc, text, "/usr/bin/tar"):
             # tar itself could not be spawned: the coded 503 instead of the

@@ -2,77 +2,19 @@
 from __future__ import annotations
 
 import json
-import re
 
 from hub.docker_cli import _jsonable, docker, engine_up, parse_int_capped
 from hub.paths import DOCKER, ORB
 from hub.util import fan_out, safe_json_loads, sh
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded docker-info JSON gates — GET
-    /api/docker/info answered HTTP 500 instead of dropping the junk cell.
-    Fail-closed.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _payload(value) -> dict:
@@ -86,11 +28,12 @@ def _slim_info() -> dict:
     text = _as_text(out).strip()
     if rc == 0 and text:
         try:
-            # parse_int_capped: one leftover >4300-digit number used to
-            # ValueError the decode and collapse every field into "raw".
+            # parse_int_capped: one malformed value >4300-digit number can
+            # otherwise ValueError the decode and collapse every field into
+            # "raw".
             parsed = safe_json_loads(text, parse_int=parse_int_capped)
         except (TypeError, ValueError, json.JSONDecodeError, RecursionError):
-            # RecursionError: leftover deeply-nested ``{{json .}}`` is not ValueError.
+            # RecursionError: deeply-nested ``{{json .}}`` is not ValueError.
             info = {"raw": text[:2000]}
         else:
             info = parsed if _isinst(parsed, dict) else {"raw": text[:2000]}

@@ -26,6 +26,7 @@ from hub.host_address import resolve_value
 from hub.secure_io import replace_bytes
 from hub.status import invalidate_status
 from hub.util import iter_capped_lines, read_text_capped, run_capped, safe_json_loads, strftime_now, ttl_memo, utf8_env
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
@@ -45,15 +46,14 @@ JOB_LOG_TRIM_LINES = 200
 #: as hub/jobs.LOG_LINE_CAP / LOG_TOTAL_CAP.
 JOB_LOG_LINE_CAP = 4096
 JOB_LOG_TOTAL_CAP = 512 * 1024
-#: Cap the number of retained jobs.  Job ids embed a timestamp
-#: (``stack-<id>-<action>-<epoch>``), so every run used to add a permanent entry
-#: holding up to JOB_LOG_MAX_LINES lines; a panel left running for weeks grew
-#: until restart.  The UI only ever shows recent jobs, so old ones are dropped.
+#: Cap the number of retained jobs.
 JOB_HISTORY_MAX = 40
 
 
 def _job_epoch() -> int:
-    """Finite unix timestamp. Leftover ``time.time() = inf`` OverflowError'd job ids."""
+    """Finite unix timestamp. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on job ids.
+    """
     try:
         return int(time.time())
     except _CONTROL_FLOW:
@@ -62,25 +62,11 @@ def _job_epoch() -> int:
         return 0
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Alias of docker_cli._isa so compose9 unit pins and docker9 listing
-    gates share one fail-closed helper.
-    """
-    return _isa(value, types)
+_isinst = _safe.safe_isinstance
 
 
 def _job_scalar(value):
-    """A job-row scalar (``rc`` / ``started`` / ``finished``) scrubbed for JSON.
-
-    These fields are echoed to clients through ``_jsonable``, whose entry
-    ``_isinst(value, bool)`` reads a leftover value's ``__class__`` on the
-    real-type miss — so a poisoned scalar whose ``__class__`` is a raising
-    property 500'd GET /api/stacks (via ``job_public``) and
-    GET /api/stacks/jobs/{id}.  Laundering each field on its own degrades the
-    one bomb to ``None`` (the field drops) while its sibling fields survive.
-    """
+    """A job-row scalar (``rc`` / ``started`` / ``finished``) scrubbed for JSON."""
     try:
         _isinst(value, str)
     except _CONTROL_FLOW:
@@ -93,22 +79,16 @@ def _job_scalar(value):
         raise
     except BaseException:
         return None
-    # ClassBomb (raising ``__class__``) jsonable-falls to ``''``; a job
-    # scalar that is not an exact str must drop to None so GET /api/stacks
-    # drops one field instead of echoing a leftover empty string.
+    # ClassBomb (raising ``__class__``) jsonable-falls to ``''``; a job scalar
+    # that is not an exact str must drop to None so GET /api/stacks drops one
+    # field instead of echoing a malformed empty string.
     if cleaned == "" and type(value) is not str:
         return None
     return cleaned
 
 
 def _log_text(value) -> str:
-    """One job-log line as JSON-safe text; a ``__class__`` bomb drops to ''.
-
-    ``_as_text``'s entry ``_isinst(value, (bytes, bytearray))`` reads the
-    operand's ``__class__`` on the real-type miss, so a leftover log line whose
-    ``__class__`` is a raising property 500'd the log join on
-    GET /api/stacks/jobs/{id}.
-    """
+    """One job-log line as JSON-safe text; a ``__class__`` bomb drops to ''."""
     try:
         _isinst(value, str)
     except _CONTROL_FLOW:
@@ -124,37 +104,7 @@ def _log_text(value) -> str:
 
 
 def _plain_job(value) -> dict | None:
-    """A ``_cjobs`` / config-stack row as a plain ``dict``, or None.
-
-    Rows this module writes are already plain (the AST test pins the two
-    writers), but the store outlives requests and a leftover dict-*subclass*
-    row (passes the isinstance gate, then ``.get()`` raises) used to 500
-    GET /api/stacks and GET /api/stacks/jobs/{id} — and raise inside the
-    single-runner mutex scan — until the panel restarted.  ``dict()`` copies
-    through the C-level storage, so an overridden method cannot fire; a
-    subclass whose copy itself raises is junk and drops.  Same guard as
-    hub.jobs._plain_dict.
-
-    The KEYS are laundered too, not just the mapping type: one str-*subclass*
-    key anywhere in the row makes every later ``row.get("field")`` fall off
-    CPython's exact-str fast path onto generic comparison, and when the
-    poisoned key's hash collides with the looked-up field name the reflected
-    operand hands the subclass ``__eq__`` priority — a ``__eq__`` bomb riding
-    a ``stacks:`` row's key used to raise out of ``_stack_paths``'s
-    ``s.get("id")`` / ``s.get("path")`` and 500 GET /api/stacks, GET/PUT
-    /api/compose/{id}, POST /api/compose/{id}/validate and every stack-job
-    start (the docker7 unbound-``dict.get`` guard covered the cfg *root*,
-    not a key inside a row).  ``str.__str__`` copies through the C storage,
-    so laundering cannot itself detonate; non-str keys drop — no reader
-    ever looks a row up by one.
-
-    The entry gate is ``_isa``, not a bare isinstance: ``isinstance``
-    consults ``value.__class__`` when the exact-type check misses, so a
-    leftover row whose ``__class__`` is a *raising property* used to
-    detonate the gate itself and 500 GET /api/stacks,
-    GET /api/stacks/jobs/{id} and — through the single-runner mutex scan —
-    POST /api/stacks/{id}/run (the nas8 / catalog10 rule).
-    """
+    """A ``_cjobs`` / config-stack row as a plain ``dict``, or None."""
     if not _isa(value, dict):
         return None
     if type(value) is not dict:
@@ -185,40 +135,11 @@ def _plain_job(value) -> dict | None:
     return out
 
 
-def _truthy(value) -> bool:
-    """``bool(value)`` that survives a leftover ``__bool__`` bomb.
-
-    Fails closed to False: a bomb row is junk, not a live job, so treating
-    it as "running" would wedge the single-runner mutex forever (the
-    hub.jobs._truthy rule).
-    """
-    try:
-        return bool(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_truthy = _safe.safe_truthy
 
 
 def _plain_text(value) -> str | None:
-    """A ``_cjobs`` string field as an *exact* ``str``, or None.
-
-    The isinstance gates on the job scans stop non-str junk, but a leftover
-    str-*subclass* field in a poisoned row passes them and detonates on the
-    first operator that consults the subclass: ``==`` used to raise out of
-    the ``stack_job_log`` fallback scan (the reflected operand gives the
-    subclass ``__eq__`` priority even when the plain str is on the left),
-    ``bool()`` (``__len__``) out of the ``latest_stack_jobs`` truthiness
-    check, and ``hash()`` out of its ``by[sid]`` insert — each one a 500 on
-    GET /api/stacks or GET /api/stacks/jobs/{id} until the panel restarted.
-    ``str.__str__`` copies through the C-level storage, so an override
-    cannot fire (the docker_cli._jsonable unbound convention).
-
-    ``_isa`` on the subclass gate: a leftover field whose ``__class__`` is
-    a raising property used to detonate the bare isinstance and 500 the
-    job scans this helper exists to protect (the nas8 rule).  A lying
-    ``__class__`` impostor TypeErrors the unbound copy and drops to None.
-    """
+    """A ``_cjobs`` string field as an *exact* ``str``, or None."""
     if type(value) is str:
         return value
     if _isa(value, str):
@@ -260,19 +181,16 @@ def _evict_old_jobs() -> None:
 def _register_job(tid: str, *, stack_id: str, action: str) -> dict:
     """The one way to add a job.  Enforces the mutex and the history cap.
 
-    Every call site used to inline ``_cjobs[tid] = {...}`` under the lock, which
-    meant a new call site could silently reopen the leak.  An AST test forbids
-    subscript writes to ``_cjobs`` outside this module's two helpers.
-
     Returns the live job dict (the ``run()`` thread mutates it in place).
+    
     """
     tid = tid if _isinst(tid, str) else str(tid)
     stack_id = stack_id if _isinst(stack_id, str) else ""
     action = action if _isinst(action, str) else str(action or "")
     with _cjobs_lock:
-        # _row_running, not a bare ``j.get("running")``: a leftover
-        # dict-subclass row (or a __bool__-bomb value) used to 500 every
-        # job-starting route through this mutex scan.
+        # _row_running, not a bare ``j.get("running")``: a malformed
+        # dict-subclass row (or a __bool__-bomb value) can otherwise trigger
+        # HTTP 500 every job-starting route through this mutex scan.
         if any(_row_running(j) for j in _cjobs.values()):
             raise api_error("container.job_running")
         _cjobs[tid] = {
@@ -332,7 +250,8 @@ def _stream_job_command(cmd: list[str], j: dict, *, cwd=None, env=None,
             j["cli_missing"] = True
         return -1
     except (OSError, ValueError, TypeError) as exc:
-        # Leftover ``\\ud800`` env/cwd UnicodeEncodeError is ValueError, not OSError.
+        # Malformed ``\\ud800`` env/cwd UnicodeEncodeError is ValueError, not
+        # OSError.
         j["log"].append(f"!! error: {_as_text(exc)}")
         return -1
 
@@ -376,10 +295,7 @@ def _stream_job_command(cmd: list[str], j: dict, *, cwd=None, env=None,
         finally:
             watchdog.cancel()
             # stdout EOF usually means the child is done, but it may not have
-            # been reaped yet. Killing the group immediately is a SIGTERM race
-            # (rc -15) against a just-finished ``echo`` — leftover flake in
-            # test_leftover_surrogate_env_is_not_500 on loaded CI. Wait first;
-            # only reap if it is actually still running.
+            # been reaped yet.
             if p.poll() is None:
                 try:
                     p.wait(timeout=2)
@@ -398,21 +314,7 @@ _JOB_CLASSIFY_TAIL = 20
 
 
 def _classify_job_failure(j: dict) -> None:
-    """Stamp a failed compose/pull job with the coded reason it failed.
-
-    A stack up/down/pull job that failed because the daemon socket was gone
-    used to finish as a bare non-zero ``rc`` with the raw untranslated CLI
-    error buried in the log -- the SPA rendered "!! failed exit 1" plus daemon
-    stderr and pointed away from the real remedy (start the engine).  The job
-    dict gains ``code: container.engine_down`` (surfaced by ``stack_job_log``
-    and ``job_public``) plus one coded log line, on the same two conditions as
-    every other classifier in this sweep: the failure output must *look* like
-    the daemon is unreachable, and a forced ``engine_up`` probe must confirm
-    it.  The probe is forced because the memoised answer has a 5s TTL, and
-    the seconds right after the engine stops are exactly when a stale "up"
-    would misclassify this.  Healthy jobs never reach here, so the success
-    path stays probe-free.
-    """
+    """Stamp a failed compose/pull job with the coded reason it failed."""
     raw_log = j.get("log") if _isinst(j.get("log"), list) else []
     tail = "\n".join(_as_text(x) for x in raw_log[-_JOB_CLASSIFY_TAIL:])
     # ``cli_missing``: the docker CLI itself could not be spawned (vanished
@@ -431,7 +333,7 @@ def _classify_job_failure(j: dict) -> None:
 
 
 UPDATE_STATUS_PATH = DATA_DIR / "docker-update-status.json"
-#: Leftover multi-MB docker-update-status.json used to OOM GET /api/containers.
+#: Multi-MB docker-update-status.json can otherwise OOM GET /api/containers.
 _UPDATE_STATUS_CAP = 256 * 1024
 
 # docker stats --no-stream is ~2s; cache aggressively for snappy UI.
@@ -466,10 +368,10 @@ def _stats_cached() -> dict:
     key can only ever be a set that is already out of date.  One entry on a 15s
     TTL is also exactly what the dict this replaces did.
     """
-    # The laundered view, not the raw memo: a leftover planted in the list
-    # store used to detonate this unpack (and the ``i["id"]`` subscript on a
-    # poisoned row) inside the stats refresh itself — a raw 500 on
-    # GET /api/containers one seam past the listing's own guard.
+    # The laundered view, not the raw memo: a malformed planted in the list
+    # store can otherwise detonate this unpack (and the ``i["id"]`` subscript
+    # on a poisoned row) inside the stats refresh itself — a raw 500 on GET
+    # /api/containers one seam past the listing's own guard.
     engine_ok, items = _cached_list_view()
     if not engine_ok:
         return {}
@@ -519,20 +421,7 @@ def _listing_pair(pair) -> tuple[bool, list] | None:
 
 
 def _cached_list_view() -> tuple[bool, list]:
-    """``_container_list_cached()`` with a leftover in the memo store defused.
-
-    ``ttl_memo``'s cache dict is a module-lifetime store that outlives every
-    request (the docker11 ``_engine_cache`` class), and its answer went out
-    to a bare ``flag, rows = …`` unpack plus per-row ``dict(x)`` copies: a
-    leftover planted in the store — a junk stamp that detonates the
-    freshness probe, a non-tuple hit, a 2-tuple whose value is a scalar, a
-    ``__class__``-property-bomb row, a ``__bool__``-bomb flag — used to 500
-    GET /api/containers and GET /api/stacks until the TTL lapsed.  Junk is
-    evicted (``invalidate`` never compares keys, the health11 rule) and the
-    probe re-runs once; junk that survives eviction reads as engine-unknown
-    — the same coded ``engine_up: False`` answer as a stopped engine, never
-    a raw 500.
-    """
+    """``_container_list_cached()`` with a malformed value in the memo store defused."""
     for attempt in (0, 1):
         try:
             pair = _container_list_cached()
@@ -556,11 +445,12 @@ def _cached_list_view() -> tuple[bool, list]:
 
 
 def _cached_stats_view() -> dict:
-    """``_stats_cached()`` with a leftover in the memo store defused.
+    """``_stats_cached()`` with a malformed value in the memo store defused.
 
     Same store class and same eviction as :func:`_cached_list_view`; junk
     that survives eviction reads as "no stats" — rows list without their
     cpu/mem columns instead of a raw 500 on GET /api/containers.
+    
     """
     for attempt in (0, 1):
         try:
@@ -586,14 +476,15 @@ def _cached_stats_view() -> dict:
 
 def _load_update_status() -> dict:
     try:
-        # Path.exists() re-raises EIO/ESTALE; that used to 500 GET /api/containers.
+        # Path.exists() re-raises EIO/ESTALE; that can otherwise trigger HTTP
+        # 500 GET /api/containers.
         if not UPDATE_STATUS_PATH.exists():
             return {}
-        # parse_int_capped: a leftover >4300-digit number made ``json.loads``
-        # itself raise ValueError (not JSONDecodeError), so this whole read
-        # fell to {} and the next _save_update_status silently wiped every
-        # other image's journal entry.  The hook loads the huge literal as
-        # None and the siblings survive.
+        # parse_int_capped: a malformed value >4300-digit number made
+        # ``json.loads`` itself raise ValueError (not JSONDecodeError), so
+        # this whole read fell to {} and the next _save_update_status silently
+        # wiped every other image's journal entry. The hook loads the huge
+        # literal as None and the siblings survive.
         data = safe_json_loads(
             read_text_capped(UPDATE_STATUS_PATH, _UPDATE_STATUS_CAP),
             parse_int=parse_int_capped,
@@ -603,7 +494,7 @@ def _load_update_status() -> dict:
         cleaned = _jsonable(data)
         return cleaned if _isinst(cleaned, dict) else {}
     except (OSError, TypeError, ValueError, RecursionError):
-        # RecursionError: leftover deeply-nested update status is not ValueError.
+        # RecursionError: deeply-nested update status is not ValueError.
         return {}
 
 
@@ -621,31 +512,24 @@ def _save_update_status(data: dict) -> None:
         UPDATE_STATUS_PATH.parent.mkdir(exist_ok=True)
         replace_bytes(UPDATE_STATUS_PATH, encoded, fsync=False)
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
-        # RecursionError: leftover nested update status after _jsonable is not
-        # OSError; a leftover file occupying the parent used to 500 docker check.
+        # RecursionError: malformed nested update status after _jsonable is
+        # not OSError; a stale file occupying the parent can otherwise trigger
+        # HTTP 500 docker check.
         pass
 
 
 def _field_text(value, fallback: str = "") -> str:
-    """JSON-safe display string for a leftover YAML field.
-
-    ``name: .inf``, ``group: 2026-08-19``, ``!!binary`` and a ``!!set`` each
-    used to leak into GET /api/containers and /api/stacks.
-
-    Every rank gate is ``_isa``, not a bare isinstance: a leftover stack
-    field whose ``__class__`` is a raising property used to detonate the
-    first gate below and 500 GET /api/stacks and POST /api/stacks/{id}/run
-    ahead of every scrub in this funnel (the nas8 rule).
-    """
+    """JSON-safe display string for a malformed YAML field."""
     if value is None or type(value) is bool:
         return fallback
     if _isa(value, float):
         if type(value) is not float:
             try:
-                # Base coercion to an exact float: a leftover float-subclass
-                # ``__eq__``/``__ne__``/``__float__`` bomb in a stack id/name/group
-                # used to blow the NaN/inf probes below and 500 GET /api/stacks
-                # and GET /api/compose/{id} (the docker_cli._jsonable convention).
+                # Base coercion to an exact float: a malformed float-subclass
+                # ``__eq__``/``__ne__``/``__float__`` bomb in a stack
+                # id/name/group can otherwise blow the NaN/inf probes below
+                # and 500 GET /api/stacks and GET /api/compose/{id} (the
+                # docker_cli._jsonable convention).
                 value = float.__float__(value)
             except _CONTROL_FLOW:
                 raise
@@ -657,9 +541,9 @@ def _field_text(value, fallback: str = "") -> str:
     if _isa(value, int):
         if type(value) is not int:
             try:
-                # Base coercion to an exact int: an int-subclass ``__str__``
-                # / ``__index__`` bomb used to blow the digit-cap probe below
-                # (only ValueError was caught) and 500 the same routes.
+                # Base coercion to an exact int: an int-subclass ``__str__`` /
+                # ``__index__`` bomb can otherwise blow the digit-cap probe
+                # below (only ValueError was caught) and 500 the same routes.
                 value = int.__index__(value)
             except _CONTROL_FLOW:
                 raise
@@ -669,20 +553,17 @@ def _field_text(value, fallback: str = "") -> str:
             return str(value)
         except ValueError:
             # Past CPython's int->str digit cap ``str()`` is itself the
-            # conversion that fails.  YAML hex/octal ints load *uncapped*
-            # (``int(x, 16)`` is a power-of-two base), so a leftover
-            # ``name: 0xfff…`` in services.yaml stacks/overrides used to
-            # raise here and 500 GET /api/stacks, GET /api/containers and
-            # GET /api/compose/{id}.
+            # conversion that fails.
             return fallback
     if _isa(value, str):
         text = value
     elif _isa(value, (bytes, bytearray)):
         try:
-            # Unbound base decode: a leftover bytes-subclass ``.decode`` bomb
-            # in a stack/override field used to 500 GET /api/stacks here.
-            # The try is for a *lying* ``__class__`` (claims bytes, is not):
-            # the unbound call TypeErrors and the impostor falls back.
+            # Unbound base decode: a malformed bytes-subclass ``.decode`` bomb
+            # in a stack/override field can otherwise trigger HTTP 500 GET
+            # /api/stacks here. The try is for a *lying* ``__class__`` (claims
+            # bytes, is not): the unbound call TypeErrors and the impostor
+            # falls back.
             base = bytes if _isa(value, bytes) else bytearray
             text = base.decode(value, "utf-8", "replace")
         except _CONTROL_FLOW:
@@ -700,12 +581,12 @@ def _field_text(value, fallback: str = "") -> str:
             return fallback
     # Exact-str copy through the C storage: ``str()`` of a subclass whose
     # ``__str__`` returns self keeps the subclass (and the str branch above
-    # never converted at all), so a bound ``.encode`` / ``__len__`` bomb in
-    #     a leftover stack id/name used to detonate on the two lines below and
-    # 500 GET /api/stacks (the docker6 _plain_text convention).  The try is
-    # for a lying-``__class__`` str impostor: the unbound copy TypeErrors
-    # on a value that only *claims* to be a str, which used to 500 the same
-    # routes one line past the gate it lied to.
+    # never converted at all), so a bound ``.encode`` / ``__len__`` bomb in a
+    # malformed stack id/name can otherwise detonate on the two lines below
+    # and 500 GET /api/stacks (the docker6 _plain_text convention). The try is
+    # for a lying-``__class__`` str impostor: the unbound copy TypeErrors on a
+    # value that only *claims* to be a str, which can otherwise trigger HTTP
+    # 500 the same routes one line past the gate it lied to.
     try:
         text = str.__str__(text)
         if not text:
@@ -723,17 +604,13 @@ def _optional_text(value) -> str | None:
 
 
 def _str_list(raw) -> list[str]:
-    """Stack ``containers:`` as strings.  ``.inf`` / a scalar leftover must not 500.
-
-    ``_isa`` gates: a ``containers:`` value (or item) whose ``__class__`` is
-    a raising property used to detonate the bare isinstance and 500
-    GET /api/stacks (the nas8 rule).
-    """
+    """Stack ``containers:`` as strings. ``.inf`` / a scalar malformed must not 500."""
     if not _isa(raw, list):
         return []
     try:
-        # list() through the C storage: a leftover list-subclass whose
-        # ``__iter__`` raises used to 500 GET /api/stacks past the gate.
+        # list() through the C storage: a malformed list-subclass whose
+        # ``__iter__`` raises can otherwise trigger HTTP 500 GET /api/stacks
+        # past the gate.
         rows = list(raw)
     except _CONTROL_FLOW:
         raise
@@ -744,7 +621,8 @@ def _str_list(raw) -> list[str]:
         if not _isa(n, str):
             continue
         # _field_text, not a raw ``not n`` truthiness probe: a str-subclass
-        # item whose ``__len__`` raised used to 500 the same routes.
+        # item whose ``__len__`` raised can otherwise trigger HTTP 500 the
+        # same routes.
         text = _field_text(n)
         if text:
             out.append(text)
@@ -843,14 +721,14 @@ def _build_container_list() -> tuple[bool, list]:
         service = p[7] if len(p) > 7 else ""
         size = p[8] if len(p) > 8 else ""
         try:
-            # Guarded: a leftover str-subclass override KEY whose ``__eq__``
-            # raises detonates inside ``dict.get`` when its hash collides
-            # with this container's name, and a dict-subclass ``items()`` /
+            # Guarded: a malformed str-subclass override KEY whose ``__eq__``
+            # raises detonates inside ``dict.get`` when its hash collides with
+            # this container's name, and a dict-subclass ``items()`` /
             # list-subclass ``__iter__`` bomb nested in an override value
-            # raises out of ``resolve_value``'s walk — each one used to 500
-            # GET /api/containers and GET /api/stacks until services.yaml
-            # was hand-edited.  A bombed override is junk; the row lists
-            # without it.
+            # raises out of ``resolve_value``'s walk — each one can otherwise
+            # trigger HTTP 500 GET /api/containers and GET /api/stacks until
+            # services.yaml was hand-edited. A bombed override is junk; the
+            # row lists without it.
             ov = resolve_value(override(name))
         except _CONTROL_FLOW:
             raise
@@ -858,9 +736,8 @@ def _build_container_list() -> tuple[bool, list]:
             ov = {}
         if not _isinst(ov, dict):
             ov = {}
-        # _truthy, not a bare truth test: a ``__bool__``-bomb ``hide`` used
-        # to 500 the same listings.  Fails open to "show" — junk is not a
-        # hide instruction.
+        # _truthy, not a bare truth test: a ``__bool__``-bomb ``hide`` can
+        # otherwise trigger HTTP 500 the same listings.
         if _truthy(ov.get("hide")):
             continue
         if state == "running" and "unhealthy" in status:
@@ -926,12 +803,14 @@ def _build_container_list() -> tuple[bool, list]:
         # it on rc blanked every other row's network/mounts/autostart.
         if rc2 == 0 or _as_text(jout).lstrip().startswith("["):
             try:
-                # parse_int_capped: one leftover >4300-digit number anywhere
-                # in the batch inspect used to ValueError the decode and drop
-                # every row's enrichment (network/mounts/autostart) at once.
+                # parse_int_capped: one malformed value >4300-digit number
+                # anywhere in the batch inspect can otherwise ValueError the
+                # decode and drop every row's enrichment
+                # (network/mounts/autostart) at once.
                 arr = safe_json_loads(jout, parse_int=parse_int_capped)
             except (TypeError, ValueError, RecursionError):
-                # RecursionError: leftover deeply-nested inspect JSON is not ValueError.
+                # RecursionError: deeply-nested inspect JSON is not
+                # ValueError.
                 arr = []
             if _isinst(arr, dict):
                 arr = [arr]
@@ -964,7 +843,7 @@ def _build_container_list() -> tuple[bool, list]:
                         else (",".join(str(k) for k in nets.keys()) or "bridge")
                     )
                     ips = []
-                    for _nname, nd in nets.items():
+                    for nd in nets.values():
                         if not _isinst(nd, dict):
                             continue
                         ip = nd.get("IPAddress")
@@ -1129,10 +1008,10 @@ def list_containers(with_stats: bool = True) -> dict:
         pass
     # The laundered views rebuild fresh scrubbed rows per call, so a caller
     # that edits a row -- or a serialiser that adds to it -- still cannot
-    # reach into the shared cache, and a leftover planted in either memo
-    # store degrades to the coded engine-down / no-stats answers instead of
-    # a raw 500 (the old per-item ``dict(x)`` copy was itself the detonator
-    # for a ``__class__``-property-bomb row).
+    # reach into the shared cache, and a malformed planted in either memo
+    # store degrades to the coded engine-down / no-stats answers instead of a
+    # raw 500 (the old per-item ``dict(x)`` copy was itself the detonator for
+    # a ``__class__``-property-bomb row).
     engine_up_flag, items = _cached_list_view()
 
     if not engine_up_flag:
@@ -1190,8 +1069,9 @@ def batch_action(names: list[str], action: str) -> dict:
     results = []
     ok_n = 0
     for n in names:
-        # _as_text: a JSON ``"\ud800"`` name echoed back as ``id`` used to
-        # 500 POST /api/containers/batch on Starlette's UTF-8 encode.
+        # _as_text: a JSON ``"\ud800"`` name echoed back as ``id`` can
+        # otherwise trigger HTTP 500 POST /api/containers/batch on Starlette's
+        # UTF-8 encode.
         try:
             r = container_action(n, action)
             results.append({"id": _as_text(n), **r})
@@ -1217,11 +1097,7 @@ def batch_action(names: list[str], action: str) -> dict:
 
 
 def _container_rows(payload) -> list:
-    """``list_containers()`` rows, or [] when the payload is the wrong shape.
-
-    ``containers: 5`` (or a bare list leftover) used to raise on ``.get`` /
-    ``for c in 5`` and 500 Start All / stack listing.
-    """
+    """``list_containers()`` rows, or [] when the payload is the wrong shape."""
     rows = payload.get("containers") if _isinst(payload, dict) else []
     return rows if _isinst(rows, list) else []
 
@@ -1469,30 +1345,7 @@ def _recreate_simple(name: str, image: str, j: dict, env: dict) -> bool:
 
 
 def _raise_if_engine_down(*chunks) -> None:
-    """Fail a docker CLI mutation as coded 503 when the daemon socket is gone.
-
-    Every mutation in this module (action/exec/prune/rm/pull/rename/run/
-    create) used to hand the raw untranslated daemon stderr back as an
-    uncoded ``ok: false``, pointing away from the real remedy (start the
-    engine).  Called only on failure paths, so the healthy path never spawns
-    a ``docker info``.  The message-pattern gate runs first — a genuine
-    failure whose output does not read engine-down never probes at all — and
-    the probe is *forced* because the memoised ``engine_up`` answer has a 5s
-    TTL, and the seconds right after the engine stops are exactly when a
-    stale "up" would misclassify the failure.  Output that merely looks
-    engine-down while the engine answers "up" keeps its original mapping.
-
-    The docker CLI *itself* vanishing mid-request (OrbStack uninstalled, a
-    dying mount) is the same operator-facing state, but ``sh`` reports it as
-    the two-word sentinel ``"not found"`` — which ``looks_engine_down``
-    never matches, so every mutation here used to hand that raw sentinel
-    back as an uncoded ``ok: false``.  Classified on the same two-gate shape
-    as the compose/actions/tools twins: the sentinel must match AND a fresh
-    on-disk probe must confirm the binary is actually gone (``cli_on_disk``
-    — the sentinel alone is any FileNotFoundError spawn).  Both probes run
-    only on this failure path; timeouts (``"timeout"``) and real CLI exits
-    keep their original shape.
-    """
+    """Fail a docker CLI mutation as coded 503 when the daemon socket is gone."""
     texts = [_as_text(c) for c in chunks if c]
     vanished = any(looks_cli_vanished(t) for t in texts) and not cli_on_disk()
     if not (looks_engine_down("\n".join(texts)) or vanished):
@@ -1614,7 +1467,8 @@ def start_update_container_job(name: str) -> dict:
             if j.get("rc") is None:
                 j["rc"] = 0
             # mark image current -- only when the update went through: a
-            # failed pull used to clear the badge while the old image ran on.
+            # failed pull can otherwise clear the badge while the old image
+            # ran on.
             if image and j.get("rc") == 0:
                 st = _load_update_status()
                 st[image] = {
@@ -1902,20 +1756,12 @@ def rename_container(name: str, new_name: str) -> dict:
 def build_run_args(body: dict) -> tuple[list, str, str]:
     """Validate *body* and build the ``docker run`` argv.  No side effects.
 
-    Factored out of :func:`create_run_container` so recreate flows can run
-    every gate *before* their destructive stop/rm.  ``docker_update_ports``
-    used to stop and remove the container first and only then reach these
-    checks — a container name past the panel's 64-char form cap (legal for
-    docker, routine for compose-generated names) or a digest-pinned image
-    past the 201-char image cap turned "edit ports" into "destroy the
-    container": the coded 400 arrived after ``docker rm`` and nothing was
-    ever recreated.
-
     Returns ``(argv-after-"docker", image, name)``.
+    
     """
     import re
-    # leftover RecursionError on ``str(env-item)`` / leftover ``\\ud800``
-    # used to 500 POST /api/containers/run.
+    # malformed RecursionError on ``str(env-item)`` / malformed ``\\ud800``
+    # can otherwise trigger HTTP 500 POST /api/containers/run.
     image = _as_text(body.get("image") or "").strip()
     name = _as_text(body.get("name") or "").strip()
     if not image or not re_match_image(image):
@@ -2028,10 +1874,10 @@ def _stack_paths() -> list[dict]:
     """Resolve compose stacks from config + auto-scan Services/*."""
     stacks = []
     seen = set()
-    # dict.get through the C storage, with both the snapshot provider and
-    # the lookup guarded: a leftover cfg() root that is a dict *subclass*
-    # with a bombing ``.get`` (or a str-subclass key whose ``__eq__`` raises
-    # on hash collision with "stacks") used to 500 GET /api/stacks,
+    # dict.get through the C storage, with both the snapshot provider and the
+    # lookup guarded: a malformed cfg() root that is a dict *subclass* with a
+    # bombing ``.get`` (or a str-subclass key whose ``__eq__`` raises on hash
+    # collision with "stacks") can otherwise trigger HTTP 500 GET /api/stacks,
     # GET /api/compose/{id} and POST /api/stacks/{id}/run.
     try:
         data = cfg()
@@ -2045,14 +1891,14 @@ def _stack_paths() -> list[dict]:
         raise
     except BaseException:
         raw = None
-    # _isa, not a bare isinstance: a ``stacks:`` value whose ``__class__``
-    # is a raising property used to detonate this gate itself and 500
-    # GET /api/stacks and POST /api/stacks/{id}/run (the nas8 rule).
+    # _isa, not a bare isinstance: a ``stacks:`` value whose ``__class__`` is
+    # a raising property can otherwise detonate this gate itself and 500 GET
+    # /api/stacks and POST /api/stacks/{id}/run (the nas8 rule).
     if _isa(raw, list):
         try:
-            # list() through the C storage: a leftover list-subclass whose
-            # ``__iter__`` raises used to 500 GET /api/stacks and every
-            # stack-job start.
+            # list() through the C storage: a malformed list-subclass whose
+            # ``__iter__`` raises can otherwise trigger HTTP 500 GET
+            # /api/stacks and every stack-job start.
             rows = list(raw)
         except _CONTROL_FLOW:
             raise
@@ -2062,19 +1908,20 @@ def _stack_paths() -> list[dict]:
         rows = []
     for s in rows:
         # _plain_job's C-level dict copy, not a bare isinstance gate: a
-        # leftover dict-subclass row whose ``.get()`` raised used to 500
-        # GET /api/stacks and POST /api/stacks/{id}/run one line later.
+        # malformed dict-subclass row whose ``.get()`` raised can otherwise
+        # trigger HTTP 500 GET /api/stacks and POST /api/stacks/{id}/run one
+        # line later.
         s = _plain_job(s)
         if s is None:
             continue
         path = s.get("path")
         # _isa + a guarded copy: a ``path`` whose ``__class__`` is a raising
-        # property used to detonate the bare isinstance, and a lying
-        # ``__class__`` impostor used to TypeError the unbound copy — each
-        # one a 500 on GET /api/stacks and POST /api/stacks/{id}/run.
+        # property can otherwise detonate the bare isinstance, and a lying
+        # ``__class__`` impostor can otherwise TypeError the unbound copy —
+        # each one a 500 on GET /api/stacks and POST /api/stacks/{id}/run.
         if _isa(path, str):
-            # Exact-str copy: a str-subclass path whose ``__len__`` raised
-            # used to detonate the truthiness probe below.
+            # Exact-str copy: a str-subclass path whose ``__len__`` raised can
+            # otherwise detonate the truthiness probe below.
             try:
                 path = str.__str__(path)
             except _CONTROL_FLOW:
@@ -2086,8 +1933,9 @@ def _stack_paths() -> list[dict]:
         if type(path) is str and path:
             try:
                 p = Path(path)
-                # No bare ``or`` over the raw value: a leftover
-                # ``__bool__``-bomb ``compose_file`` used to 500 here.
+                # No bare ``or`` over the raw value: a malformed
+                # ``__bool__``-bomb ``compose_file`` can otherwise trigger
+                # HTTP 500 here.
                 compose_name = s.get("compose_file")
                 if _isa(compose_name, str):
                     try:
@@ -2140,25 +1988,20 @@ def _stack_paths() -> list[dict]:
             try:
                 seen.add(str(p.resolve()))
             except (OSError, ValueError, RuntimeError):
-                # Path.resolve() raises RuntimeError on a leftover symlink loop.
+                # Path.resolve() raises RuntimeError on a stale symlink loop.
                 seen.add(str(p))
         elif _truthy(s.get("containers")):
-            # _truthy: a ``__bool__``-bomb ``containers`` value is junk, not
-            # a stack — it used to 500 the listing instead of dropping.
-            # One _field_text probe does both jobs: it scrubs the lone
-            # surrogate a YAML ``id: "\ud800"`` loads as (its raw form used
-            # to 500 GET /api/stacks on Starlette's UTF-8 encode), and it
-            # renders a numeric YAML ``id: 42`` — the _isinst(str) gate
-            # that stood here silently dropped that stack from the listing.
-            # Only genuinely unrenderable ids (huge hex ints past the digit
-            # cap, mappings) still skip the entry.
+            # _truthy: a ``__bool__``-bomb ``containers`` value is junk, not a
+            # stack — it can otherwise trigger HTTP 500 the listing instead of
+            # dropping.
             sid = _field_text(s.get("id"))
             if not sid:
                 continue
             # Same _field_text pass as the path branch above: YAML double
             # quotes load ``id: "\ud800"`` as a *lone surrogate* str, which
-            # this branch used to hand to Starlette raw — its UTF-8 encode
-            # then 500'd GET /api/stacks for every stack.
+            # this branch can otherwise hand to Starlette raw — its UTF-8
+            # encode then would otherwise trigger HTTP 500 on GET /api/stacks
+            # for every stack.
             sid = _field_text(sid)
             if not sid:
                 continue
@@ -2278,13 +2121,14 @@ _STACK_ACTIONS = frozenset({"update", "up", "down", "pull"})
 def start_stack_job(stack_id: str, action: str = "update") -> dict:
     """action: update (pull+up), up, down, pull"""
     if action not in _STACK_ACTIONS:
-        # The body ``action`` used to be embedded raw in the job id
+        # The body ``action`` can otherwise be embedded raw in the job id
         # (``stack-<id>-<action>-<epoch>``) and the job dict: anything unknown
-        # silently fell to the update branch, and a leftover lone-surrogate
-        # action 500'd the run response on Starlette's UTF-8 encode — and,
-        # because the poisoned job dict outlives the request, every later
-        # GET /api/stacks and GET /api/stacks/jobs/{id} until the panel
-        # restarted.  Same allowed-set gate as container_action / prune.
+        # silently fell to the update branch, and a malformed lone-surrogate
+        # action would otherwise trigger HTTP 500 on the run response on
+        # Starlette's UTF-8 encode — and, because the poisoned job dict
+        # outlives the request, every later GET /api/stacks and GET
+        # /api/stacks/jobs/{id} until the panel restarted. Same allowed-set
+        # gate as container_action / prune.
         raise api_error("container.bad_action", action=action)
     stacks = {s["id"]: s for s in _stack_paths()}
     stack = stacks.get(stack_id)
@@ -2348,28 +2192,12 @@ def start_stack_job(stack_id: str, action: str = "update") -> dict:
 
 
 def _job_field(value) -> str | None:
-    """A job-dict string echoed to clients, surrogate-scrubbed.
-
-    Job dicts outlive the request that created them, so one poisoned field
-    (a leftover lone surrogate, a non-str shape) used to 500 every later
-    GET /api/stacks render until the panel restarted.  The entry gates now
-    keep such values out of new jobs; this funnel keeps a dict poisoned any
-    other way from taking the listing routes down with it.
-
-    ``_isa``: a field whose ``__class__`` is a raising property used to
-    detonate the bare gate and 500 the same renders (the nas8 rule).
-    """
+    """A job-dict string echoed to clients, surrogate-scrubbed."""
     return _as_text(value) if _isa(value, str) else None
 
 
 def _job_log_lines(raw) -> list:
-    """The iterable items of a job-row ``log`` field.  Never raises.
-
-    ``list()`` through the C storage: a leftover list-subclass whose
-    ``__iter__`` raises used to 500 the log route past the isinstance gate
-    (the hub.jobs._log_lines rule).  ``_isa``: a ``log`` value whose
-    ``__class__`` is a raising property used to detonate the gate itself.
-    """
+    """The iterable items of a job-row ``log`` field.  Never raises."""
     if not _isa(raw, list):
         return []
     try:
@@ -2384,17 +2212,18 @@ def stack_job_log(job_id: str) -> dict:
     missing = {"running": False, "rc": None, "log": "(not started yet)", "job_id": ""}
     if not _isinst(job_id, str):
         return missing
-    # _plain_job: a dict-subclass row whose .get() raised used to 500 here.
+    # _plain_job: a dict-subclass row whose .get() raised can otherwise
+    # trigger HTTP 500 here.
     try:
         j = _plain_job(_cjobs.get(job_id))
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # The lookup itself can detonate: a leftover str-subclass KEY whose
+        # The lookup itself can detonate: a malformed str-subclass KEY whose
         # ``__eq__`` raises is compared against the queried id when their
         # hashes collide (same string content), and the bomb raised out of
         # ``dict.get`` — a raw 500 on the one poll that named the poisoned
-        # job.  The fallback scan below re-finds it through _plain_text.
+        # job. The fallback scan below re-finds it through _plain_text.
         j = None
     if j is None:
         # also allow latest job for stack
@@ -2403,10 +2232,11 @@ def stack_job_log(job_id: str) -> dict:
             if row is None:
                 continue
             # _plain_text, not bare isinstance gates: a str-*subclass*
-            # ``__eq__``-bomb stack_id (or key) in ANY row passed the gate
-            # and still raised out of this scan — the reflected operand
-            # gives the subclass priority even with the plain str on the
-            # left — and 500'd the poll for every other job.
+            # ``__eq__``-bomb stack_id (or key) in ANY row passed the gate and
+            # still raised out of this scan — the reflected operand gives the
+            # subclass priority even with the plain str on the left — and
+            # would otherwise trigger HTTP 500 on the poll for every other
+            # job.
             sid = _plain_text(row.get("stack_id"))
             key = _plain_text(k)
             if sid == job_id or (key is not None and key == job_id):
@@ -2418,11 +2248,12 @@ def stack_job_log(job_id: str) -> dict:
         return {"running": False, "rc": None, "log": "(not started yet)",
                 "job_id": _as_text(job_id)}
     payload = {
-        # _truthy / _job_scalar: a __bool__-bomb ``running``, an over-cap-digit
-        # ``rc`` and a lone-surrogate ``started`` in a poisoned row all used
-        # to 500 Starlette's encoder; the log join already scrubbed items but
-        # the scalar fields were echoed raw.  _job_scalar also seals the
-        # ``__class__``-property bomb that blew ``_jsonable``'s own entry gate.
+        # _truthy / _job_scalar: a __bool__-bomb ``running``, an
+        # over-cap-digit ``rc`` and a lone-surrogate ``started`` in a poisoned
+        # row all can otherwise trigger HTTP 500 Starlette's encoder; the log
+        # join already scrubbed items but the scalar fields were echoed raw.
+        # _job_scalar also seals the ``__class__``-property bomb that blew
+        # ``_jsonable``'s own entry gate.
         "running": _truthy(j.get("running")), "rc": _job_scalar(j.get("rc")),
         "started": _job_scalar(j.get("started")),
         "finished": _job_scalar(j.get("finished")),
@@ -2445,7 +2276,7 @@ def latest_stack_jobs() -> list:
         row = _plain_job(v)
         if row is None:
             continue
-        # _plain_text: a str-subclass stack_id in a poisoned row used to
+        # _plain_text: a str-subclass stack_id in a poisoned row can otherwise
         # detonate the truthiness check (``__len__`` bomb) or the ``by[sid]``
         # insert (``__hash__`` bomb) and 500 GET /api/stacks.
         sid = _plain_text(row.get("stack_id"))

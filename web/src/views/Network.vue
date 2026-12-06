@@ -40,7 +40,7 @@
       </div>
       <div class="net-summary-item">
         <span class="net-summary-label">{{ t('network.sum_services') }}</span>
-        <span class="net-summary-value">{{ t('network.sum_active_n', { n: asServiceList(data.services).filter(s => !s.disabled).length }) }}</span>
+        <span class="net-summary-value">{{ t('network.sum_active_n', { n: activeServiceCount }) }}</span>
       </div>
       <div class="net-summary-item">
         <span class="net-summary-label">{{ t('network.sum_listening') }}</span>
@@ -635,7 +635,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   addNetworkAlias,
   connectContainerNetwork,
@@ -682,7 +682,8 @@ function profileText(j) {
     .filter(Boolean)
     .join('; ')
 }
-const data = ref(null)
+const data = shallowRef(null)
+const activeServiceCount = computed(() => asServiceList(data.value?.services).filter(s => !s.disabled).length)
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -692,8 +693,8 @@ const tab = ref('switch')
 const portQ = ref('')
 const dockerPortQ = ref('')
 const lookupHost = ref('')
-const lookupResult = ref(null)
-const orderList = ref([])
+const lookupResult = shallowRef(null)
+const orderList = shallowRef([])
 
 const manualSvc = ref(null)
 const manualPanel = ref(null)
@@ -878,9 +879,8 @@ function moveService(idx, dir) {
   orderList.value = arr
 }
 
-// Bumped only on unmount; actions check it on the way back. refresh() used to
-// bump it too, and Refresh stays clickable during an action, so a Refresh
-// mid-action dropped that action's toast, status line and follow-up re-read.
+// Bumped only on unmount so manual Refresh clicks mid-action never drop an
+// in-flight action's toast, status line, or follow-up read.
 let loadGeneration = 0
 // Orders overview reads among themselves, so a slower earlier one cannot win.
 let listReadSeq = 0

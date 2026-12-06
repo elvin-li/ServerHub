@@ -332,8 +332,7 @@ async function load() {
 // ── panel accounts (ServerHub sign-ins) ──────────────────────────────────────
 const accounts = ref([])
 const accountsError = ref('')
-// Latched: the empty-row text used to be `accountsError || "loading"`, so a
-// successful fetch that returned no members kept saying "loading" forever.
+// Latched so an empty member list is distinguished cleanly from loading.
 const accountsLoaded = ref(false)
 const accountsBusy = ref(false)
 const creating = ref(false)

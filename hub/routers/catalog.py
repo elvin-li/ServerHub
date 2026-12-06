@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request
@@ -9,78 +8,14 @@ from pydantic import BaseModel, Field
 from hub import apps_manage_svc, audit, auth, autostart_svc, catalog, catalog_remote, service_credentials
 
 from ..errors import api_error
-
-_CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+from hub import _safe
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` a leftover ``__class__``-property bomb cannot 500 through
-    (the catalog/native_catalog rule)."""
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+
+_isinst = _safe.safe_isinstance
 
 
-def _as_text(value) -> str:
-    """Drop leftover inf / ``\\ud800`` so catalog JSON cannot 500."""
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    if type(value) is not bool:
-        try:
-            if _isinst(value, float):
-                finite = float.__float__(value)
-                if finite != finite or finite in (float("inf"), float("-inf")):
-                    return ""
-                return str(finite)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text_finite
 
 
 router = APIRouter(tags=["catalog"])

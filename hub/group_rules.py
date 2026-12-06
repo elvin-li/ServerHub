@@ -16,32 +16,19 @@ from typing import Any
 
 from hub.config import cfg, mutate
 from hub.errors import api_error
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a leftover whose ``__class__`` is a
-    raising property blew unguarded gates in :func:`_str_list`,
-    :func:`_port_list`, :func:`parse_rule`, :func:`configured_group_rules`
-    and the match walk — GET /api/group-rules and Services grouping answered
-    HTTP 500 instead of dropping the junk cell.  Fail-closed.  A lying
-    ``__class__`` still reports its claim; bool ids stay ``type(x) is bool``.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _SLUG_STRIP = re.compile(r"[^a-z0-9]+")
 _RE_HINT = re.compile(r"[|.*+?\[\](){}]")
+_ORIG_CFG = cfg
+_RULES_CACHE: tuple[Any, Any, int, list[dict]] | None = None
+_RE_CACHE: dict[str, re.Pattern] = {}
 
 # Known yaml inventory group ids → slug when the operator omits `id`.
 _GROUP_SLUGS = {
@@ -98,54 +85,7 @@ SEED_RULES: tuple[dict[str, Any], ...] = (
 )
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover ``\\ud800`` / RecursionError so matching cannot 500."""
-    if value is None:
-        return ""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
 def _as_int(value) -> int | None:
@@ -192,7 +132,7 @@ def _str_list(raw) -> tuple[str, ...]:
         if type(item) is bool or item is None:
             continue
         if _isinst(item, (int, float)) and type(item) is not bool:
-            # YAML leftover ``.inf`` / a bare port in a string field.
+            # YAML malformed ``.inf`` / a bare port in a string field.
             continue
         text = _utf8_text(item).strip()
         if text and text not in out:
@@ -376,9 +316,32 @@ def rules_from_config(data=None) -> tuple[list[dict], str]:
 
 
 def configured_group_rules() -> list[dict]:
-    """Effective rules for matching. Always goes through :func:`cfg`."""
-    rules, _source = rules_from_config()
-    return rules
+    """Effective rules for matching, cached by active config dict identity."""
+    global _RULES_CACHE
+    if cfg is not _ORIG_CFG:
+        rules, _source = rules_from_config()
+        return rules
+    try:
+        data = cfg()
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        rules, _source = rules_from_config(None)
+        return rules
+    raw = dict.get(data, "group_rules") if type(data) is dict else None
+    cache = _RULES_CACHE
+    raw_len = len(raw) if type(raw) is list else -1
+    if (
+        cache is not None
+        and cache[0] is data
+        and cache[1] is raw
+        and cache[2] == raw_len
+    ):
+        return list(cache[3])
+    rules, _source = rules_from_config(data)
+    if type(data) is dict:
+        _RULES_CACHE = (data, raw, raw_len, rules)
+    return list(rules)
 
 
 def _service_id(service: dict) -> str:
@@ -421,8 +384,16 @@ def _text_hit(haystack: str, needles: tuple[str, ...]) -> bool:
         if needle.lower() in low:
             return True
         if _RE_HINT.search(needle):
+            pat = _RE_CACHE.get(needle)
+            if pat is None:
+                try:
+                    pat = re.compile(needle, re.I)
+                except (re.error, RecursionError, TypeError, ValueError):
+                    continue
+                if len(_RE_CACHE) < 512:
+                    _RE_CACHE[needle] = pat
             try:
-                if re.search(needle, haystack, re.I):
+                if pat.search(haystack):
                     return True
             except (re.error, RecursionError, TypeError, ValueError):
                 continue
@@ -443,17 +414,30 @@ def _prefix_ci(haystack: str, needles: tuple[str, ...]) -> bool:
     return any(low.startswith(n.lower()) for n in needles if n)
 
 
-def _rule_matches(rule: dict, service: dict, *, launchd_interval: bool) -> bool:
-    if not rule.get("has_matcher"):
-        return False
+def _extract_match_fields(service: dict) -> tuple[str, str, str, str, str, set[int]]:
     sid = _service_id(service)
     project = _utf8_text(service.get("compose_project")).strip()
     image = _utf8_text(service.get("image")).strip()
     label = _utf8_text(service.get("launchd") or sid).strip()
     proc = _process_name(service)
     ports = _service_ports(service)
+    return sid, project, image, label, proc, ports
+
+
+def _rule_matches(
+    rule: dict,
+    service: dict,
+    *,
+    launchd_interval: bool,
+    fields: tuple[str, str, str, str, str, set[int]] | None = None,
+) -> bool:
+    if not rule.get("has_matcher"):
+        return False
     if rule.get("launchd_interval") and launchd_interval:
         return True
+    sid, project, image, label, proc, ports = (
+        _extract_match_fields(service) if fields is None else fields
+    )
     if _exact_ci(project, rule.get("compose_project") or ()):
         return True
     if _text_hit(image, rule.get("image") or ()):
@@ -491,8 +475,9 @@ def explicit_group(value) -> str | None:
         text = _utf8_text(value).strip()
         return text or None
     if _isinst(value, int):
-        # Leftover ``.inf`` / a port used as a group — still an explicit value
-        # the caller already decided to keep; stringify only if it is usable.
+        # Malformed ``.inf`` / a port used as a group — still an explicit
+        # value the caller already decided to keep; stringify only if it is
+        # usable.
         text = _utf8_text(value).strip()
         return text or None
     if _isinst(value, (bytes, bytearray, str)):
@@ -532,6 +517,7 @@ def match_group(
         raise
     except BaseException:
         rows = []
+    fields = _extract_match_fields(service)
     for rule in rows:
         if _isinst(rule, dict) and rule.get("has_matcher") is not None and "_launchd_re" in rule:
             parsed = rule
@@ -540,7 +526,7 @@ def match_group(
         if not parsed:
             continue
         try:
-            if _rule_matches(parsed, service, launchd_interval=interval):
+            if _rule_matches(parsed, service, launchd_interval=interval, fields=fields):
                 group = _utf8_text(parsed.get("group")).strip()
                 if group:
                     return group
@@ -584,7 +570,7 @@ def resolve_yaml_entry_group(entry, *, fallback: str, rules=None) -> Any:
     if _isinst(raw, str) and not raw.strip():
         raw = None
     if raw is not None:
-        # Leftover ``group: .inf`` / a bare int must not leak into JSON.
+        # Malformed ``group: .inf`` / a bare int must not leak into JSON.
         exp = explicit_group(raw)
         return exp if exp is not None else fallback
     ports = entry.get("ports")

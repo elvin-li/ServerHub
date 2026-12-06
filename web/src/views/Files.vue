@@ -135,7 +135,7 @@
  * Built-in browser uses hub APIs only while this page is open.
  * Full FileBrowser process is started only on explicit request, and can be stopped to free RAM.
  */
-import { computed, inject, onUnmounted, ref } from 'vue'
+import { computed, inject, onUnmounted, ref, shallowRef } from 'vue'
 import { asArray, asRecord, asTrimmed, finiteN, finiteText, fmtTs, recGet } from '../lib/finite'
 import {
   deleteFile,
@@ -156,7 +156,7 @@ const activated = ref(false)
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const roots = ref([])
+const roots = shallowRef([])
 const rootId = ref('')
 const listing = ref(null)
 const selected = ref([])

@@ -54,7 +54,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { getLogSources, getLogTail } from '../api/client'
 import { injectI18n } from '../i18n'
 import { copyToClipboard } from '../lib/clipboard'
@@ -64,11 +64,11 @@ import LoadFailure from '../components/LoadFailure.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
-const sources = ref([])
+const sources = shallowRef([])
 const sourceId = ref('')
 const lines = ref(200)
 const text = ref('')
-const meta = ref(null)
+const meta = shallowRef(null)
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -105,12 +105,12 @@ function asLogLines(raw) {
   return text.split('\n')
 }
 
+const parsedLines = computed(() => asArray(asLogLines(text.value)))
 const displayLines = computed(() => {
   const rawFilter = filter.value
   const f = asTrimmed(rawFilter).toLowerCase()
-  const all = asArray(asLogLines(text.value))
-  if (!f) return all
-  return all.filter((l) => lineText(l).toLowerCase().includes(f))
+  const all = parsedLines.value
+  return f ? all.filter((l) => lineText(l).toLowerCase().includes(f)) : all
 })
 const displayText = computed(() => asArray(displayLines.value).map((l) => finiteText(l, '')).join('\n'))
 
@@ -165,9 +165,8 @@ async function load(manual = false) {
   const generation = ++loadGeneration
   const requestedSource = sourceId.value
   const requestedLines = lines.value
-  // Only a load the user asked for (or the first one) disables Refresh, the
-  // rule the Dashboard's 90s poll follows.  The 6-second tick used to flash
-  // Refresh and LoadFailure's retry busy around every request.
+  // Only manual or initial loads flip `loading` so background 6s ticks do not
+  // flash Refresh or LoadFailure retry buttons.
   if (manual || !loaded.value) loading.value = true
   try {
     const d = asRecord(await getLogTail(requestedSource, requestedLines))

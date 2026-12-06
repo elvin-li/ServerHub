@@ -103,9 +103,8 @@
         <div class="k">{{ t('sched.stack_retain') }}</div>
         <input v-model.number="retain" type="number" min="1" max="365" :aria-label="t('sched.stack_retain')" />
       </div>
-      <!-- role=alert: a failed stack read used to be swallowed, leaving an
-           empty select and a disabled Save with no stated reason. The form
-           loads after the dialog holds focus, so the panel read misses it. -->
+      <!-- role=alert: surface stack load errors after modal focus so the empty
+           select and disabled Save state stay explained. -->
       <div v-if="stacksError" class="meta" role="alert" style="color:var(--down-text);font-size:12px;margin-bottom:8px">
         {{ t('common.load_failed') }} · {{ finiteText(stacksError) }}
       </div>
@@ -263,8 +262,8 @@ async function doPreview() {
     if (generation !== previewGeneration || !pageAlive) return
     previewError.value = finiteText(e.message || String(e), '')
   } finally {
-    // getStacks() used to share this counter; a generation match after that
-    // increment left Preview stuck. pageAlive still clears while mounted.
+    // Separate from stacksGeneration so getStacks() does not cancel Preview;
+    // pageAlive clears busy while mounted.
     if (pageAlive) previewing.value = false
   }
 }

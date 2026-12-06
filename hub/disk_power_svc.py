@@ -27,6 +27,7 @@ from hub.disk_snapshot import (
 )
 from hub.paths import SMARTCTL
 from hub.util import fan_out, run_bytes, sh, smartctl_readable, ttl_memo
+from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 _ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
@@ -65,144 +66,29 @@ def _vanished_spawn(rc: int, out: str, err: str) -> bool:
     binary on disk the raw failure is the truth and keeps its own message.
     """
     # _rc_int, not a bare compare: callers hand over the raw ``sh`` answer,
-    # and an rc-subclass ``__eq__`` bomb used to detonate this very probe.
+    # and an rc-subclass ``__eq__`` bomb can otherwise detonate this very
+    # probe.
     if _rc_int(rc) == 0:
         return False
     blob = f"{out}\n{err}".lower()
     return any(marker in blob for marker in _VANISH_MARKERS)
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so an ``sh`` stdout/stderr wearing a *raising property* used to
-    detonate ``_text``'s own list/bytes gates — a raw 500 on
-    POST /api/storage/disks/{id}/power one line before the scrub built to
-    absorb exactly this class of junk (the storage_svc/disk_snapshot rule).
-    A real subclass still matches through the C-level type check.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==``/``!=``/``in`` probes and the log
-    f-strings; a bomb reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it), and an
-    rc-*subclass* whose ``__eq__``/``__ne__`` raises used to detonate the
-    bare ``rc != 0`` / ``rc == 0`` probes on every sleep/eject/wake leg —
-    a raw 500 on POST /api/storage/disks/{id}/power where the degraded
-    ``ok: false`` body is the contract (the storage_svc/disk_snapshot
-    rule).  The digit-cap probe is this module's own addition: the sleep
-    and wake logs render ``rc=`` through an f-string, and a >4300-digit
-    already-int rc ValueError'd ``format()`` itself.  ``-255`` is no
-    honest exit status and never ``sh``'s ``-1`` timeout sentinel, so a
-    bomb keeps the failure branch.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        if _isa(rc, int):
-            rc = int.__index__(rc)
-        else:
-            rc = int(rc)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
-    try:
-        str(rc)
-    except ValueError:
-        return -255
-    return rc
+_rc_int = _safe.rc_int
 
 
-def _sh3(value) -> tuple:
-    """Exact ``(rc, out, err)`` storage from a possibly-poisoned ``sh`` answer.
-
-    A real spawn always answers an exact 3-tuple, but this module does not
-    own ``sh`` (tests and tooling patch it), and the bare
-    ``rc, out, err = sh(...)`` unpack dispatched into the answer's own
-    iteration: a tuple *subclass* whose bound ``__iter__`` bombs — or a
-    lying ``__class__`` impostor claiming tuple over no real sequence
-    storage, or a wrong-arity answer — detonated the sleep/eject/wake legs
-    themselves, one seam before the ``_rc_int`` guards storage10 built
-    (raw 500s on POST /api/storage/disks/{id}/power where the degraded
-    ``ok: false`` body is the contract; the vms11/network10 ``_sh3``
-    rule).  The unbound base reads see the real C-level storage, so an
-    honest answer in a subclass wrapper survives untouched; junk degrades
-    to ``(-255, "", "")`` — nonzero, and never ``sh``'s ``-1`` sentinel,
-    so an unusable answer cannot forge the vanished-diskutil 503 either.
-    """
-    if type(value) is tuple:
-        items = value
-    elif _isa(value, tuple):
-        try:
-            items = tuple(tuple.__iter__(value))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    elif _isa(value, list):
-        try:
-            items = tuple(list.__getitem__(value, slice(None)))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return (-255, "", "")
-    else:
-        return (-255, "", "")
-    if len(items) != 3:
-        return (-255, "", "")
-    return items
+_sh3 = _safe.sh_triple
 
 
 def _spawn(argv, timeout) -> tuple:
-    """One guarded spawn: an ``sh``-laundered 3-tuple even when the runner raises.
-
-    ``hub.util.sh`` itself never raises — every failure is a return code —
-    but this module does not own it, and a leftover runner that raises
-    instead of answering 500'd every sleep/eject/wake leg bare (the vms11
-    runner-seam rule) and cost ``_power_state`` its whole disk row through
-    ``_describe_disk``'s catch where "idle" is the honest unknown.  A
-    raising runner reads as ``(-255, "", "")``: nonzero — a runner that
-    cannot answer is not consent to claim success — with empty streams, so
-    it can match no vanished-CLI marker.
-    """
-    try:
-        return _sh3(sh(argv, timeout=timeout))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return (-255, "", "")
+    return _safe.safe_sh_call(sh, argv, timeout)
 
 
 def _text(value) -> str:
-    """Plist display field as a JSON-safe string.
-
-    ``MediaName`` / ``BusProtocol`` are strings in a healthy diskutil plist.
-    ``inf`` used to fail Starlette's ``allow_nan=False`` encoder on the
-    power listing (size inf was already dropped; the name/protocol fields
-    were not).  Leftover ``sh`` int/None used to TypeError slicing the
-    sleep/wake log.  A leftover ``\\ud800`` name still 500'd the UTF-8
-    encode of GET /api/storage/disks.
-
-    Subclass bombs (the modules5/tools5 class) go through unbound base
-    coercions: a float ``__eq__`` bomb used to blow the NaN probe and a
-    str-subclass ``encode`` bomb the final re-encode — a bare 500 when the
-    value rode an ``sh`` seam into the sleep/wake log lines.
-
-    _isa throughout (the storage9 rule this scrub missed): a
-    ``__class__``-property bomb riding the same ``sh`` seam used to
-    detonate the *first* bare isinstance gate below — a raw 500 on
-    POST /api/storage/disks/{id}/power before any salvage ran.
-    """
+    """Plist display field as a JSON-safe string."""
     if _isa(value, (list, tuple)):
         try:
             value = value[0] if value else ""
@@ -238,7 +124,7 @@ def _text(value) -> str:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # ``in`` reflects into the leftover's own ``__eq__``.
+            # ``in`` reflects into the malformed value's own ``__eq__``.
             return ""
         if _isa(value, (dict, set, frozenset)):
             return ""
@@ -278,19 +164,15 @@ def _req_text(raw) -> str:
     """Mutation argument as text via the str() probe (never the digit-cap raise).
 
     Arguments arrive as str through Pydantic, but the service is also called
-    in-process, and a leftover YAML/plist hex int is *already-int* —
-    ``int(x, 16)`` is exempt from CPython's 4300-digit parse cap — so a bare
-    ``str()`` raises the int->str digit-cap ValueError where every other junk
-    value gets the coded refusal.  A str() probe, not an ``isinstance(str)``
-    gate: a finite numeric leftover keeps behaving as its string form (the
-    raid_svc._req_text convention).  Unlike the plist display sanitizer
+    in-process, and a malformed YAML/plist hex int is *already-int* — ``int(x,
+    16)`` is exempt from CPython's 4300-digit parse cap — so a bare ``str()``
+    raises the int->str digit-cap ValueError where every other junk value gets
+    the coded refusal. A str() probe, not an ``isinstance(str)`` gate: a
+    finite numeric malformed keeps behaving as its string form (the
+    raid_svc._req_text convention). Unlike the plist display sanitizer
     ``_text`` above, a container coerces to "" rather than unwrapping —
-    ``["disk4"]`` must never read as a real disk id.  Lone surrogates are
+    ``["disk4"]`` must never read as a real disk id. Lone surrogates are
     scrubbed so a refusal's own params cannot 500 the error body.
-
-    _isa gates (the storage9 rule): a ``__class__``-property bomb argument
-    used to detonate the first bare isinstance below instead of earning
-    the coded refusal its junk siblings get.
     """
     if raw is None or _isa(raw, bool):
         return ""
@@ -307,7 +189,7 @@ def _req_text(raw) -> str:
     try:
         # str() also for str *subclasses* (base copy — a subclass ``encode``
         # bomb cannot fire below); for everything else it is the digit-cap
-        # probe, or a leftover whose __str__ raises.
+        # probe, or a malformed whose __str__ raises.
         raw = str(raw)
     except _CONTROL_FLOW:
         raise
@@ -319,17 +201,17 @@ def _req_text(raw) -> str:
 
 
 def _dev_exists(node: str) -> bool:
-    """``Path.exists()`` raises EIO/ESTALE on a dying mount; pathlib only
-    swallows ENOENT/ELOOP.  Wake used to 500 POST /api/storage/disks."""
+    """``Path.exists()`` raises EIO/ESTALE on a dying mount; pathlib only swallows
+    ENOENT/ELOOP. Wake can otherwise trigger HTTP 500 POST /api/storage/disks.
+    """
     try:
         return Path(node).exists()
     except (OSError, ValueError):
         return False
 
 
-#: A wedged diskutil (typically an external HDD asleep) used to pin this whole
-#: listing at its subprocess timeout -- 12-15s per call.  Five seconds is far
-#: beyond a healthy answer and bounds the worst case instead.
+#: A wedged diskutil (typically an external HDD asleep) can otherwise pin this
+#: whole listing at its subprocess timeout -- 12-15s per call.
 _DISKUTIL_TIMEOUT = 5
 
 
@@ -353,7 +235,7 @@ def _diskutil_info(node: str) -> dict:
             timeout=_DISKUTIL_TIMEOUT,
             runner=subprocess.run,
         )
-        # _rc_int: an honest rc-bomb zero from a poisoned runner used to
+        # _rc_int: an honest rc-bomb zero from a poisoned runner can otherwise
         # raise into the except arm and read as "no info" (disk_snapshot
         # _root_info rule).
         rc = _rc_int(rc)
@@ -380,14 +262,7 @@ def _list_whole_disks() -> list[str]:
     return list(physical_whole_disks())
 
 
-#: The mount table.  `df` reports every volume on the machine in a single call, but
-#: the per-disk helper below asked for the whole table and then threw away every row
-#: belonging to another disk -- so a listing ran one full `df` per disk to read one
-#: table.  That much was fixed by a per-listing memo; the table now lives in
-#: hub.disk_snapshot, which widens the sharing to `storage_svc`, the other module on
-#: this endpoint that reads it -- and which spelled the command `df` where this one
-#: spelled it `/bin/df`, so the duplicate did not show up when grouping spawns by
-#: argv.
+#: The mount table.
 def _df_lines() -> tuple[str, ...]:
     """`df -P -k` output lines, read once per request."""
     return df_lines()
@@ -448,11 +323,6 @@ def _volumes_on_disk(disk_id: str) -> list[dict]:
 
 
 #: Whole disks that carry the running system, and the lock guarding the memo.
-#:
-#: Everything behind this asks about ``/``, not about a particular disk, but it used
-#: to be re-read inside the per-disk loop: three subprocesses (`diskutil info /`,
-#: `df -P /`, `diskutil info -plist /`) times the number of disks, to answer a
-#: question with one answer.  Resolved once per listing instead.
 def _root_whole_disks() -> frozenset[str]:
     """Every whole-disk id that ``/`` resolves to.
 
@@ -491,7 +361,7 @@ def _smartctl_body(text: str) -> str:
     lines = []
     for line in text.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("smartctl ") or stripped.startswith("Copyright"):
+        if not stripped or stripped.startswith(("smartctl ", "Copyright")):
             continue
         lines.append(stripped)
     return "\n".join(lines)
@@ -515,9 +385,9 @@ def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) ->
         return "idle"
     # smartctl check power mode
     rc, out, err = _spawn(["/usr/bin/sudo", "-n", SMARTCTL, "-n", "standby", node], _DISKUTIL_TIMEOUT)
-    # _rc_int: an rc-subclass ``__eq__`` bomb on this probe used to raise
-    # out of _describe_disk and cost the whole disk row, where an unknown
-    # power state degrades to "idle".
+    # _rc_int: an rc-subclass ``__eq__`` bomb on this probe can otherwise
+    # raise out of _describe_disk and cost the whole disk row, where an
+    # unknown power state degrades to "idle".
     rc = _rc_int(rc)
     text = _text(out) + _text(err)
     if "STANDBY" in text.upper() or "Device is in STANDBY" in text:
@@ -534,11 +404,6 @@ def _power_state(disk_id: str, volumes: list, info: dict, probe: bool = True) ->
     if rc == -1 and text.strip().lower() != "not found":
         # The probe timed out: the device is present but refuses to answer,
         # which is exactly what a spun-down disk behind a USB bridge does.
-        # Report it as parked rather than holding the whole listing hostage.
-        # sh()'s vanished-binary sentinel (the exact "not found" body) is
-        # excluded: with no smartctl the disk was never probed at all, and
-        # this reading used to park every unmounted disk on such a host —
-        # unmounted-but-present ("idle" below) is all that is actually known.
         return "spun_down"
     # unmounted but present
     if info.get("Ejectable") or info.get("Removable") or info.get("RemovableMedia"):
@@ -656,8 +521,8 @@ def _describe_disk(disk_id: str) -> dict | None:
         if ssd is None and not system and not internal:
             rc_s, out_s, _ = _spawn([SMARTCTL, "-a", node], 8)
             out_s = _text(out_s)
-            # _rc_int: an rc-subclass bomb on the membership probe used to
-            # cost the whole disk row for one optional SSD hint.
+            # _rc_int: an rc-subclass bomb on the membership probe can
+            # otherwise cost the whole disk row for one optional SSD hint.
             if smartctl_readable(_rc_int(rc_s)) and out_s:
                 for sline in out_s.splitlines():
                     if "Rotation Rate" in sline and "Solid State" in sline:
@@ -826,18 +691,18 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     mismatch is refused before anything is unmounted.
     """
     # _req_text before the regex: the route hands the id over as str, but the
-    # service is also called in-process, and ``DISK_RE.match`` TypeError'd
-    # (a 500) on a leftover non-str id where every junk string earns the
-    # coded refusal.  A finite numeric keeps its string form; an over-cap
-    # already-int coerces to "".
+    # service is also called in-process, and ``DISK_RE.match`` TypeError'd (a
+    # 500) on a stale non-str id where every junk string earns the coded
+    # refusal. A finite numeric keeps its string form; an over-cap already-int
+    # coerces to "".
     disk_id = _req_text(disk_id).strip()
     if not DISK_RE.match(disk_id):
         raise api_error("disk_power.invalid_id")
     # Row-shape guard: ``_describe_disk`` always yields complete dicts, but
-    # the listing sits behind a ttl_memo whose cached value can be a leftover
-    # from a seam.  A non-dict row, a row without ``id`` or with an
-    # unhashable one used to KeyError/TypeError this dict build — a bare 500
-    # on POST /api/storage/disks/{id}/power where every junk *request* value
+    # the listing sits behind a ttl_memo whose cached value can be a remnant
+    # from a seam. A non-dict row, a row without ``id`` or with an unhashable
+    # one can otherwise KeyError/TypeError this dict build — a bare 500 on
+    # POST /api/storage/disks/{id}/power where every junk *request* value
     # already earns its coded refusal.
     disks = {}
     try:
@@ -853,10 +718,11 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
             try:
                 # Base copy through the C-level storage (the nas_common
                 # ``_plain_result`` rule): a dict-subclass row whose
-                # ``__bool__``/``__len__`` raises passed the shape guards
-                # and then 500'd the old ``if not d`` truthiness probe on
-                # POST /api/storage/disks/{id}/power.  A subclass whose
-                # copy itself raises is junk and drops like a non-dict row.
+                # ``__bool__``/``__len__`` raises passed the shape guards and
+                # then would otherwise trigger HTTP 500 on the old ``if not
+                # d`` truthiness probe on POST /api/storage/disks/{id}/power.
+                # A subclass whose copy itself raises is junk and drops like a
+                # non-dict row.
                 row = dict(row)
             except _CONTROL_FLOW:
                 raise
@@ -884,18 +750,18 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     if d is None:
         # An *empty* listing is diskutil's own failure signature — a healthy
         # Mac always lists at least disk0 — so only then can the miss be the
-        # binary rather than the disk.  The fresh disk probe runs on this
-        # failure path alone; with diskutil still on disk the 404 below is
-        # the truth.  Pre-fix a vanished diskutil emptied the listing and
-        # every sleep/eject answered "disk not found: diskN", sending the
-        # operator to check a cable that was never the problem.
+        # binary rather than the disk. The fresh disk probe runs on this
+        # failure path alone; with diskutil still on disk the 404 below is the
+        # truth. unguarded a vanished diskutil emptied the listing and every
+        # sleep/eject answered "disk not found: diskN", sending the operator
+        # to check a cable that was never the problem.
         if not disks and not _diskutil_on_disk():
             raise api_error("disk_power.diskutil_missing")
         raise api_error("disk_power.not_found", disk=disk_id)
-    # Fail closed on an unreadable row: a leftover row missing ``system`` /
+    # Fail closed on an unreadable row: a malformed row missing ``system`` /
     # ``can_sleep`` (or a dict subclass whose ``.get`` raises — the pool5
-    # class) must never be slept or ejected, and it used to KeyError here
-    # as a bare 500 instead of the coded refusal.
+    # class) must never be slept or ejected, and it can otherwise KeyError
+    # here as a bare 500 instead of the coded refusal.
     try:
         protected = bool(d.get("system")) or not d.get("can_sleep")
     except _CONTROL_FLOW:
@@ -908,7 +774,7 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     if wanted:
         fresh = _refuse_changed_identity(disk_id, wanted)
         # The fresh row also re-decides protection: the cached one may
-        # describe the disk that used to carry this name.
+        # describe the disk that can otherwise carry this name.
         try:
             protected = bool(fresh.get("system")) or not fresh.get("can_sleep")
         except _CONTROL_FLOW:
@@ -918,9 +784,9 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
         if protected:
             raise api_error("disk_power.protected")
         d = fresh
-    # A row without a device node falls back to the validated id —
-    # ``disk_id`` already matched DISK_RE — and ``_req_text`` scrubs a
-    # leftover surrogate before the value reaches subprocess argv.
+    # A row without a device node falls back to the validated id — ``disk_id``
+    # already matched DISK_RE — and ``_req_text`` scrubs a surrogate before
+    # the value reaches subprocess argv.
     try:
         node = _req_text(d.get("device")).strip()
     except _CONTROL_FLOW:
@@ -933,12 +799,12 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     # 1) Always unmount first (safe, keeps device node for wake)
     rc, out, err = _spawn(["/usr/sbin/diskutil", "unmountDisk", "force", node], 60)
     # _spawn as well as _rc_int on every leg below: an rc-subclass
-    # ``__eq__``/``__ne__`` bomb from a poisoned runner used to detonate
-    # the bare ``rc != 0`` / ``rc == 0`` probes, a >4300-digit already-int
-    # rc ValueError'd the ``rc={rc}`` f-string itself, and a runner that
-    # raises — or answers a wrong shape — blew the unpack one seam earlier
-    # — each a raw 500 on POST /api/storage/disks/{id}/power where the
-    # degraded ``ok: false`` body is the contract.
+    # ``__eq__``/``__ne__`` bomb from a poisoned runner can otherwise detonate
+    # the bare ``rc != 0`` / ``rc == 0`` probes, a >4300-digit already-int rc
+    # would otherwise raise ValueError on the ``rc={rc}`` f-string itself, and
+    # a runner that raises — or answers a wrong shape — blew the unpack one
+    # seam earlier — each a raw 500 on POST /api/storage/disks/{id}/power
+    # where the degraded ``ok: false`` body is the contract.
     rc, out, err = _rc_int(rc), _text(out), _text(err)
     log.append(f"unmountDisk: rc={rc} {(out or err)[:200]}")
     # This module mutates the very mount state disk_manage_svc caches, so its
@@ -950,11 +816,11 @@ def sleep_disk(disk_id: str, mode: str = "sleep", expect=None) -> dict:
     invalidate_disk_info()
     invalidate_power_disks()
     if rc != 0:
-        # A diskutil that vanished between the listing and the spawn used to
-        # surface as HTTP 200 ``{"ok": false, "message": "not found"}`` — a
-        # body that reads like a missing *disk*.  Coded 503 only after the
-        # fresh disk probe confirms the binary is really gone; a genuine
-        # unmount failure (binary present) keeps its own message.
+        # A diskutil that vanished between the listing and the spawn can
+        # otherwise surface as HTTP 200 ``{"ok": false, "message": "not
+        # found"}`` — a body that reads like a missing *disk*. Coded 503 only
+        # after the fresh disk probe confirms the binary is really gone; a
+        # genuine unmount failure (binary present) keeps its own message.
         if _vanished_spawn(rc, out, err) and not _diskutil_on_disk():
             raise api_error("disk_power.diskutil_missing")
         return {
@@ -1047,7 +913,7 @@ def wake_disk(disk_id: str, expect=None) -> dict:
     and a stale Wake would mount it.  Checked only when the node exists; a
     missing node keeps its re-plug answer.
     """
-    # Same probe as sleep_disk: a leftover non-str id TypeError'd the regex.
+    # Same probe as sleep_disk: a malformed non-str id TypeError'd the regex.
     disk_id = _req_text(disk_id).strip()
     if not DISK_RE.match(disk_id):
         raise api_error("disk_power.invalid_id")
@@ -1056,9 +922,7 @@ def wake_disk(disk_id: str, expect=None) -> dict:
 
     # If disk node gone after eject, user must re-plug
     if not _dev_exists(node):
-        # try diskutil list to refresh.  _spawn even though the answer is
-        # discarded: a raising runner used to 500 the wake here, before
-        # the re-probe it exists to refresh.
+        # try diskutil list to refresh.
         _spawn(["/usr/sbin/diskutil", "list"], 10)
         if not _dev_exists(node):
             return {
@@ -1114,7 +978,7 @@ def wake_disk(disk_id: str, expect=None) -> dict:
 
 
 def disk_power_action(disk_id: str, action: str, expect=None) -> dict:
-    # _req_text, not ``(action or "").lower()``: a leftover non-str action
+    # _req_text, not ``(action or "").lower()``: a malformed non-str action
     # AttributeError'd (a 500) where ``disk_power.unknown_action`` is the
     # contract, and an over-cap already-int coerces to "" instead of raising
     # the digit-cap ValueError.

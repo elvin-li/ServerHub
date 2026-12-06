@@ -10,338 +10,43 @@ from typing import Any
 
 from hub.paths import DOCKER
 from hub.util import safe_json_loads, sh
+from hub import _safe
 
 SENSITIVE = re.compile(r"(PASSWORD|SECRET|TOKEN|API_KEY|KEY|PASS|CREDENTIAL)", re.I)
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 _INF = float("inf")
 #: ``str(n)`` cannot reach the digit cap for |n| below this.
 _SMALL_INT = 10**15
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that survives a leftover ``__class__``-property bomb.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gate itself: ``_jsonable``'s rank gates blew
-    GET /api/stacks and GET /api/stacks/jobs/{id} on one poisoned job-row
-    field, and ``_as_text``'s bytes gate blew the job-log join the same way
-    (the nas8 / catalog10 rule).  A real subclass still matches through the
-    C-level type check; only a value that cannot answer what it is takes
-    the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500.
-
-    Both bases, real layout first-come. A lying ``__class__`` that only
-    claims bytes no longer wipes genuine str storage.
-    """
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if type(value) is str and value.isascii():
-        # Nothing to drop: the encode/decode round trip below is the identity.
-        return value
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
-def _as_text(value) -> str:
-    # _isa, not a bare isinstance: a leftover log item whose ``__class__``
-    # is a raising property used to detonate this gate and 500 the
-    # stack-job log join (GET /api/stacks/jobs/{id}).
-    decoded = None
-    if _isa(value, (bytes, bytearray)):
-        try:
-            decoded = _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            decoded = None
-    if decoded is not None:
-        value = decoded
-    elif value is None:
-        return ""
-    elif type(value) is not str:
-        # str() also keeps a str *subclass* whose ``__str__`` answers self;
-        # the unbound encode below is what disarms its bound method bombs.
-        try:
-            value = str(value)
-        except RecursionError:
-            try:
-                return type(value).__name__
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return ""
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    try:
-        text = str.encode(value, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Drop leftover inf/NaN/bytes/``\\ud800`` so Starlette cannot 500.
-
-    Python ``json.loads`` accepts ``Infinity`` in inspect / ``{{json .}}``
-    NDJSON; Starlette's encoder does not. A leftover ``\\ud800`` name still
-    500'd ``ensure_ascii=False`` then UTF-8 on GET /api/docker/info and
-    GET /api/apps/managed.
-    A >4300-digit leftover int still passed through untouched: CPython's
-    int->str digit limit then ValueError'd ``json.dumps`` itself.
-    """
-    if depth > 32:
-        return None
-    # _isa on every rank gate: a leftover whose ``__class__`` is a raising
-    # property used to detonate the *first* isinstance below and 500
-    # GET /api/stacks and GET /api/stacks/jobs/{id} on one poisoned job-row
-    # scalar (rc/started/…) — one step ahead of every scrub in this funnel.
-    # ``type(value) is bool``, not _isa: a liar whose ``__class__`` *answers*
-    # bool passed the old gate and rode raw through every consumer of this
-    # funnel into Starlette's encoder (an autostart toggle's ``ok`` field
-    # 500'd POST /api/apps/managed/action); bool cannot be subclassed, so
-    # the exact check is complete and the impostor falls to the int arm's
-    # unbound coercion (the jobs/scheduler_svc convention).
-    if value is None or type(value) is bool:
-        return value
-    # Exact JSON scalars answer what the guarded arms below answer for them.
-    kind = type(value)
-    if kind is str:
-        return _utf8_text(value)
-    if kind is float:
-        return value if value == value and value != _INF and value != -_INF else None
-    if kind is int and -_SMALL_INT < value < _SMALL_INT:
-        return value  # far below CPython's int->str digit cap
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__`` bomb
-                # in a poisoned job-row ``rc`` used to blow the digit-cap
-                # probe below (only ValueError was caught) and 500
-                # GET /api/stacks and GET /api/stacks/jobs/{id} — the
-                # modules5 unbound convention (hub.status/_modules twins).
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``/
-                # ``__ne__`` bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # Unbound base decode: a subclass ``.decode`` bomb cannot fire.
-            # The try is for a lying ``__class__`` (claims bytes, is not):
-            # the unbound call TypeErrors and the impostor drops.
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, dict):
-        if type(value) is not dict:
-            # dict() copies through the C-level storage, ignoring overridden
-            # items()/keys()/__iter__ — a leftover nested dict-subclass bomb
-            # cannot fire (same guard as hub.jobs._jsonable).
-            try:
-                value = dict(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        out = {}
-        for k, v in value.items():
-            # _isa on the key gates too: a ``__class__``-property-bomb KEY
-            # in a poisoned row detonated the bytes gate the same way.
-            if type(k) is not str and _isa(k, (bytes, bytearray)):
-                try:
-                    k = _decode_bytes(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            elif type(k) is not str and not _isa(k, str):
-                try:
-                    k = str(k)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    continue
-            out[_utf8_text(k)] = _jsonable(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        try:
-            items = list(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            # Leftover nested sequence subclass whose __iter__ raises.
-            return None
-        return [_jsonable(v, depth + 1) for v in items]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # Property bomb / __getattr__ raising something that is not
-        # AttributeError escapes getattr's default.
-        iso = None
-    if callable(iso):
-        try:
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(value, depth, dict_mode="copy", base_iter=False)
 
 
-def _rc_int(rc) -> int:
-    """Exact exit status for the ``==`` / ``!=`` probes; junk reads as failure.
-
-    This module does not own ``sh`` (tests and tooling patch it — the
-    health9 / hub.host_address._rc_int rule), and :func:`docker` laundered
-    only the two text streams of the tuple.  A leftover riding the *rc*
-    slot went out raw to every consumer:
-
-    * an int-subclass whose ``__eq__``/``__ne__`` raises detonated the bare
-      ``rc == -1`` probe inside :func:`engine_up` and 500'd essentially
-      every docker route (GET /api/containers, /api/stacks, /api/images,
-      /api/volumes, /api/networks and the action/exec/prune mutations);
-    * a lying-``__class__`` impostor (claims bool/int/str, is none of
-      them) and a raising ``__class__`` property rode
-      ``exec_in_container``'s raw ``"rc": rc`` echo into the response
-      encoder — the bool/int liar is unserializable and the class bomb
-      detonates the encoder's own isinstance rank gates — a raw 500 on
-      POST /api/containers/{name}/exec;
-    * a >4300-digit int passed every gate untouched and then ValueError'd
-      ``str()`` past CPython's digit cap — ``container_action``'s
-      ``f"exit {rc}"`` 500'd POST /api/containers/{name}/action, and the
-      encoder 500'd the exec echo the same way.
-
-    ``-255`` is no honest exit status and is distinct from the ``-1``
-    timeout / not-found sentinel, so junk can never be misread as a
-    timeout, a vanished CLI, or success.
-    """
-    try:
-        if type(rc) is bool:
-            return int(rc)
-        # Unbound base coercion: a subclass ``__index__``/``__int__`` bomb
-        # cannot fire, and a lying-``__class__`` impostor TypeErrors here
-        # instead of passing the gate (the modules5 unbound convention).
-        value = int.__index__(rc) if _isa(rc, int) else int(rc)
-        # Digit-cap probe: past CPython's int->str cap the status cannot be
-        # rendered by any log line or JSON encoder — junk, reads as failure.
-        str(value)
-        return value
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return -255
+_rc_int = _safe.rc_int
 
 
 def docker(*args, timeout=30) -> tuple[int, str, str]:
     # Guarded unwrap of the whole ``sh`` answer, not just its three slots:
     # this module does not own ``sh`` (tests and tooling patch it), and a
-    # leftover riding the *shape* of the return — a 2-tuple, a scalar, a
+    # malformed riding the *shape* of the return — a 2-tuple, a scalar, a
     # sequence subclass whose ``__iter__`` raises, a ``__class__``-property
-    # bomb — used to detonate the bare ``rc, out, err = …`` unpack itself
-    # and 500 essentially every docker route at once (the listings, inspect,
-    # /api/docker/df|sizes and the action/exec/prune mutations), one step
-    # ahead of the per-slot launders below.  A junk shape carries no exit
+    # bomb — can otherwise detonate the bare ``rc, out, err = …`` unpack
+    # itself and 500 essentially every docker route at once (the listings,
+    # inspect, /api/docker/df|sizes and the action/exec/prune mutations), one
+    # step ahead of the per-slot launders below. A junk shape carries no exit
     # status and no output: it reads as the same ``-255`` failure `_rc_int`
     # assigns junk rc values — never the ``-1`` timeout / not-found sentinel,
     # never success — so the routes degrade to their coded answers.
@@ -423,13 +128,13 @@ def parse_int_capped(digits: str):
     """``json.loads`` *parse_int* hook that survives >4300-digit literals.
 
     CPython's int(str) digit cap makes the decoder itself raise ValueError —
-    not JSONDecodeError — on a leftover huge number, so callers that catch
-    "corrupt JSON" dropped the *whole* document: one poisoned entry in
+    not JSONDecodeError — on a huge number, so callers that catch "corrupt
+    JSON" dropped the *whole* document: one poisoned entry in
     docker-update-status.json wiped every sibling image's state on the next
-    save, and one huge number anywhere in ``docker inspect`` output turned
-    an existing container into a coded 404.  A number past the cap cannot be
+    save, and one huge number anywhere in ``docker inspect`` output turned an
+    existing container into a coded 404. A number past the cap cannot be
     rendered by any JSON encoder anyway, so it loads as None — the same drop
-    ``_jsonable`` applies to an already-int leftover.
+    ``_jsonable`` applies to an already-malformed int.
     """
     try:
         return int(digits)
@@ -479,7 +184,7 @@ def docker_json(args: list[str], timeout=30) -> Any:
                     try:
                         parsed = safe_json_loads(ln, parse_int=parse_int_capped)
                     except (TypeError, ValueError, RecursionError):
-                        # RecursionError: leftover nested NDJSON row is not
+                        # RecursionError: malformed nested NDJSON row is not
                         # ValueError; skip it so siblings still list.
                         continue
                     if _isa(parsed, list):
@@ -567,21 +272,14 @@ def note_engine_up() -> None:
 
 
 def _cache_view() -> tuple[bool | None, bool]:
-    """The engine memo's ``(value, is-fresh)`` with leftover junk read as unknown.
-
-    ``_engine_cache`` outlives every request, so a leftover planted in either
-    slot went out raw: a junk ``t`` (a float-subclass ``__rsub__`` bomb, a
-    str) detonated the bare ``time.time() - t < TTL`` freshness probe, and a
-    junk ``v`` (a ``__bool__`` bomb) rode out as :func:`engine_up`'s answer
-    and blew the caller's own ``if not engine_up()`` — each one a raw 500 on
-    GET /api/containers and GET /api/stacks (the tools twins were saved only
-    by their ``_safe_flag``).
+    """The engine memo's ``(value, is-fresh)`` with stale junk read as unknown.
 
     ``type(v) is bool``, not isinstance/_isa: bool cannot be subclassed, so
     the exact check is complete, and a bool-liar (``__class__`` answers bool,
     the object is not one) or any other impostor reads as "never probed" —
     junk is not evidence of engine state, so the caller re-probes.  A junk
     ``t`` reads as stale for the same reason.
+    
     """
     v = _engine_cache.get("v")
     if type(v) is not bool:
@@ -598,18 +296,7 @@ def _cache_view() -> tuple[bool | None, bool]:
 
 
 def _timeouts_int(value) -> int:
-    """Exact consecutive-timeout count; junk reads as the tolerance spent.
-
-    The counter is a module global that outlives requests, so a leftover
-    int-subclass whose ``__add__`` raises used to detonate the ``+= 1``
-    inside the lock the moment one probe timed out — a raw 500 on every
-    docker listing route.  The unbound base coercion keeps a real subclass's
-    value while defusing its bound-method bombs (the ``+ 1`` then runs on an
-    exact int); a lying-``__class__`` impostor TypeErrors and drops.  Junk is
-    not evidence that recent probes succeeded, so it reads as the tolerance
-    already spent: the timeout reports as engine-down instead of re-serving
-    a stale answer through a counter that cannot count.
-    """
+    """Exact consecutive-timeout count; junk reads as the tolerance spent."""
     if type(value) is int:
         return value
     try:
@@ -675,7 +362,7 @@ def peek_engine() -> bool | None:
 
     Does not spawn ``docker info``. Host identity in low mode only needs a
     badge; the 5s probe TTL is for callers that must reflect a restart.
-    ``_cache_view`` rather than the raw slot: a leftover planted in the memo
+    ``_cache_view`` rather than the raw slot: a malformed planted in the memo
     (a ``__bool__`` bomb, a bool-liar) must read as "never probed", not ride
     out to the badge renderers.
     """

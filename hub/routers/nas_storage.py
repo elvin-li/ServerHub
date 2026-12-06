@@ -1,11 +1,4 @@
-"""Storage and data-protection APIs: NFS exports, AppleRAID, snapshots, SMART, usage.
-
-These are the features an operator coming from Unraid or OMV looks for first and
-that this panel previously had no answer for.  Read endpoints are open to any
-signed-in session; anything that exports data to the network, erases a disk or
-deletes a restore point additionally requires an administrator *browser* session,
-because it drives a native macOS authorization sheet.
-"""
+"""Storage and data-protection APIs: NFS exports, AppleRAID, snapshots, SMART, usage."""
 from __future__ import annotations
 
 from typing import Optional
@@ -24,39 +17,18 @@ from hub.routers.nas_common import (
     require_admin_browser,
     result_ok,
 )
+from hub import _safe
 
 router = APIRouter(tags=["nas-storage"])
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    Fail-closed: a raising ``__class__`` property cannot 500 a JSON route.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
 
 def _rendered(payload):
-    """Read payload through the shared sanitizer before Starlette renders it.
-
-    Every *mutation* here already answers through ``raise_service_error``,
-    which cleans the body with ``nas_common._jsonable``; the read routes
-    pasted their service payload in verbatim.  A leftover the encoder cannot
-    take — a lone ``\\ud800`` in a plist name or an ``/etc/exports`` line, an
-    over-cap already-int (YAML/plist hex loads uncapped through
-    ``int(x, 16)``), an ``inf`` size or XID, or a collection that passes
-    ``isinstance`` but refuses iteration — 500'd the whole page where every
-    sibling answers with the field dropped or the text scrubbed.  Same fix
-    ``hub/routers/storage.py`` already carries for the disk pages this
-    router sits next to.
-    """
+    """Read payload through the shared sanitizer before Starlette renders it."""
     return _jsonable(payload)
 
 
@@ -106,9 +78,9 @@ def api_nfs_save(body: NfsSaveBody, request: Request):
         result = nfs_svc.save_exports([e.model_dump() for e in body.entries])
     except nfs_svc.NfsConfigError as exc:
         # api_error_from, not bare ``api_error(exc.code, **exc.params)``: a
-        # leftover subclass whose ``code``/``params`` is a raising property —
-        # or whose params slot is a non-mapping / carries a non-str key —
-        # used to detonate this except clause itself, a raw HTTP 500 in
+        # malformed subclass whose ``code``/``params`` is a raising property —
+        # or whose params slot is a non-mapping / carries a non-str key — can
+        # otherwise detonate this except clause itself, a raw HTTP 500 in
         # place of the coded validation refusal.
         raise api_error_from(exc)
     audit.record(
@@ -197,8 +169,9 @@ def _raid_call(fn, request: Request, action: str, **kwargs):
         result = fn(**kwargs)
     except raid_svc.RaidError as exc:
         # Same guarded unwrap as the NFS save above: bombs riding the typed
-        # error's ``code``/``params`` slots used to 500 every RAID mutation
-        # out of this except clause instead of answering the coded refusal.
+        # error's ``code``/``params`` slots can otherwise trigger HTTP 500
+        # every RAID mutation out of this except clause instead of answering
+        # the coded refusal.
         raise api_error_from(exc)
     audit.record(
         audit.RAID_CHANGED,
@@ -326,12 +299,12 @@ def api_snapshot_create(request: Request):
 def _known_mount(mount: str) -> str:
     """Reject a volume the snapshot service does not report."""
     value = str(mount or "/").strip() or "/"
-    # Guarded materialization (the users_svc rule): a leftover list-subclass
-    # listing whose ``__iter__`` bomb fired at the old ``set(...)`` build —
-    # or an unhashable row inside an ordinary list — used to 500
-    # POST /api/snapshots/delete and /thin out of the gate itself.  "/" is
-    # pinned because snapshot_mounts always reports the boot volume first,
-    # so it stays operable while a hostile listing drops row by row.
+    # Guarded materialization (the users_svc rule): a malformed list-subclass
+    # listing whose ``__iter__`` bomb fired at the old ``set(...)`` build — or
+    # an unhashable row inside an ordinary list — can otherwise trigger HTTP
+    # 500 POST /api/snapshots/delete and /thin out of the gate itself. "/" is
+    # pinned because snapshot_mounts always reports the boot volume first, so
+    # it stays operable while a hostile listing drops row by row.
     known = {"/"}
     try:
         rows = iter(snapshots_svc.snapshot_mounts())
@@ -568,10 +541,10 @@ def api_nfs_preview():
     """The exact ``/etc/exports`` body a save would install, for review first."""
     entries = nfs_svc.read_exports()
     lines = []
-    # Guarded iteration + the unbound ``dict.get`` view: a leftover
+    # Guarded iteration + the unbound ``dict.get`` view: a malformed
     # list-subclass table whose ``__iter__`` raises, or a dict-subclass row
-    # whose bound ``.get`` raises (both pass ``isinstance``), used to 500
-    # the preview instead of rendering the salvageable lines.
+    # whose bound ``.get`` raises (both pass ``isinstance``), can otherwise
+    # trigger HTTP 500 the preview instead of rendering the salvageable lines.
     try:
         rows = iter(entries) if _isinst(entries, list) else iter(())
     except _CONTROL_FLOW:

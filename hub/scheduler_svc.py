@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 import time
 import uuid
@@ -47,6 +46,7 @@ from hub.config import cfg, maintenance_env, mutate
 from hub.jobs import run_watchdog
 from hub.paths import DATA_DIR
 from hub.util import safe_json_loads, tail_file_lines
+from hub import _safe
 
 RUNS_PATH = DATA_DIR / "schedule-runs.jsonl"
 
@@ -95,57 +95,19 @@ _thread: threading.Thread | None = None
 
 # Real control flow must keep propagating even through the bomb guards:
 # swallowing a Ctrl-C or an interpreter shutdown to save one JSON field would
-# turn the sanitizer into a hang.  Everything else BaseException-shaped that a
-# leftover raises out of its own hooks is a bomb like any other — every guard
-# below used to stop at ``except Exception``, so a leftover whose hooks raise
-# a *BaseException* subclass (the modules12/logs12/nas13 watchdog/timeout
-# shape) sailed past GET /api/scheduler/jobs, every mutation's get_job scan,
-# and the engine tick's nets at once.
+# turn the sanitizer into a hang. Everything else BaseException-shaped that a
+# malformed raises out of its own hooks is a bomb like any other — every guard
+# below can otherwise stop at ``except Exception``, so a malformed whose hooks
+# raise a *BaseException* subclass (the modules12/logs12/nas13
+# watchdog/timeout shape) sailed past GET /api/scheduler/jobs, every
+# mutation's get_job scan, and the engine tick's nets at once.
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 
-def _isinst(value, types) -> bool:
-    """``isinstance`` that a leftover ``__class__`` bomb cannot 500 through.
-
-    CPython's ``isinstance`` reads the operand's ``__class__`` whenever the
-    real-type fast check misses, so a value whose ``__class__`` is a raising
-    property blew every ``isinstance`` gate in this module — a job id, an
-    ``enabled`` flag, a cron payload, a params value, a whole row — straight
-    out of GET /api/scheduler/jobs, out of every mutation's get_job scan,
-    and out of the engine tick (costing every *other* job its matching
-    minute; the modules8 rule).  A lying ``__class__`` (answers ``int``) is
-    *not* an error and still reports its claim here; the unbound base
-    coercions downstream then drop the impostor, exactly as before.
-
-    ``except BaseException``: the old guard stopped at ``Exception``, so a
-    leftover whose ``__class__`` property raises a *BaseException* subclass
-    sailed past this catch — the gate every sanitizer arm in this module
-    stands on — straight out of the same routes and the tick, raw.  Only
-    genuine control flow keeps propagating.
-    """
-    try:
-        return isinstance(value, types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isinst = _safe.safe_isinstance
 
 
-def _real(value, types) -> bool:
-    """True when the *real* storage layout is this type.
-
-    ``type(value)`` reads the C-level type slot, which a lying ``__class__``
-    property cannot swap (the jobs14/modules14 rule).  After a claimed arm
-    rejects the operand, only the arm the *real* layout matches may pick
-    the value up — the lie must not steer the listing walk a second time.
-    Fail-closed like ``_isinst``.
-    """
-    try:
-        return issubclass(type(value), types)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_real = _safe.safe_real
 
 
 _FIELD_RANGES = (
@@ -158,27 +120,20 @@ _FIELD_RANGES = (
 
 
 def _cron_field_tokens(expr) -> list[str]:
-    """Normalise a cron payload to five field strings, or raise ValueError.
-
-    Hand-edited YAML often stores the five fields as a list
-    (``[0, 4, "*", "*", "*"]``) rather than one string.  ``str(list).split()``
-    produces five tokens that look the right *shape* and then fail as
-    ``"['0',"` — the job silently never fires.  Non-string leftovers
-    (``True``, a job mapping) used to stringify into garbage too.
-    """
+    """Normalise a cron payload to five field strings, or raise ValueError."""
     if _isinst(expr, (list, tuple)):
         try:
             # list() through the C storage, then len() on the plain copy: a
-            # leftover list-subclass whose ``__iter__``/``__len__`` raised
-            # used to escape next_run_ts's (ValueError, RecursionError) net
-            # and 500 GET /api/scheduler/jobs.
+            # malformed list-subclass whose ``__iter__``/``__len__`` raised
+            # can otherwise escape next_run_ts's (ValueError, RecursionError)
+            # net and 500 GET /api/scheduler/jobs.
             parts = list(expr)
         except _CONTROL_FLOW:
             raise
         except BaseException as e:
-            # BaseException too: a bomb ``__iter__`` raising one sailed
-            # past the old ``except Exception`` — out of every caller's
-            # ValueError net — and 500'd the same route.
+            # BaseException too: a bomb ``__iter__`` raising one sailed past
+            # the old ``except Exception`` — out of every caller's ValueError
+            # net — and would otherwise trigger HTTP 500 on the same route.
             raise ValueError(
                 "a cron expression has five fields: min hour dom month dow"
             ) from e
@@ -189,35 +144,32 @@ def _cron_field_tokens(expr) -> list[str]:
             # whose ``__str__`` returns self keeps the subclass, so a bound
             # ``.strip()`` returning (or being) a bomb handed _parse_field a
             # token whose ``split``/``__len__`` raised past this except —
-            # outside every caller's ValueError net — and 500'd the same
-            # route.  The unbound view also yields exact-str tokens.
+            # outside every caller's ValueError net — and would otherwise
+            # trigger HTTP 500 on the same route. The unbound view also yields
+            # exact-str tokens.
             return [str.strip(str(part)) for part in parts]
         except _CONTROL_FLOW:
             raise
         except BaseException as e:
-            # ValueError is the one signal every caller catches.  A leftover
-            # cyclic YAML field used to RecursionError GET /api/scheduler/jobs
-            # via next_run_ts; a field item whose ``str()`` raised anything
-            # else (a ``__str__`` bomb, an over-cap int's digit-limit
-            # ValueError is already covered) still escaped next_run_ts's
-            # (ValueError, RecursionError) net and 500'd the same route.
+            # ValueError is the one signal every caller catches.
             raise ValueError(
                 "a cron expression has five fields: min hour dom month dow"
             ) from e
     if not _isinst(expr, str):
         raise ValueError("a cron expression has five fields: min hour dom month dow")
     # Unbound str.split: a str-subclass expression whose ``split()`` raised
-    # escaped next_run_ts's (ValueError, RecursionError) net and 500'd
-    # GET /api/scheduler/jobs; the unbound view also yields exact-str fields.
+    # escaped next_run_ts's (ValueError, RecursionError) net and would
+    # otherwise trigger HTTP 500 on GET /api/scheduler/jobs; the unbound view
+    # also yields exact-str fields.
     try:
         fields = str.split(expr)
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # A liar whose ``__class__`` answers str passes the gate but is not
-        # a real str: the unbound descriptor refuses it with TypeError,
-        # which used to escape every caller's ValueError net and 500 the
-        # same route (and abort the whole engine tick).
+        # A liar whose ``__class__`` answers str passes the gate but is not a
+        # real str: the unbound descriptor refuses it with TypeError, which
+        # can otherwise escape every caller's ValueError net and 500 the same
+        # route (and abort the whole engine tick).
         raise ValueError(
             "a cron expression has five fields: min hour dom month dow"
         ) from e
@@ -294,274 +246,36 @@ def valid_cron(expr: str) -> bool:
         return False
 
 
-def _str_text(value):
-    """Exact text of *really-str* storage, or ``None`` for an impostor."""
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
 
 
-def _decode_or_none(value):
-    """Both bases, real layout first-come — or ``None`` for a total liar."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    return None
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500.
-
-    Both bases, real layout first-come (the modules12/nas13 rule): the old
-    pick chose the base off the *claimed* ``__class__``, so a genuine
-    ``bytearray`` whose ``__class__`` lied ``bytes`` was handed to
-    ``bytes.decode``, refused by the descriptor, and its perfectly decodable
-    content degraded to ``""`` at the wrong rank (a job name went blank).  A
-    total liar (real type is neither base) still degrades to ``""``, which
-    used to ride out of _jsonable's bytes arm and 500 GET /api/scheduler/jobs.
-    """
-    decoded = _decode_or_none(value)
-    # scheduler_svc keeps the guarded drop for non-bytes storage: a str
-    # that claims bytes (or any total liar) degrades to ``""`` instead of
-    # recovering through ``_str_text`` (jobs recovers; jobs13 pins this).
-    return decoded if decoded is not None else ""
 
 
 #: CPython's angle-repr shape (``<X object at 0x7f...>``) — a raw heap
 #: address, never a job-listing field.  Applied to the *coercion* arms only.
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500.
-
-    jobs14: a *lying* ``__class__`` claim no longer wipes honest storage at
-    the wrong rank, and the free-text arm no longer runs dispatching
-    ``str()`` on a type that never overrode ``__str__``/``__repr__`` (the
-    default ``object.__repr__`` is a raw heap address).
-    """
-    if _isinst(value, (bytes, bytearray)):
-        decoded = _decode_or_none(value)
-        if decoded is not None:
-            return decoded
-    if _isinst(value, str):
-        text = _str_text(value)
-        if text is not None:
-            return text
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_decode_bytes = _safe.decode_bytes
+_utf8_text = _safe.as_text
 
 
-def _key_text(k):
-    """One mapping key as text, or ``None`` to drop just its entry."""
-    if _isinst(k, (bytes, bytearray)):
-        decoded = _decode_or_none(k)
-        if decoded is not None:
-            return decoded
-    if _isinst(k, str):
-        text = _str_text(k)
-        if text is not None:
-            return text
-    try:
-        cls = type(k)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return None
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    try:
-        text = str(k)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return None if _ADDR_REPR_RE.search(text) else text
+_key_text = _safe.key_text
 
 
 def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    Finite floats in dicts/lists were already walked; YAML ``!!binary`` names,
-    ``!!set`` of ``.nan``, ``.inf`` keys, and tuple-inf still leaked into
-    GET /api/scheduler/jobs and failed the encoder. A leftover ``\\ud800``
-    job name still 500'd the same encoder (``ensure_ascii=False`` then UTF-8).
-    A >4300-digit ``timeout``/param int still passed through untouched:
-    CPython's int->str digit limit then ValueError'd ``json.dumps`` itself.
-
-    jobs14 listing: recover honest storage behind a lying ``__class__``,
-    snapshot ``dict.items`` so a nested cell cannot RuntimeError the live
-    walk, and belt default-repr heap addresses on keys and coercion.
-    Sequence rank keeps the jobs5/jobs13 guarded drop: a leftover
-    subclass ``__iter__`` bomb becomes ``None`` (hub.jobs recovers the
-    C-level storage; scheduler listing must stay empty, not recovered).
-    """
-    if depth > 32:
-        return None
-    # ``type(value) is bool``, not isinstance: a liar whose ``__class__``
-    # *answers* bool passed the old gate and rode raw into json.dumps
-    # (TypeError, 500); bool cannot be subclassed, so the exact check is
-    # complete and the impostor falls to the int arm's unbound coercion.
-    if value is None or type(value) is bool:
-        return value
-    if _isinst(value, int):
-        num = value if type(value) is int else None
-        if num is None:
-            try:
-                num = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            try:
-                str(num)
-            except ValueError:
-                return None
-            return num
-        if not _real(value, (float, str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            return None
-    if _isinst(value, float):
-        num = value if type(value) is float else None
-        if num is None:
-            try:
-                num = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                num = None
-        if num is not None:
-            if num != num or num in (float("inf"), float("-inf")):
-                return None
-            return num
-        if not _real(value, (str, bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            return None
-    if _isinst(value, str):
-        text = _str_text(value)
-        if text is not None:
-            return text
-        if not _real(value, (bytes, bytearray, dict,
-                             list, tuple, set, frozenset)):
-            return _utf8_text(value)
-    if _isinst(value, (bytes, bytearray)):
-        decoded = _decode_or_none(value)
-        if decoded is not None:
-            return decoded
-        if not _real(value, (dict, list, tuple, set, frozenset)):
-            return ""
-    if _isinst(value, dict):
-        plain = value if type(value) is dict else None
-        if plain is None:
-            try:
-                plain = dict(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                plain = None
-        if plain is not None:
-            try:
-                items = list(dict.items(plain))
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-            out = {}
-            for k, v in items:
-                key = _key_text(k)
-                if key is None:
-                    continue
-                out[key] = _jsonable(v, depth + 1)
-            return out
-        if not _real(value, (list, tuple, set, frozenset)):
-            return None
-    if _isinst(value, (list, tuple, set, frozenset)):
-        # Bound ``list(value)`` so a leftover subclass ``__iter__`` bomb
-        # drops to None (jobs5/jobs13).  Unbound ``base.__iter__`` would
-        # recover C-level rows; that is the jobs module contract, not this
-        # listing walk.
-        try:
-            items = list(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-        return [_jsonable(v, depth + 1) for v in items]
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        iso = None
-    if callable(iso):
-        try:
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+    """Coerce values into JSON-safe native primitives."""
+    return _safe.jsonable(
+        value,
+        depth,
+        dict_mode="copy",
+        base_iter=False,
+        impostor="empty",
+    )
 
 
 def _in_field(n: int, values) -> bool:
-    """``n in values`` that a leftover member ``__eq__`` bomb cannot raise through.
-
-    A parse_cron product holds frozensets of exact ints, but the matcher
-    fast path accepts any set-typed field values — and a set membership test
-    compares the probe against every stored member whose hash collides,
-    dispatching into that member's own ``__eq__``.  A leftover int-*subclass*
-    member with a bombing ``__eq__`` (hash of a real minute, so the probe
-    reaches it) used to raise out of :func:`cron_matches` /
-    :func:`_day_matches` past :func:`_tick_once`'s (ValueError, TypeError)
-    net and abort the whole tick.  A bombed field is junk: it matches
-    nothing, so the job never fires — the same contract as an unparsable
-    expression — and the siblings keep their minute.
-    """
+    """``n in values`` that a malformed member ``__eq__`` bomb cannot raise through."""
     try:
         return n in values
     except _CONTROL_FLOW:
@@ -593,40 +307,12 @@ _MATCHER_KEYS = frozenset(
 
 
 def _parsed_matcher(expr) -> dict | None:
-    """*expr* when it is a parse_cron product, else None.
-
-    The old sniff — ``expr.get("minute")`` behind a bare isinstance — had two
-    holes.  A leftover dict-*subclass* cron whose ``.get`` raised detonated
-    the probe itself, and a YAML mapping cron that happened to carry a
-    ``!!set`` ``minute`` passed the sniff and KeyError'd :func:`_day_matches`
-    on the matcher keys it did not have.  Either escaped
-    :func:`_tick_once`'s (ValueError, TypeError) net and aborted the whole
-    tick — every *other* job's matching minute was lost (the sched7
-    thread-name class again).  Only an exact dict carrying every matcher key
-    with set-typed field values and exact-bool star flags takes the fast
-    path; everything else goes to parse_cron's ValueError, the one signal
-    every caller catches.
-
-    The whole probe runs in a try: the key-subset test and the ``expr[k]``
-    reads both hash-probe the dict, and that probe compares the interned
-    matcher key against every stored key whose hash collides — so a leftover
-    hash-shadow key (a str *subclass* with a matcher key's text and a
-    bombing ``__eq__``) used to raise out of the ``<=`` itself and abort the
-    whole tick.  A raise means "not a parse_cron product": the dict goes to
-    parse_cron's ValueError like every other impostor.
-
-    The star flags are read as raw truth by :func:`_day_matches`, so they
-    must be exact bools here (parse_cron only ever writes exact bools): a
-    leftover ``__bool__``-bomb star value used to pass the old gate and
-    detonate the ``and`` inside the day rule, aborting the tick the same
-    way.  This *strengthens* the gate; the fast path for genuine parse_cron
-    products is unchanged.
-    """
+    """*expr* when it is a parse_cron product, else None."""
     try:
         if type(expr) is not dict or not _MATCHER_KEYS <= expr.keys():
             return None
         # _isinst: an exact-dict cron carrying a ``__class__``-bomb field
-        # value used to detonate this probe and abort the whole tick.
+        # value can otherwise detonate this probe and abort the whole tick.
         if not all(_isinst(expr[k], (set, frozenset))
                    for k in ("minute", "hour", "dom", "month", "dow")):
             return None
@@ -643,13 +329,13 @@ def _parsed_matcher(expr) -> dict | None:
 def cron_matches(expr: str | dict | list | tuple, t: time.struct_time) -> bool:
     """Whether *t* (a local struct_time) is a matching minute for *expr*."""
     # A parsed matcher carries frozensets; a job mapping also looks like a
-    # dict and must go through parse_cron (ValueError) instead of
-    # ``5 not in "*"`` TypeError, which used to abort the whole tick.
+    # dict and must go through parse_cron (ValueError) instead of ``5 not in
+    # "*"`` TypeError, which can otherwise abort the whole tick.
     parsed = _parsed_matcher(expr) if _isinst(expr, dict) else None
     if parsed is None:
         parsed = parse_cron(expr)
-    # _in_field, not bare ``in``: a leftover ``__eq__``-bomb member in a
-    # matcher set used to raise here and abort the whole tick.
+    # _in_field, not bare ``in``: a malformed ``__eq__``-bomb member in a
+    # matcher set can otherwise raise here and abort the whole tick.
     if not _in_field(t.tm_min, parsed["minute"]) or not _in_field(t.tm_hour, parsed["hour"]):
         return False
     # struct_time: Monday=0..Sunday=6; cron: Sunday=0..Saturday=6.
@@ -673,14 +359,14 @@ def next_run_ts(expr: str | list | tuple, after_ts: float | None = None) -> int 
             after_ts if after_ts is not None else time.time()
         )
     except (OSError, OverflowError, TypeError, ValueError):
-        # Leftover ``after_ts: .inf`` / a 400-digit epoch OverflowError'd
-        # ``fromtimestamp`` on GET /api/scheduler/jobs.
+        # Malformed ``after_ts: .inf`` / a 400-digit epoch would otherwise
+        # raise OverflowError on ``fromtimestamp`` on GET /api/scheduler/jobs.
         return None
     cur = base.replace(second=0, microsecond=0) + timedelta(minutes=1)
     first_day = cur.replace(hour=0, minute=0)
     hours = sorted(parsed["hour"])
     minutes = sorted(parsed["minute"])
-    for offset in range(0, 366 * 4):
+    for offset in range(366 * 4):
         day = first_day + timedelta(days=offset)
         dow = (day.weekday() + 1) % 7
         if not _day_matches(parsed, month=day.month, dom=day.day, dow=dow):
@@ -699,69 +385,16 @@ def next_run_ts(expr: str | list | tuple, after_ts: float | None = None) -> int 
 # ── job storage (services.yaml → schedules:) ─────────────────────────────────
 
 def _plain_dict(value) -> dict | None:
-    """*value* as a plain ``dict``, or None.
-
-    A leftover dict-*subclass* row (the same bomb class hub.jobs._plain_dict
-    guards the Maintenance routes against: passes the isinstance gate, then
-    ``.get()`` / ``dict()``'s ``keys()`` fallback raises) used to 500
-    GET /api/scheduler/jobs from :func:`list_jobs`'s bare ``dict(j)`` copy.
-    ``dict()`` on a plain-iter subclass copies through the C-level storage;
-    when the subclass overrides ``__iter__``/``keys`` the copy itself raises,
-    so the row is junk and drops.
-    """
-    if type(value) is dict:
-        return value
-    # _isinst, not a bare isinstance: a leftover non-dict row whose
-    # ``__class__`` is a raising property used to detonate the gate itself
-    # and 500 GET /api/scheduler/jobs plus every mutation's get_job scan.
-    if _isinst(value, dict):
-        try:
-            return dict(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    return None
+    return _safe.plain_dict(value, mode="copy")
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a leftover hash-shadowing mapping *key* cannot 500.
-
-    The hub.jobs._mapping_get seam this module never got: :func:`_plain_dict`
-    returns the row (or a ``dict()`` copy) with its *keys* intact, and even a
-    plain ``dict.get`` probe still compares the probe against every stored
-    key whose hash collides — dispatching into that key's own ``__eq__``.  A
-    leftover str-subclass key whose text shadows a real field name and whose
-    ``__eq__`` raises used to detonate ``job.get("id")`` in :func:`_job_id`
-    (500 on GET /api/scheduler/jobs and, via :func:`_matches_id`'s
-    :func:`get_job` scan, on DELETE / PUT / enable / run-now for *healthy*
-    sibling jobs), ``job.get("enabled")`` in :func:`job_enabled` (500 on the
-    list route), ``job.get("cron")`` in :func:`_tick_once` (a RuntimeError
-    past its (ValueError, TypeError) net aborted the whole tick — every
-    other job's matching minute lost), and ``job.get("type")`` in
-    :func:`_execute`'s entry builds (breaking its "never raises" contract).
-    Only the shadowed field degrades to its default; sibling fields and rows
-    keep their sane data.
-    """
-    if not _isinst(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # A raise can only come from a poisoned stored key (or a liar whose
-        # ``__class__`` merely answers dict, which the unbound descriptor
-        # refuses): the field is junk-shadowed either way.  BaseException
-        # too — a shadow key whose ``__eq__`` raises one used to sail past
-        # the old ``except Exception`` and 500 the same routes.
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def list_jobs() -> list[dict]:
     # Guarded like storage_pool_svc._pool_config: a cfg() snapshot provider
-    # that raises used to escape this reader and 500 GET /api/scheduler/jobs
-    # and every job mutation's get_job scan at once.
+    # that raises can otherwise escape this reader and 500 GET
+    # /api/scheduler/jobs and every job mutation's get_job scan at once.
     try:
         data = cfg()
     except _CONTROL_FLOW:
@@ -770,9 +403,9 @@ def list_jobs() -> list[dict]:
         data = {}
     # dict.get, not the bound method: cfg() parses YAML to exact types, but
     # the snapshot is whatever an in-process caller last stored, and a
-    # dict-*subclass* config root with a bombing ``.get`` used to detonate
-    # here and 500 the same routes.  The unbound builtin reads the C-level
-    # storage underneath the override.
+    # dict-*subclass* config root with a bombing ``.get`` can otherwise
+    # detonate here and 500 the same routes. The unbound builtin reads the
+    # C-level storage underneath the override.
     if _isinst(data, dict):
         try:
             raw = dict.get(data, "schedules")
@@ -782,18 +415,17 @@ def list_jobs() -> list[dict]:
             # The unbound builtin is a descriptor bound to the real dict
             # layout: a liar whose ``__class__`` merely *answers* dict (the
             # maint9/modules9 impostor class — real type is no dict at all)
-            # passes _isinst above and then TypeErrors right here, which
-            # used to 500 GET /api/scheduler/jobs, every mutation's get_job
-            # scan, and abort the engine tick from outside every net.  A
-            # raise means "not really a dict": the impostor root degrades
-            # to the empty job list.
+            # passes _isinst above and then TypeErrors right here, which can
+            # otherwise trigger HTTP 500 GET /api/scheduler/jobs, every
+            # mutation's get_job scan, and abort the engine tick from outside
+            # every net. A raise means "not really a dict": the impostor root
+            # degrades to the empty job list.
             raw = None
     else:
         raw = None
     if _isinst(raw, list) or _real(raw, (list, tuple)):
-        # Bound ``list(raw)`` so a leftover subclass ``__iter__`` bomb
-        # degrades to the empty listing (jobs5).  Unbound ``list.__iter__``
-        # would recover C-level rows; scheduler listing keeps the drop.
+        # Bound ``list(raw)`` so a malformed subclass ``__iter__`` bomb
+        # degrades to the empty listing (jobs5).
         try:
             rows = list(raw)
         except _CONTROL_FLOW:
@@ -820,22 +452,18 @@ def _matches_id(job: dict, job_id) -> bool:
     enable/update/delete/run-now on the running job mis-404'd
     ``scheduler.not_found`` while the engine kept firing it, leaving no way to
     stop the job through the API.
-
-    The raw equality is guarded: a leftover ``__eq__``-bomb id value on ANY
-    sibling row used to raise out of :func:`get_job`'s scan and 500 every
-    DELETE / PUT / enable / run-now — for jobs whose own records were fine.
     """
     try:
-        # _mapping_get, not bound ``job.get``: a leftover hash-shadowing
-        # bomb key with "id"'s text used to detonate the listing scan.
+        # _mapping_get, not bound ``job.get``: a malformed hash-shadowing bomb
+        # key with "id"'s text can otherwise detonate the listing scan.
         if _mapping_get(job, "id") == job_id:
             return True
     except _CONTROL_FLOW:
         raise
     except BaseException:
         # BaseException too: an eq-bomb id value raising one on ANY sibling
-        # row used to sail past the old ``except Exception`` and 500 every
-        # DELETE / PUT / enable / run-now for healthy jobs.
+        # row can otherwise sail past the old ``except Exception`` and 500
+        # every DELETE / PUT / enable / run-now for healthy jobs.
         pass
     if not _isinst(job_id, str) or not job_id:
         return False
@@ -867,11 +495,6 @@ def save_job(record: dict, *, mode: str = "upsert") -> bool:
     * ``"upsert"`` — insert or replace, always succeeds (the historic shape).
     * ``"create"`` — insert only; returns False when the id already exists.
     * ``"update"`` — replace only; returns False when the id is gone.
-
-    The create/update modes exist because the router used to pre-check with
-    :func:`get_job` and then call this unconditionally: two concurrent creates
-    with the same id both passed the check and the second silently overwrote
-    the first, and an update racing a delete re-created the deleted job.
     """
     def apply(data: dict) -> None:
         jobs = data.get("schedules")
@@ -955,8 +578,8 @@ def _record_run(entry: dict) -> None:
     """
     global _last_trim
     # file_lock as well as _runs_lock: two panel processes sharing data/ can
-    # both journal runs, and a trim in one used to swap away a record the
-    # other had just appended to the pre-replace inode.
+    # both journal runs, and a trim in one can otherwise swap away a record
+    # the other had just appended to the pre-replace inode.
     with _runs_lock, secure_io.file_lock(RUNS_PATH):
         try:
             RUNS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -968,7 +591,8 @@ def _record_run(entry: dict) -> None:
                 json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False) + "\n",
             )
         except (OSError, TypeError, ValueError, RecursionError):
-            # RecursionError: leftover circular run record after _jsonable is not ValueError.
+            # RecursionError: circular run record after _jsonable is not
+            # ValueError.
             return
         now = time.time()
         if now - _last_trim < _TRIM_INTERVAL:
@@ -1073,15 +697,17 @@ def _job_timeout(job: dict) -> int:
 
 
 def _epoch_int(raw, default: int = 0) -> int:
-    """Finite epoch seconds. Leftover ``time.time() = inf`` OverflowError'd ``int()``."""
+    """Finite epoch seconds. Malformed ``time.time() = inf`` would otherwise raise
+    OverflowError on ``int()``.
+    """
     if type(raw) is bool or raw is None:
         return default
     if _isinst(raw, float):
         if type(raw) is not float:
             try:
                 # Base coercion first: a float-subclass clock whose
-                # ``__eq__``/``__ne__`` raised used to blow the NaN probe
-                # below out of _execute's journal build.
+                # ``__eq__``/``__ne__`` raised can otherwise blow the NaN
+                # probe below out of _execute's journal build.
                 raw = float.__float__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -1098,7 +724,7 @@ def _epoch_int(raw, default: int = 0) -> int:
 
 
 def _finite_duration(ended, started) -> float:
-    """Seconds between two clocks, or 0 when leftover inf/NaN would 500 JSON."""
+    """Seconds between two clocks, or 0 when malformed inf/NaN would 500 JSON."""
     try:
         duration = round(float(ended) - float(started), 1)
     except _CONTROL_FLOW:
@@ -1115,22 +741,16 @@ def _finite_duration(ended, started) -> float:
 
 
 def _job_params(job: dict) -> dict:
-    # _plain_dict over _mapping_get: a leftover params dict-subclass (or a
-    # ``__class__`` bomb) degrades to {}, and a hash-shadowing bomb key
-    # beside "params" degrades field-level ("!! no command configured")
-    # instead of costing the whole run an opaque "!! error".
+    # _plain_dict over _mapping_get: a malformed params dict-subclass (or a
+    # ``__class__`` bomb) degrades to {}, and a hash-shadowing bomb key beside
+    # "params" degrades field-level ("!! no command configured") instead of
+    # costing the whole run an opaque "!! error".
     p = _plain_dict(_mapping_get(job, "params"))
     return p if p is not None else {}
 
 
 def _job_id(job: dict) -> str:
-    """Stable job identity.  A missing/bool/mapping id must not become ``'None'``.
-
-    _mapping_get, not ``job.get``: a leftover hash-shadowing bomb key with
-    "id"'s text used to detonate the bare probe and 500
-    GET /api/scheduler/jobs, every mutation's get_job scan (healthy sibling
-    jobs included), and abort the engine tick.
-    """
+    """Stable job identity.  A missing/bool/mapping id must not become ``'None'``."""
     raw = _mapping_get(job, "id")
     if type(raw) is bool or raw is None:
         return ""
@@ -1138,9 +758,10 @@ def _job_id(job: dict) -> str:
         if type(raw) is not int:
             try:
                 # Base coercion first: an int-subclass id whose ``__str__``
-                # raised anything but the digit-cap ValueError used to 500
-                # GET /api/scheduler/jobs — and, via _matches_id's scan,
-                # DELETE / run-now on *healthy* sibling jobs.
+                # raised anything but the digit-cap ValueError can otherwise
+                # trigger HTTP 500 GET /api/scheduler/jobs — and, via
+                # _matches_id's scan, DELETE / run-now on *healthy* sibling
+                # jobs.
                 raw = int.__index__(raw)
             except _CONTROL_FLOW:
                 raise
@@ -1150,22 +771,24 @@ def _job_id(job: dict) -> str:
             return str(raw)
         except ValueError:
             # A YAML hex/octal ``id`` dodges CPython's str->int digit cap on
-            # parse (base 16/8 are exempt), and the int->str cap then
-            # ValueError'd here — 500ing GET /api/scheduler/jobs and aborting
-            # the whole engine tick, so every *other* job's minute was lost.
+            # parse (base 16/8 are exempt), and the int->str cap then would
+            # otherwise raise ValueError on here — 500ing GET
+            # /api/scheduler/jobs and aborting the whole engine tick, so every
+            # *other* job's minute was lost.
             return ""
     if _isinst(raw, float):
         if type(raw) is not float:
             try:
-                # A float-subclass id whose ``__eq__``/``__ne__`` raised used
-                # to blow the NaN probe below and 500 the same routes.
+                # A float-subclass id whose ``__eq__``/``__ne__`` raised can
+                # otherwise blow the NaN probe below and 500 the same routes.
                 raw = float.__float__(raw)
             except _CONTROL_FLOW:
                 raise
             except BaseException:
                 return ""
         # YAML ``id: .inf``: ``float('inf').is_integer()`` is True and
-        # ``int(inf)`` OverflowError used to 500 GET /api/scheduler/jobs.
+        # ``int(inf)`` OverflowError can otherwise trigger HTTP 500 GET
+        # /api/scheduler/jobs.
         if raw != raw or raw in (float("inf"), float("-inf")) or not raw.is_integer():
             return ""
         try:
@@ -1174,35 +797,30 @@ def _job_id(job: dict) -> str:
             return ""
     if _isinst(raw, str):
         # Through _utf8_text, not a bare ``raw.strip()``: the encode/decode
-        # round trip yields a plain ``str``, so a leftover str-*subclass* id
-        # whose overridden ``strip()`` (or ``__hash__``, once the id becomes
-        # a ``_running`` set member) raised can no longer 500
-        # GET /api/scheduler/jobs.  Same coercion hub.jobs._task_id applies.
+        # round trip yields a plain ``str``, so a malformed str-*subclass* id
+        # whose overridden ``strip()`` (or ``__hash__``, once the id becomes a
+        # ``_running`` set member) raised can no longer 500 GET
+        # /api/scheduler/jobs. Same coercion hub.jobs._task_id applies.
         return _utf8_text(raw).strip()
     return ""
 
 
 def job_enabled(job: dict) -> bool:
-    """Whether *job* should fire.  YAML ``"false"`` / ``"0"`` are off, not on.
-
-    _mapping_get, not ``job.get``: a leftover hash-shadowing bomb key with
-    "enabled"'s text used to detonate the bare probe and 500
-    GET /api/scheduler/jobs (and abort the engine tick).  A junk-shadowed
-    flag fails closed — junk must not fire operator shell.
-    """
+    """Whether *job* should fire.  YAML ``"false"`` / ``"0"`` are off, not on."""
     raw = _mapping_get(job, "enabled")
     if _isinst(raw, str):
-        # Unbound str.strip: a str-subclass value whose ``strip()`` raised
-        # used to 500 GET /api/scheduler/jobs (the unbound view returns an
-        # exact str, so the chained ``lower()`` is safe too).
+        # Unbound str.strip: a str-subclass value whose ``strip()`` raised can
+        # otherwise trigger HTTP 500 GET /api/scheduler/jobs (the unbound view
+        # returns an exact str, so the chained ``lower()`` is safe too).
         try:
             return str.strip(raw).lower() not in {"", "0", "false", "no", "off", "n", "f"}
         except _CONTROL_FLOW:
             raise
         except BaseException:
             # A liar whose ``__class__`` answers str is not a real str: the
-            # unbound descriptor refuses it with TypeError, which used to
-            # 500 the list route and abort the whole tick.
+            # unbound descriptor refuses it with TypeError, which can
+            # otherwise trigger HTTP 500 the list route and abort the whole
+            # tick.
             return False
     # ``type(raw) is bool``, not isinstance: bool cannot be subclassed, and
     # a liar claiming bool must fall through to the numeric arm's unbound
@@ -1212,8 +830,8 @@ def job_enabled(job: dict) -> bool:
     if _isinst(raw, (int, float)):
         if type(raw) not in (int, float):
             try:
-                # Base coercion first: an int/float-subclass ``enabled``
-                # whose ``__eq__``/``__ne__`` raised used to blow the NaN
+                # Base coercion first: an int/float-subclass ``enabled`` whose
+                # ``__eq__``/``__ne__`` raised can otherwise blow the NaN
                 # probe (or the ``!= 0`` test) and 500 the list route.
                 raw = float.__float__(raw) if _isinst(raw, float) else int.__index__(raw)
             except _CONTROL_FLOW:
@@ -1235,26 +853,19 @@ def _encodable_utf8(text: str) -> bool:
 
 
 def _command_text(raw) -> str:
-    """Shell text for a scheduled command.  Leftover non-str is not argv.
+    """Shell text for a scheduled command. Malformed non-str is not argv.
 
-    YAML ``!!binary`` is bytes under SafeLoader.  ``str(bytes)`` is the
-    repr, not the payload, but leftover lists of non-str parts were still
-    joined into ``bash -c`` and leftover mappings stringified.  Only real
-    strings.
-
-    Encodable strings only, the rsync-params rule: a lone surrogate (a JSON
-    ``"\\ud800"`` body, a hand-edited services.yaml escape) can never be
-    spawned — Popen's argv/env UTF-8 encode refuses it — so POST
-    /api/scheduler/jobs used to sail it into mutate()'s YAML dump and answer
-    the misleading coded 503 ``settings.save_failed`` instead of the same
-    400 ``scheduler.bad_params`` its control-character siblings get.
+    YAML ``!!binary`` is bytes under SafeLoader. ``str(bytes)`` is the repr,
+    not the payload, but malformed lists of non-str parts were still joined
+    into ``bash -c`` and malformed mappings stringified. Only real strings.
     """
     if _isinst(raw, (list, tuple)):
         try:
-            # list() through the C storage before the walk: a leftover
-            # sequence-subclass command whose ``__iter__`` raises used to
-            # detonate the ``for`` itself — Exception-shaped into _execute's
-            # opaque "!! error", BaseException-shaped straight through it.
+            # list() through the C storage before the walk: a malformed
+            # sequence-subclass command whose ``__iter__`` raises can
+            # otherwise detonate the ``for`` itself — Exception-shaped into
+            # _execute's opaque "!! error", BaseException-shaped straight
+            # through it.
             items = list(raw)
         except _CONTROL_FLOW:
             raise
@@ -1306,9 +917,9 @@ def _run_command(job: dict, log: list[str]) -> int:
 def _run_rsync(job: dict, log: list[str]) -> int:
     from hub import rsync_svc
     # _job_id, not ``str(job.get("id") or "")``: the bare probe dispatched a
-    # leftover hash-shadowing bomb key (and the ``or`` a ``__bool__`` bomb)
-    # into _execute's broad net, costing the run its rsync log for an
-    # opaque "!! error"; the laundered identity degrades field-level.
+    # malformed hash-shadowing bomb key (and the ``or`` a ``__bool__`` bomb)
+    # into _execute's broad net, costing the run its rsync log for an opaque
+    # "!! error"; the laundered identity degrades field-level.
     return rsync_svc.run_job(_job_params(job), log=log,
                              timeout=_job_timeout(job), job_id=_job_id(job))
 
@@ -1356,9 +967,9 @@ def _rebuilt_fail_counts(drop: str) -> dict:
     """A fresh plain streak table without *drop*, laundered to exact types.
 
     Reached only when the live table refused an unbound read/write — a
-    leftover hash-shadow key or a ``__class__`` liar with no dict storage
-    at all (then there is nothing to salvage and the slate is clean, the
-    same quiet side a panel restart errs on).
+    malformed hash-shadow key or a ``__class__`` liar with no dict storage at
+    all (then there is nothing to salvage and the slate is clean, the same
+    quiet side a panel restart errs on).
     """
     try:
         items = list(dict.items(_fail_counts))
@@ -1377,24 +988,7 @@ def _rebuilt_fail_counts(drop: str) -> dict:
 
 
 def _running_has(jid) -> bool:
-    """``jid in _running`` that a leftover bomb member cannot 500 through.
-
-    Callers hold ``_running_guard``.  A set membership test compares the
-    probe against every stored member whose hash collides, and when the
-    member is a *subclass* of the probe's type its reflected ``__eq__`` gets
-    first shot — so a leftover str-subclass member with a job id's text and
-    a bombing ``__eq__`` used to raise out of :func:`is_running` and 500
-    GET /api/scheduler/jobs (every row reads its running flag) and POST
-    run-now, and out of :func:`_execute`'s overlap check, breaking its
-    "never raises" contract.  A set-*subclass* table's overridden
-    ``__contains__`` detonated the same callers.  The probe goes through
-    the unbound base; on a raise, a scan counts only *exact*-str members:
-    ids this module writes are exact by construction (:func:`_job_id`
-    launders them), so a subclass twin is junk, not a live run — reading it
-    as "running" would skip the job forever, the same wedged-mutex fail
-    direction ``hub.jobs._truthy`` refuses.  A genuine live marker is an
-    exact str and the scan still finds it, so overlap-skip survives.
-    """
+    """``jid in _running`` that a malformed bomb member cannot 500 through."""
     try:
         return set.__contains__(_running, jid)
     except _CONTROL_FLOW:
@@ -1419,9 +1013,9 @@ def _running_has(jid) -> bool:
 def _rebuilt_running(members) -> set:
     """A fresh plain set keeping only the exact-str live markers.
 
-    A str-*subclass* member is a leftover by definition (this module only
-    ever stores :func:`_job_id`'s exact strs); keeping a laundered twin
-    would mark a job that is not running as live forever.
+    A str-*subclass* member is a malformed by definition (this module only
+    ever stores :func:`_job_id`'s exact strs); keeping a laundered twin would
+    mark a job that is not running as live forever.
     """
     out: set = set()
     for m in members:
@@ -1431,15 +1025,7 @@ def _rebuilt_running(members) -> set:
 
 
 def _add_running(jid: str) -> None:
-    """``_running.add(jid)`` that never raises.  Callers hold the guard.
-
-    The plain add compares jid against any colliding stored member,
-    dispatching into that member's ``__eq__``; a leftover bomb member (or a
-    subclass table's overridden ``add``) used to raise here and 500 the
-    run-now path.  On a raise the table is rebuilt with laundered exact-str
-    members — ids this module writes already are, so a subclass member is a
-    leftover by definition and its laundered twin keeps marking the run.
-    """
+    """``_running.add(jid)`` that never raises.  Callers hold the guard."""
     global _running
     try:
         set.add(_running, jid)
@@ -1460,12 +1046,7 @@ def _add_running(jid: str) -> None:
 
 
 def _discard_running(jid: str) -> None:
-    """``_running.discard(jid)`` that never raises.  Callers hold the guard.
-
-    A raise out of the discard in :func:`_execute`'s ``finally`` used to
-    leave the id parked "running" forever — every later trigger skipped —
-    so the rebuild both drops the poisoned twin and completes the discard.
-    """
+    """``_running.discard(jid)`` that never raises.  Callers hold the guard."""
     global _running
     try:
         set.discard(_running, jid)
@@ -1491,16 +1072,6 @@ def _alert_on_failure(job: dict, entry: dict) -> None:
     Imported lazily and wrapped: a broken alert path must not take the
     scheduler thread with it, mirroring how the alerter itself never lets a
     channel exception escape.
-
-    The streak table reads/writes go through the unbound dict builtins in
-    a try: every ``_fail_counts`` access hash-probes the table and compares
-    jid against any colliding stored key, so a leftover hash-shadow key (a
-    str subclass with the id's text and a bombing ``__eq__``) — or a
-    dict-subclass table with bombing overrides — used to raise out of
-    :func:`_execute` *after* the run was journalled, breaking its "never
-    raises" contract and killing the run thread.  On a poisoned write the
-    table is rebuilt with laundered exact-str keys and exact-int counts so
-    the streak (and the alert it has earned) survives the junk twin.
     """
     global _fail_counts
     jid = _job_id(job)
@@ -1522,9 +1093,9 @@ def _alert_on_failure(job: dict, entry: dict) -> None:
         raise
     except BaseException:
         prev = 0
-    # Exact bounded int only: a leftover junk count (a bool, an int-subclass
-    # arithmetic bomb, a >4300-digit int whose str() the alert f-string
-    # cannot render) restarts the streak instead of detonating it.
+    # Exact bounded int only: a stale junk count (a bool, an int-subclass
+    # arithmetic bomb, a >4300-digit int whose str() the alert f-string cannot
+    # render) restarts the streak instead of detonating it.
     if type(prev) is not int or not 0 <= prev < 1_000_000:
         prev = 0
     count = prev + 1
@@ -1545,9 +1116,9 @@ def _alert_on_failure(job: dict, entry: dict) -> None:
             level="warn",
             alert_id=f"schedule:{jid}",
             message=(
-                # _job_label: the bare ``or`` ran a leftover name value's
-                # ``__bool__``; the bomb was swallowed by the except below
-                # but silently dropped the alert the streak had earned.
+                # _job_label: the bare ``or`` ran a malformed name value's
+                # ``__bool__``; the bomb was swallowed by the except below but
+                # silently dropped the alert the streak had earned.
                 f"scheduled task '{_job_label(job, jid)}' failed "
                 f"{count} times in a row (last exit {entry.get('rc')})"
             ),
@@ -1561,11 +1132,11 @@ def _alert_on_failure(job: dict, entry: dict) -> None:
 def _job_label(job: dict, jid: str):
     """The job's display name, or its id.
 
-    The bare ``job.get("name") or jid`` ran a leftover name value's own
-    ``__bool__``; a subclass bomb there raised out of :func:`_execute`'s
-    entry build — *after* the runner had finished — so the run journalled
-    nothing and the "Never raises" contract broke.  The rendered value
-    itself is _jsonable's problem, not this helper's.
+    The bare ``job.get("name") or jid`` ran a malformed name value's own
+    ``__bool__``; a subclass bomb there raised out of :func:`_execute`'s entry
+    build — *after* the runner had finished — so the run journalled nothing
+    and the "Never raises" contract broke. The rendered value itself is
+    _jsonable's problem, not this helper's.
     """
     try:
         name = job.get("name")
@@ -1583,16 +1154,16 @@ def _execute(job: dict, trigger: str) -> dict:
         return {"ok": False, "error": "no_id"}
     # _mapping_get, read once: the entry builds below run *outside* the try
     # (the skipped build before it, the final build after the finally), so a
-    # leftover hash-shadowing bomb key with "type"'s text used to raise out
-    # of the bare ``job.get("type")`` probes and break the "never raises"
-    # contract — after the runner had already finished, so the run was
-    # never journalled.
+    # malformed hash-shadowing bomb key with "type"'s text can otherwise raise
+    # out of the bare ``job.get("type")`` probes and break the "never raises"
+    # contract — after the runner had already finished, so the run was never
+    # journalled.
     job_type = _mapping_get(job, "type")
     started = time.time()
     with _running_guard:
-        # _running_has / _add_running, not bare set ops: a leftover bomb
-        # member (or a subclass table) used to raise here — before the try
-        # below — and break the "never raises" contract.
+        # _running_has / _add_running, not bare set ops: a malformed bomb
+        # member (or a subclass table) can otherwise raise here — before the
+        # try below — and break the "never raises" contract.
         if _running_has(jid):
             entry = {
                 "ts": _epoch_int(started), "end": _epoch_int(started), "job": jid,
@@ -1618,10 +1189,7 @@ def _execute(job: dict, trigger: str) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException as e:
-        # A runner bug must not kill the engine thread.  BaseException too:
-        # a leftover runner seam raising a BaseException subclass used to
-        # sail past the old ``except Exception``, so the run was never
-        # journalled and the "never raises" contract broke.
+        # A runner bug must not kill the engine thread.
         log.append(f"!! error: {_utf8_text(e)}")
         rc = -1
     finally:
@@ -1633,11 +1201,10 @@ def _execute(job: dict, trigger: str) -> dict:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # An int-subclass ``__eq__`` bomb rc from a runner seam used to
+        # An int-subclass ``__eq__`` bomb rc from a runner seam can otherwise
         # raise here — *after* the runner finished — so the run journalled
         # nothing and the "Never raises" contract broke (the api_action
-        # guarded-rc rule).  A bomb rc is not a clean exit: read it as
-        # failure.
+        # guarded-rc rule). A bomb rc is not a clean exit: read it as failure.
         status = "failed"
     entry = {
         "ts": _epoch_int(started), "end": _epoch_int(ended), "job": jid,
@@ -1652,9 +1219,9 @@ def _execute(job: dict, trigger: str) -> dict:
 
 
 def is_running(job_id: str) -> bool:
-    # _running_has, not bare ``in``: a leftover hash-shadow member's
-    # reflected ``__eq__`` (or a subclass table's ``__contains__``) used to
-    # raise here and 500 GET /api/scheduler/jobs and POST run-now.
+    # _running_has, not bare ``in``: a malformed hash-shadow member's
+    # reflected ``__eq__`` (or a subclass table's ``__contains__``) can
+    # otherwise raise here and 500 GET /api/scheduler/jobs and POST run-now.
     with _running_guard:
         return _running_has(job_id)
 
@@ -1687,11 +1254,7 @@ _last_minute: tuple | None = None
 #: mark is reached again.  Same 3-hour rule as vixie cron.
 _BACKWARD_RESYNC = timedelta(hours=3)
 
-#: Minutes a *late* tick still evaluates behind the current one.  The engine
-#: sleeps to just past the next minute; on a loaded host that wake can land
-#: over a minute late and the skipped minute's fixed-time jobs used to be lost
-#: for the day.  Short on purpose: a longer gap is sleep or downtime, which the
-#: module contract says is not back-filled.
+#: Minutes a *late* tick still evaluates behind the current one.
 _LATE_TICK_MINUTES = 2
 
 
@@ -1726,11 +1289,12 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Leftover ``time.time() = inf`` OverflowError'd the scheduler tick;
-        # the old net named only (OverflowError, OSError, ValueError,
-        # TypeError), so a patched clock whose ``__float__`` raised
-        # RuntimeError — let alone a BaseException subclass — rode out raw
-        # and cost every job its minute through _loop's blanket catch.
+        # Malformed ``time.time() = inf`` would otherwise raise OverflowError
+        # on the scheduler tick; the old net named only (OverflowError,
+        # OSError, ValueError, TypeError), so a patched clock whose
+        # ``__float__`` raised RuntimeError — let alone a BaseException
+        # subclass — rode out raw and cost every job its minute through
+        # _loop's blanket catch.
         return []
     key = _minute_key(now)
     last = _last_minute
@@ -1742,13 +1306,13 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
         raise
     except BaseException:
         # This module only ever writes exact int tuples, but the mark is
-        # whatever an in-process leftover last stored: a junk high-water
-        # mark (a tuple subclass whose ``__eq__``/``__lt__`` bombs, junk
-        # elements the comparison reflects into) used to raise out of every
-        # tick forever — every job's every minute was lost while the loop's
-        # broad except kept the thread alive.  A junk mark carries no
-        # usable timeline: re-anchor on the current minute with boot
-        # semantics (marked evaluated, not fired).
+        # whatever an in-process stale last stored: a junk high-water mark (a
+        # tuple subclass whose ``__eq__``/``__lt__`` bombs, junk elements the
+        # comparison reflects into) can otherwise raise out of every tick
+        # forever — every job's every minute was lost while the loop's broad
+        # except kept the thread alive. A junk mark carries no usable
+        # timeline: re-anchor on the current minute with boot semantics
+        # (marked evaluated, not fired).
         _last_minute = key
         return []
     if went_back:
@@ -1759,8 +1323,8 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
         except _CONTROL_FLOW:
             raise
         except BaseException:
-            # A mark that compares but cannot build a datetime (junk
-            # elements) is a leftover, not a timeline: re-anchor.
+            # A mark that compares but cannot build a datetime (junk elements)
+            # is a malformed value, not a timeline: re-anchor.
             small_step = False
         if small_step:
             return []
@@ -1773,7 +1337,7 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
     try:
         # Only a *late* tick back-fills: the previous mark must sit within the
         # window, or the gap was sleep / a hang and nothing before "now" runs
-        # (a 03:20 -> 03:31 wake used to fire the 03:30 job).
+        # (a 03:20 -> 03:31 wake can otherwise fire the 03:30 job).
         late = last is not None and not (
             last < _minute_key(time.localtime(n - 60 * (_LATE_TICK_MINUTES + 1)))
         )
@@ -1798,11 +1362,11 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
         if not jid or not job_enabled(job):
             continue
         try:
-            # _mapping_get, not ``job.get``: a leftover hash-shadowing bomb
+            # _mapping_get, not ``job.get``: a malformed hash-shadowing bomb
             # key with "cron"'s text raised RuntimeError past this
-            # (ValueError, TypeError) net and aborted the whole tick —
-            # every *other* job's matching minute was lost while _loop's
-            # broad except kept the thread alive.
+            # (ValueError, TypeError) net and aborted the whole tick — every
+            # *other* job's matching minute was lost while _loop's broad
+            # except kept the thread alive.
             expr = _mapping_get(job, "cron")
             if not any(cron_matches(expr, t) for t in moments):
                 continue
@@ -1818,9 +1382,9 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
         launched.append(jid)
         threading.Thread(
             target=_execute, args=(job, "schedule"), daemon=True,
-            # jid, not the raw id: the f-string ran a leftover id value's
-            # own __format__/__str__, and a subclass bomb there aborted the
-            # whole tick — every *other* job's matching minute was lost.
+            # jid, not the raw id: the f-string ran a malformed id value's own
+            # __format__/__str__, and a subclass bomb there aborted the whole
+            # tick — every *other* job's matching minute was lost.
             name=f"sched-{jid}",
         ).start()
     if len(_fail_counts) > 128:
@@ -1832,14 +1396,7 @@ def _tick_once(now_ts: float | None = None) -> list[str]:
 
 
 def _delay_until_next_minute(now: float | None = None) -> float:
-    """Seconds to wait until just past the next local minute.
-
-    A flat 60s wait drifts and eventually straddles a boundary, silently
-    skipping a minute for an every-minute job.  Leftover ``time.time() = inf``
-    used to compute ``Event.wait(nan)`` *outside* ``_tick_once``'s try/except
-    and kill the scheduler thread.  A huge finite remainder OverflowError's
-    ``Event.wait`` the same way leftover ``metrics_interval: 1e308`` did.
-    """
+    """Seconds to wait until just past the next local minute."""
     fallback = 30.0
     try:
         raw = now if now is not None else time.time()
@@ -1879,7 +1436,7 @@ def _loop() -> None:
         try:
             stopped = _stop.wait(delay)
         except (OverflowError, ValueError, TypeError, OSError):
-            # Leftover nan/inf timeout still OverflowError's Event.wait.
+            # Malformed nan/inf timeout still OverflowError's Event.wait.
             try:
                 stopped = _stop.wait(30.0)
             except (OverflowError, ValueError, TypeError, OSError):
@@ -1900,10 +1457,10 @@ def start_scheduler() -> None:
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        # Leftover ``time.localtime()`` OverflowError (inf clock) used to
-        # abort start; the lifespan ``except Exception`` then skipped the
-        # engine entirely — and a BaseException-shaped clock bomb rode past
-        # even that.
+        # Malformed ``time.localtime()`` OverflowError (inf clock) can
+        # otherwise abort start; the lifespan ``except Exception`` then
+        # skipped the engine entirely — and a BaseException-shaped clock bomb
+        # rode past even that.
         _last_minute = None
     _thread = threading.Thread(target=_loop, daemon=True, name="panel-scheduler")
     _thread.start()

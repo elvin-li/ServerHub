@@ -1,7 +1,6 @@
 """Aggregate service status with short TTL cache + adaptive discovery."""
 from __future__ import annotations
 
-import math
 import re
 import threading
 import time
@@ -21,6 +20,7 @@ from hub.discovery import (
 )
 from hub.system import collect_system
 from hub.util import LazyPool, strftime_now
+from hub import _safe
 
 # Hot path: 35s TTL + single-flight in low mode. Sidebar and menubar poll
 # every 30s; a 20s TTL missed on every one of those ticks.
@@ -34,7 +34,7 @@ def _status_ttl() -> float:
 _status_cache = {"t": 0.0, "v": None}
 _lock = threading.Lock()
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
+_PORT_RE = re.compile(r":(\d{2,5})\b")
 # Single-flight: only one full refresh at a time; waiters reuse the result.
 _refresh_lock = threading.Lock()
 # Bumped by invalidate_status().  Every container mutation calls that, and the
@@ -53,75 +53,23 @@ _adaptive_cache = {"t": 0.0, "compose": None, "nginx": None}
 _ADAPTIVE_TTL = 60.0
 
 
-def _isa(value, kinds) -> bool:
-    """``isinstance`` that a leftover ``__class__``-property bomb cannot 500.
-
-    ``isinstance`` consults ``value.__class__`` when the exact-type check
-    misses, so a leftover whose ``__class__`` is a *raising property*
-    detonated the gates themselves: planted as (or nested in) the cached
-    snapshot it blew ``_stamp_locale`` / ``_jsonable`` on every cache-hit
-    GET /api/status; planted as a cfg root or a ``quick_links`` value it
-    blew the cold build (the docker_cli / nas8 rule).  A real subclass
-    still matches through the C-level type check; only a value that cannot
-    answer what it is takes the non-matching branch.
-    """
-    try:
-        return isinstance(value, kinds)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return False
+_isa = _safe.safe_isinstance
 
 
-def _decode_bytes(value) -> str:
-    """Unbound base decode: a leftover subclass ``.decode`` bomb cannot 500."""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+_decode_bytes = _safe.decode_bytes_or_str
 
 
-def _mapping_get(mapping, key, default=None):
-    """Field read that a hostile mapping *key* cannot 500.
-
-    The health11 / ups / vms rule, which this module's cache subscripts and
-    the settings ``.get`` never got: even a plain-dict lookup still runs the
-    *stored keys'* own ``__eq__`` during the hash probe, so a leftover
-    str-subclass key whose hash shadows the real key and whose ``__eq__``
-    raises used to detonate the bare ``_status_cache["v"]`` /
-    ``_status_cache["t"]`` reads in ``full_status`` (a raw 500 on every
-    GET /api/status), the ``raw_settings.get("adaptive")`` read one line
-    past the plain-dict copy in ``_build_status`` (a 500 on the cold
-    build), and ``_stamp_locale``'s snapshot reads on every cache hit.
-    Only the shadowed field degrades to its default; siblings survive.
-    """
-    if not _isa(mapping, dict):
-        return default
-    try:
-        return dict.get(mapping, key, default)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return default
+_mapping_get = _safe.mapping_get
 
 
 def _cache_age(now, stamp) -> float:
-    """Age of a cache stamp; an unreadable leftover stamp reads as expired.
+    """Age of a cache stamp; an unreadable malformed stamp reads as expired.
 
-    The host_address._cached_detection rule: a leftover planted in the
-    ``t`` slot whose ``__float__`` / ``__rsub__`` / comparison raises used
-    to detonate the bare ``now - _status_cache["t"]`` arithmetic in
-    ``full_status`` and the ``_adaptive_cache`` probe — a raw 500 on every
-    GET /api/status.  Junk reads as infinitely old and re-builds.
+    The host_address._cached_detection rule: a malformed planted in the ``t``
+    slot whose ``__float__`` / ``__rsub__`` / comparison raises can otherwise
+    detonate the bare ``now - _status_cache["t"]`` arithmetic in
+    ``full_status`` and the ``_adaptive_cache`` probe — a raw 500 on every GET
+    /api/status. Junk reads as infinitely old and re-builds.
     """
     try:
         return now - float(stamp)
@@ -132,15 +80,7 @@ def _cache_age(now, stamp) -> float:
 
 
 def _cache_publish(cache: dict, **fields) -> None:
-    """Cache write that a hash-shadowing planted key cannot 500.
-
-    ``dict.update`` with an exact-str keyword still runs the *stored*
-    poison key's ``__eq__`` during the insert compare, so a shadow key
-    planted in the module cache used to raise at the very end of a
-    successful build — the health11 ``_collect_checks`` write, on the
-    status surface.  ``clear()`` never compares keys, so evicting the
-    poison and rewriting always lands.
-    """
+    """Cache write that a hash-shadowing planted key cannot 500."""
     try:
         cache.update(fields)
     except _CONTROL_FLOW:
@@ -156,17 +96,7 @@ def _cache_publish(cache: dict, **fields) -> None:
 
 
 def _cfg_value(key, default=None):
-    """One top-level config read that a leftover cfg() bomb cannot 500.
-
-    ``cfg()`` normally returns a plain dict, but a leftover whose root is a
-    dict *subclass* with a bombing ``.get`` used to raise out of the bare
-    ``cfg().get(...)`` reads in ``_build_status`` — 500ing a cold
-    GET /api/status *and* POST /api/alerts/check, which calls
-    ``full_status`` before any of its per-check try/excepts exist.
-    ``dict.get`` reads the C-level storage underneath the override.
-    ``_isa`` on the root gate: a cfg root whose ``__class__`` is a raising
-    property used to detonate the bare isinstance the same way.
-    """
+    """One top-level config read that a malformed cfg() bomb cannot 500."""
     try:
         data = cfg()
     except _CONTROL_FLOW:
@@ -183,67 +113,19 @@ def _cfg_value(key, default=None):
         return default
 
 
-def _utf8_text(value) -> str:
-    """Drop leftover lone surrogates so Starlette's UTF-8 encode cannot 500."""
-    if type(value) is str:
-        # An exact str (C-level type, nothing to override) answers what the
-        # probes below answer for it, without their two raised TypeErrors.
-        if value.isascii():
-            return value
-        return str.encode(value, "utf-8", "replace").decode("utf-8")
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_utf8_text = _safe.as_text
 
 
 def _name_text(raw) -> str:
     """Order / resource / state text via a ``str()`` probe; ``""`` drops it.
 
     YAML numeric values (``groups_order: [2024, Media]``, a member
-    ``resources: [8080]``) load as int.  The ``_isa(g, str)`` gate on
+    ``resources: [8080]``) load as int. The ``_isa(g, str)`` gate on
     ``groups_order`` silently lost the numeric group's configured position,
     and the bare ``str()`` calls in ``filter_status_for_resources`` raised
-    CPython's int->str digit-cap ValueError on an over-cap hex leftover —
-    500ing the member GET /api/status this module exists to serve.  The
-    jobs._task_id rule: a renderable value coerces, an over-cap leftover
+    CPython's int->str digit-cap ValueError on an over-cap malformed hex —
+    500ing the member GET /api/status this module exists to serve. The
+    jobs._task_id rule: a renderable value coerces, an over-cap malformed
     drops only itself, bool never becomes ``"True"``.
     """
     if raw is None or _isa(raw, bool):
@@ -276,177 +158,19 @@ def _jsonable_key(k):
     return _utf8_text(k)
 
 
-def _jsonable(value, depth: int = 0):
-    """Coerce leftovers so Starlette's allow_nan=False encoder cannot 500.
-
-    ``int(inf)`` on a yaml ``1e999`` port was already isolated; the service
-    row still carried ``port: inf`` / ``ports: [inf]`` and YAML timestamps
-    in ``quick_links`` are ``datetime`` objects — both 500 GET /api/status.
-    A leftover ``\\ud800`` in a name or key still 500'd the same encoder
-    (``ensure_ascii=False`` then UTF-8) on GET /api/status and status peek.
-    A >4300-digit leftover int (YAML/plist hex/octal loads uncapped) still
-    passed through untouched: CPython's int->str digit limit then
-    ValueError'd ``json.dumps`` itself, 500ing GET /api/status,
-    GET /api/services and GET /api/services/{id}/detail.
-    Nested subclass bombs (bound ``items``/``decode``/``__iter__``/``__str__``
-    raising) still blew the probes themselves, so one poisoned collector row
-    500'd the same three routes — hence the unbound base-type calls below,
-    the modules5 convention.
-    """
-    if depth > 32:
-        return None
-    # Exact JSON types first.  ``type()`` reads the C-level type, never a
-    # ``__class__`` property, and an exact str / dict / list / tuple / int /
-    # float / bool has no method a leftover could override, so no bomb the
-    # guarded gates below exist for can sit in one; each branch answers what
-    # those gates answer for it.  A cache-hit GET /api/status re-scrubs the
-    # whole snapshot under ``_lock``, and a built snapshot is all exact
-    # types: the gates cost a try/isinstance per rank and ``_utf8_text`` two
-    # raised TypeErrors per string (about 7ms and 11k exceptions a hit on a
-    # 120-service snapshot).
-    kind = type(value)
-    if kind is str:
-        return value if value.isascii() else _utf8_text(value)
-    if kind is dict:
-        out = {}
-        for k, v in value.items():
-            if type(k) is not str or not k.isascii():
-                k = _jsonable_key(k)
-                if k is None:
-                    continue
-            out[k] = _jsonable(v, depth + 1)
-        return out
-    if kind is list or kind is tuple:
-        return [_jsonable(v, depth + 1) for v in value]
-    if kind is int and -_RENDERABLE_INT < value < _RENDERABLE_INT:
-        return value
-    if kind is float:
-        return value if math.isfinite(value) else None
-    if kind is bool:
-        return value
-    # _isa on every rank gate: a leftover whose ``__class__`` is a raising
-    # property — planted as (or nested in) the cached snapshot, a collector
-    # row or a config value — used to detonate the *first* isinstance below
-    # and 500 GET /api/status and GET /api/services.
-    if value is None:
-        return value
-    if _isa(value, bool):
-        # ``bool`` cannot be subclassed, so anything passing this gate that
-        # is not the exact type is a *lying* ``__class__`` impostor.  It
-        # used to be returned verbatim here — every other liar drops at its
-        # unbound base call, but the bool gate had nothing to call — and
-        # the C-level JSON encoder then refused it: a raw 500 on cache-hit
-        # and cold GET /api/status alike (and through resolve_value, which
-        # rightly passes a non-container non-str leaf untouched).
-        return value if type(value) is bool else None
-    if _isa(value, int):
-        if type(value) is not int:
-            try:
-                # Base coercion to an exact int: a subclass ``__str__``
-                # bomb used to blow the digit-cap probe below.
-                value = int.__index__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        try:
-            str(value)
-        except ValueError:
-            # Past CPython's int->str digit cap the encoder cannot render
-            # the number at all — same drop as its inf float sibling.
-            return None
-        return value
-    if _isa(value, float):
-        if type(value) is not float:
-            try:
-                # Base coercion to an exact float: a subclass ``__eq__``
-                # bomb used to blow the NaN/inf probes below.
-                value = float.__float__(value)
-            except _CONTROL_FLOW:
-                raise
-            except BaseException:
-                return None
-        if value != value or value in (float("inf"), float("-inf")):
-            return None
-        return value
-    if _isa(value, str):
-        return _utf8_text(value)
-    if _isa(value, (bytes, bytearray)):
-        try:
-            # The try is for a lying ``__class__`` (claims bytes, is not):
-            # the unbound decode TypeErrors and the impostor drops.
-            return _decode_bytes(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-    if _isa(value, dict):
-        out = {}
-        # Unbound base view: a dict subclass whose ``items()`` raises or
-        # yields non-pairs used to 500 the status/services routes.  The
-        # try is for a lying-``__class__`` dict impostor, which TypeErrors
-        # the unbound view itself.
-        try:
-            entries = dict.items(value)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-        for k, v in entries:
-            k = _jsonable_key(k)
-            if k is None:
-                continue
-            out[k] = _jsonable(v, depth + 1)
-        return out
-    if _isa(value, (list, tuple, set, frozenset)):
-        for base in (list, tuple, set, frozenset):
-            if _isa(value, base):
-                # Unbound base iteration: a subclass ``__iter__`` bomb
-                # cannot 500 and the real elements still survive.  The try
-                # is for a lying-``__class__`` impostor, which TypeErrors.
-                try:
-                    items = base.__iter__(value)
-                except _CONTROL_FLOW:
-                    raise
-                except BaseException:
-                    return None
-                return [_jsonable(v, depth + 1) for v in items]
-        return None
-    try:
-        iso = getattr(value, "isoformat", None)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # getattr's default only swallows AttributeError; a property or
-        # ``__getattr__`` bomb still raised out of the probe itself.
-        iso = None
-    if callable(iso):
-        try:
-            # isoformat() is usually a str; a leftover that returns inf
-            # used to skip the float sanitizer and 500 the encoder.
-            return _jsonable(iso(), depth + 1)
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            pass
-    try:
-        return _utf8_text(value)
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
+_jsonable = _safe.jsonable
 
 
 def _status_quick_links() -> list:
     # _cfg_value, not a bare ``cfg().get``: only the read itself sat in the
     # try, so a ``quick_links`` value whose ``__class__`` is a raising
-    # property detonated the isinstance gate below and 500'd a cold
-    # GET /api/status.
+    # property would fail on the isinstance gate below and would otherwise
+    # trigger HTTP 500 on a cold GET /api/status.
     raw = _cfg_value("quick_links")
     if not _isa(raw, list):
         return []
-    # YAML anchors can make a cyclic mapping. resolve_value is depth-capped
-    # so this no longer RecursionError's; still absorb any leftover raise.
+    # YAML anchors can make a cyclic mapping. resolve_value is depth-capped so
+    # this no longer RecursionError's; still absorb any malformed raise.
     try:
         links = resolve_value(raw)
     except _CONTROL_FLOW:
@@ -467,11 +191,7 @@ def shutdown_executor() -> None:
 
 
 def peek_status() -> dict | None:
-    """Last built status snapshot, or None. Does not trigger discovery.
-
-    Re-sanitizes: a leftover inf / bytes / ``\\ud800`` planted in the cache
-    used to 500 GET /api/status and the menubar's peek poll at encode time.
-    """
+    """Last built status snapshot, or None. Does not trigger discovery."""
     return cached_status()
 
 
@@ -550,9 +270,9 @@ def invalidate_status():
 
 def _adaptive_info() -> dict:
     now = time.time()
-    # _mapping_get / _cache_age throughout: a hash-shadowing key planted
-    # over ``compose`` / ``t`` / ``nginx``, or a clock bomb in the ``t``
-    # slot, used to detonate these bare subscripts and raise out of a cold
+    # _mapping_get / _cache_age throughout: a hash-shadowing key planted over
+    # ``compose`` / ``t`` / ``nginx``, or a clock bomb in the ``t`` slot, can
+    # otherwise detonate these bare subscripts and raise out of a cold
     # ``_build_status`` — a raw 500 on cold GET /api/status.
     with _lock:
         compose_hit = _mapping_get(_adaptive_cache, "compose")
@@ -597,8 +317,9 @@ def _adaptive_info() -> dict:
             nginx = []
         with _lock:
             if _status_generation == began:
-                # _cache_publish: a shadow key planted in the cache used to
-                # raise out of the insert compare after a successful scan.
+                # _cache_publish: a shadow key planted in the cache can
+                # otherwise raise out of the insert compare after a successful
+                # scan.
                 _cache_publish(_adaptive_cache, t=time.time(), compose=compose, nginx=nginx)
         return {"compose_projects": compose, "nginx_sites": nginx}
 
@@ -614,17 +335,17 @@ def _future_result(fut, fallback):
 
 
 def _rows(value) -> list:
-    # _isa: a collector answering a ``__class__``-property bomb used to
+    # _isa: a collector answering a ``__class__``-property bomb can otherwise
     # detonate this gate and 500 a cold GET /api/status.
     if type(value) is list:
         return value
     if not _isa(value, list):
         return []
-    # Copy through the unbound base iterator: a collector answering a
-    # *lying* ``__class__`` list impostor used to pass the gate above and
+    # Copy through the unbound base iterator: a collector answering a *lying*
+    # ``__class__`` list impostor can otherwise pass the gate above and
     # TypeError the ``+`` concatenation in ``_build_status``; a real list
-    # subclass with an ``__add__``/``__radd__``/``__iter__`` bomb detonated
-    # the same seam.  Either way the C-level call reads the real storage
+    # subclass with an ``__add__``/``__radd__``/``__iter__`` bomb would fail
+    # on the same seam. Either way the C-level call reads the real storage
     # (subclass rows survive) and a liar drops here, not on the route.
     try:
         return list(list.__iter__(value))
@@ -635,7 +356,9 @@ def _rows(value) -> list:
 
 
 def _container_pair(value):
-    """``discover_containers`` is ``(items, engine_up)``; a bare list used to unpack-500."""
+    """``discover_containers`` is ``(items, engine_up)``; a bare list can otherwise
+    unpack-500.
+    """
     try:
         if _isa(value, (tuple, list)) and len(value) == 2:
             items, up = value
@@ -666,9 +389,10 @@ def _remember_port(ports: set, value) -> None:
 def _build_status() -> dict:
     raw_settings = _cfg_value("settings")
     if _isa(raw_settings, dict):
-        # Plain-dict copy (C-level storage): a leftover ``settings`` map that
+        # Plain-dict copy (C-level storage): a malformed ``settings`` map that
         # is a dict subclass whose ``.get`` raises passed the isinstance gate
-        # and 500'd the very first read of a cold build.
+        # and would otherwise trigger HTTP 500 on the very first read of a
+        # cold build.
         try:
             raw_settings = dict(raw_settings)
         except _CONTROL_FLOW:
@@ -677,13 +401,13 @@ def _build_status() -> dict:
             raw_settings = {}
     else:
         raw_settings = {}
-    # _mapping_get, not the bound ``.get``: the plain-dict copy above keeps
-    # a leftover hash-shadowing key (str subclass, same hash as
-    # ``adaptive``, raising ``__eq__``), and the C-level probe then ran the
-    # stored bomb's compare — a raw 500 on the very first read of a cold
-    # GET /api/status.  The shadowed flag degrades to its default alone.
+    # _mapping_get, not the bound ``.get``: the plain-dict copy above keeps a
+    # malformed hash-shadowing key (str subclass, same hash as ``adaptive``,
+    # raising ``__eq__``), and the C-level probe then ran the stored bomb's
+    # compare — a raw 500 on the very first read of a cold GET /api/status.
+    # The shadowed flag degrades to its default alone.
     adaptive_on = _mapping_get(raw_settings, "adaptive", True)
-    # Guarded truthiness: a leftover ``adaptive`` value whose ``__bool__``
+    # Guarded truthiness: a malformed ``adaptive`` value whose ``__bool__``
     # raises must not 500 the cold build; junk reads as "off" (the
     # jobs._truthy fail-closed rule).
     try:
@@ -699,31 +423,31 @@ def _build_status() -> dict:
     f_v = _pool.submit(discover_vms)
     f_s = _pool.submit(collect_system)
     f_sc = _pool.submit(collect_scripts)
-    launchd = _rows(_future_result(f_l, []))
     if apple:
         inventory = _future_result(f_d, None)
         containers, engine_up = [], inventory is not None
     else:
         containers, engine_up = _container_pair(_future_result(f_d, ([], False)))
-    vms = _rows(_future_result(f_v, []))
-    system = _future_result(f_s, {})
-    system = system if _isa(system, dict) else {}
-    scripts = _rows(_future_result(f_sc, []))
     try:
         apps = collect_apps(engine_up)
     except _CONTROL_FLOW:
         raise
     except BaseException:
         apps = []
+    launchd = _rows(_future_result(f_l, []))
+    vms = _rows(_future_result(f_v, []))
+    system = _future_result(f_s, {})
+    system = system if _isa(system, dict) else {}
+    scripts = _rows(_future_result(f_sc, []))
     services = _rows(apps) + scripts + launchd + containers + vms
-    # Scrub each collector row up front, not only in the final payload
-    # sweep: one poisoned row (a dict-subclass ``.get``/``items`` bomb, an
-    # iterbomb ports list, a ``__str__``-bomb int port, a hash-bomb str id
-    # hitting the known-names set, a ``__bool__``-bomb port, an ``__eq__``
-    # bomb state in the problems filter) used to raise out of the scans
-    # below and 500 a cold GET /api/status and GET /api/services.  The
-    # hardened ``_jsonable`` reads through unbound base-type calls, so the
-    # bomb costs only its own junk fields and the row's real data survives.
+    # Scrub each collector row up front, not only in the final payload sweep:
+    # one poisoned row (a dict-subclass ``.get``/``items`` bomb, an iterbomb
+    # ports list, a ``__str__``-bomb int port, a hash-bomb str id hitting the
+    # known-names set, a ``__bool__``-bomb port, an ``__eq__`` bomb state in
+    # the problems filter) can otherwise raise out of the scans below and 500
+    # a cold GET /api/status and GET /api/services. The hardened ``_jsonable``
+    # reads through unbound base-type calls, so the bomb costs only its own
+    # junk fields and the row's real data survives.
     services = [_jsonable(s) for s in services]
 
     if apple:
@@ -779,10 +503,10 @@ def _build_status() -> dict:
                 _remember_port(known_ports, p)
             detail = s.get("detail")
             if _isa(detail, str):
-                for m in re.finditer(r":(\d{2,5})\b", detail):
+                for m in _PORT_RE.finditer(detail):
                     known_ports.add(int(m.group(1)))
-        # Collectors are isolated above; this scan sat outside that and
-        # 500'd a cold /api/status when lsof raised.
+        # Collectors are isolated above; this scan sat outside that and would
+        # otherwise trigger HTTP 500 on a cold /api/status when lsof raised.
         try:
             orphans = discover_orphan_listeners(known_ports, known_names)
         except _CONTROL_FLOW:
@@ -790,13 +514,13 @@ def _build_status() -> dict:
         except BaseException:
             orphans = []
         # _rows, not a bare ``isinstance`` + ``list.__iter__``: a scan
-        # answering a ``__class__``-property bomb detonated the isinstance
+        # answering a ``__class__``-property bomb would fail on the isinstance
         # itself, and a lying-``__class__`` list impostor passed it and
-        # TypeError'd the unbound iterator — each a raw 500 on a cold
-        # GET /api/status, one line past the try that guards the call.
-        # Same per-row scrub as the collector rows above; ``list.extend``
-        # of a list subclass falls back to its (bombable) ``__iter__``,
-        # which _rows has already neutralized.
+        # TypeError'd the unbound iterator — each a raw 500 on a cold GET
+        # /api/status, one line past the try that guards the call. Same
+        # per-row scrub as the collector rows above; ``list.extend`` of a list
+        # subclass falls back to its (bombable) ``__iter__``, which _rows has
+        # already neutralized.
         services.extend(_jsonable(o) for o in _rows(orphans))
 
     # Defensive counts: always include core keys; unknown states get their own bucket.
@@ -814,12 +538,7 @@ def _build_status() -> dict:
             counts[st] = 0
         counts[st] += 1
     raw_order = _cfg_value("groups_order")
-    # Names via the str() probe.  ``_as_config`` leaves this list unfiltered
-    # (it is not a list of mappings); a nested dict used to TypeError on
-    # ``g in groups``, and the old ``_isa(g, str)`` gate silently lost
-    # a numeric YAML group name's configured position.  _isa + unbound
-    # iteration: a ``__class__``-property bomb (or a lying-``__class__``
-    # list impostor) as the order value must not 500 the cold build.
+    # Names via the str() probe.
     if _isa(raw_order, list):
         try:
             raw_names = list.__iter__(raw_order)
@@ -899,7 +618,8 @@ def member_service_summary(service: dict) -> dict:
         if key in _MEMBER_SERVICE_FIELDS
     }
     raw_actions = service.get("actions")
-    # ``set(actions)`` TypeError'd a nested mapping and 500'd member /api/status.
+    # ``set(actions)`` TypeError'd a nested mapping and would otherwise
+    # trigger HTTP 500 on member /api/status.
     actions = {
         action for action in raw_actions if _isa(action, str)
     } if _isa(raw_actions, list) else set()
@@ -922,8 +642,9 @@ def filter_status_for_resources(status: dict, resources: list[str]) -> dict:
     if not _isa(resources, (list, tuple, set, frozenset)):
         resources = []
     # _name_text, not bare str(): an over-cap hex-YAML resource id raised the
-    # digit-cap ValueError here and 500'd the member GET /api/status; a
-    # numeric YAML id still coerces and matches its row.
+    # digit-cap ValueError here and would otherwise trigger HTTP 500 on the
+    # member GET /api/status; a numeric YAML id still coerces and matches its
+    # row.
     allowed = {
         text for text in (_name_text(resource) for resource in resources)
         if text.strip()
@@ -951,7 +672,8 @@ def filter_status_for_resources(status: dict, resources: list[str]) -> dict:
 
     counts = {"ok": 0, "warn": 0, "down": 0, "stopped": 0, "unknown": 0}
     for service in services:
-        # _name_text: a planted over-cap int state used to ValueError here.
+        # _name_text: a planted over-cap int state can otherwise ValueError
+        # here.
         state = _name_text(service.get("state") or "unknown") or "unknown"
         counts[state] = counts.get(state, 0) + 1
 
@@ -981,16 +703,11 @@ def cached_status() -> dict | None:
 
     Does not trigger discovery. ``/api/health`` uses this so a liveness probe
     cannot become a 5-way host scan.
-
-    Re-sanitizes: a leftover inf / ``\\ud800`` planted in the cache used to
-    500 GET /api/health (``st.get("counts")`` AttributeError'd a scalar
-    leftover; leftover inf ``engine_up`` / ``\\ud800`` count keys 500'd
-    the encoder).
     """
     with _lock:
-        # _mapping_get: a hash-shadowing key planted over ``v`` used to
-        # detonate this bare subscript and 500 GET /api/health — the one
-        # cache poisoning the _jsonable re-sanitize below could never reach.
+        # _mapping_get: a hash-shadowing key planted over ``v`` can otherwise
+        # detonate this bare subscript and 500 GET /api/health — the one cache
+        # poisoning the _jsonable re-sanitize below could never reach.
         hit = _mapping_get(_status_cache, "v")
     if hit is None:
         return None
@@ -999,30 +716,31 @@ def cached_status() -> dict | None:
 
 
 def full_status(force=False):
-    """Return aggregated status. Cached for _STATUS_TTL; single-flight refresh.
-
-    _mapping_get / _cache_age on every cache touch: a leftover
-    hash-shadowing key planted over ``v`` / ``t`` used to detonate the bare
-    subscripts here (the C-level probe runs the stored bomb's ``__eq__``),
-    and a clock bomb in the ``t`` slot blew the bare age arithmetic — each
-    a raw 500 on every GET /api/status, cache hit and cold build alike.
-    An unreadable cache reads as a miss and rebuilds; the final write
-    falls back to clear+rewrite, which never compares keys.
-    """
+    """Return aggregated status. Cached for _STATUS_TTL; single-flight refresh."""
     now = time.time()
     with _lock:
         hit = _mapping_get(_status_cache, "v")
-        if not force and hit is not None and _cache_age(now, _mapping_get(_status_cache, "t")) < _status_ttl():
-            return _stamp_locale(hit)
+        fresh = (
+            not force
+            and hit is not None
+            and _cache_age(now, _mapping_get(_status_cache, "t")) < _status_ttl()
+        )
+    if fresh:
+        return _stamp_locale(hit)
 
     with _refresh_lock:
         # Double-check after acquiring single-flight lock
         now = time.time()
         with _lock:
             hit = _mapping_get(_status_cache, "v")
-            if not force and hit is not None and _cache_age(now, _mapping_get(_status_cache, "t")) < _status_ttl():
-                return _stamp_locale(hit)
+            fresh = (
+                not force
+                and hit is not None
+                and _cache_age(now, _mapping_get(_status_cache, "t")) < _status_ttl()
+            )
             began = _status_generation
+        if fresh:
+            return _stamp_locale(hit)
         try:
             v = _build_status()
         except _CONTROL_FLOW:
@@ -1038,29 +756,33 @@ def full_status(force=False):
             if _status_generation == began:
                 _cache_publish(_status_cache, t=time.time(), v=v)
         # Returned either way: this caller asked before the invalidate landed.
-        return _stamp_locale(v)
+        return (
+            _stamp_locale(v, _already_clean=True)
+            if _stamp_locale is _ORIG_STAMP_LOCALE
+            else _stamp_locale(v)
+        )
 
 
-def _stamp_locale(status: dict) -> dict:
+def _stamp_locale(status: dict, *, _already_clean: bool = False) -> dict:
     """Keep ``locale`` current even when the discovery snapshot is cached.
 
     Changing the panel language must not wait for the 35s status TTL: the
     menu-bar client polls /api/status and rebuilds when this field moves.
-    Re-sanitizes so a leftover ``\\ud800`` planted in the peek cache cannot
+    Re-sanitizes so a malformed ``\\ud800`` planted in the peek cache cannot
     500 the encoder on a cache hit.
     """
-    # _isa: a leftover planted as the whole cached snapshot whose
-    # ``__class__`` is a raising property used to detonate this gate itself
-    # and 500 every cache-hit GET /api/status before any scrub ran.
+    # _isa: a malformed planted as the whole cached snapshot whose
+    # ``__class__`` is a raising property can otherwise detonate this gate
+    # itself and 500 every cache-hit GET /api/status before any scrub ran.
     if not _isa(status, dict):
-        return _jsonable(status)
+        return status if _already_clean else _jsonable(status)
     if type(status) is not dict:
-        # Plain-dict copy first (C-level storage): a leftover cached snapshot
-        # that is a dict *subclass* whose ``.get``/``__setitem__`` raises used
-        # to 500 every cache-hit ``full_status`` — GET /api/status and
-        # POST /api/alerts/check alike — before ``_jsonable``'s unbound walk
-        # ever ran.  A subclass whose copy itself raises is junk: degrade to
-        # the empty snapshot rather than the route.
+        # Plain-dict copy first (C-level storage): a malformed cached snapshot
+        # that is a dict *subclass* whose ``.get``/``__setitem__`` raises can
+        # otherwise trigger HTTP 500 every cache-hit ``full_status`` — GET
+        # /api/status and POST /api/alerts/check alike — before
+        # ``_jsonable``'s unbound walk ever ran. A subclass whose copy itself
+        # raises is junk: degrade to the empty snapshot rather than the route.
         try:
             status = dict(status)
         except _CONTROL_FLOW:
@@ -1076,16 +798,16 @@ def _stamp_locale(status: dict) -> dict:
         if type(loc) is not str or not loc:
             loc = "zh-CN"
     if type(loc) is not str:
-        # A patched/odd panel_locale can answer a str-subclass whose
-        # reflected ``__ne__`` bomb detonated the compare below; launder
-        # to an exact str so neither the compare nor the write can ask it.
+        # A patched/odd panel_locale can answer a str-subclass whose reflected
+        # ``__ne__`` bomb would fail on the compare below; launder to an exact
+        # str so neither the compare nor the write can ask it.
         loc = _utf8_text(loc) or "zh-CN"
-    # _mapping_get, not the bound ``.get``: a leftover hash-shadowing
+    # _mapping_get, not the bound ``.get``: a malformed hash-shadowing
     # ``locale`` key planted in the cached snapshot ran the stored bomb's
-    # ``__eq__`` inside the C-level probe — a raw 500 on every cache-hit
-    # GET /api/status, one seam ahead of every scrub.
+    # ``__eq__`` inside the C-level probe — a raw 500 on every cache-hit GET
+    # /api/status, one seam ahead of every scrub.
     current = _mapping_get(status, "locale")
-    # Type-gated compare: a leftover planted in the cache whose ``__ne__``
+    # Type-gated compare: a malformed planted in the cache whose ``__ne__``
     # raises must restamp and scrub, not 500 the cache-hit path.
     if type(current) is not str or current != loc:
         try:
@@ -1100,4 +822,7 @@ def _stamp_locale(status: dict) -> dict:
             if _isa(cleaned, dict):
                 cleaned["locale"] = loc
             return cleaned
-    return _jsonable(status)
+    return status if _already_clean else _jsonable(status)
+
+
+_ORIG_STAMP_LOCALE = _stamp_locale

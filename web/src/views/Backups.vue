@@ -172,8 +172,7 @@
          under it instead of being replaced wholesale (the LoadFailure
          contract — same as Containers and the Users accounts table).  Only a
          failed *first* load, with nothing fetched yet, renders the banner
-         alone — a header-only table under it used to look like an empty
-         backup listing, on the page where "not listed" reads as "gone". -->
+         alone rather than showing an empty header-only table. -->
     <LoadFailure v-if="loadError" :detail="loadError" :retry="refresh" :busy="busy" />
     <SkeletonLoader v-if="!loaded && !loadError" :cols="4" :rows="5" />
     <div v-else-if="!loadError || asArray(backups).length" class="table-wrap backups-artefacts">
@@ -266,7 +265,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   backupConfigs,
   backupImmich,
@@ -290,7 +289,7 @@ const ScheduleJobForm = defineAsyncComponent(() => import('../components/Schedul
 
 const toast = inject('toast')
 const { t } = injectI18n()
-const backups = ref([])
+const backups = shallowRef([])
 const root = ref('')
 const busy = ref(false)
 const msg = ref('')
@@ -328,13 +327,13 @@ const pgLabel = computed(() => {
 })
 
 // Scheduled backup tasks (rsync + stack) ride on the panel scheduler.
-const jobs = ref([])
+const jobs = shallowRef([])
 const jobsLoaded = ref(false)
 const jobsError = ref('')
 const rsyncBinary = ref(null)
 const jobEditor = ref(null)          // { type, job|null }
 const previewFor = ref(null)
-const preview = ref(null)
+const preview = shallowRef(null)
 const previewBusy = ref(false)
 const previewError = ref('')
 const jobPanel = ref(null)
@@ -415,10 +414,8 @@ async function loadJobs(manual = false) {
     if (generation !== jobsGeneration || !pageAlive) return
     jobsError.value = finiteText(e.message || String(e), '')
     jobsPollFailures += 1
-    // The 7s running-job loop calls this without arguments: with the panel
-    // down mid-backup it used to re-toast the same failure every tick.  The
-    // on-screen jobsError banner carries the state; only the retry button
-    // (whose click event lands in `manual`) still toasts.
+    // Background 7s poll stays silent (jobsError carries the state); only manual
+    // retry clicks toast.
     if (manual) toast('❌ ' + finiteText(e.message))
   } finally {
     if (generation === jobsGeneration) jobsLoaded.value = true

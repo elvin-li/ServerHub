@@ -656,7 +656,6 @@ button.primary.loading::after { color: #fff; }
   object-fit: cover;
   box-shadow: 0 0 0 1px rgba(255,255,255,.08);
 }
-.brand-ver { font-size: 10px; opacity: .5; font-weight: 500; letter-spacing: .3px; }
 
 /* Hamburger menu button — hidden on desktop */
 .hamburger {
@@ -842,7 +841,6 @@ button.primary.loading::after { color: #fff; }
 
 /* tiles / cards — Unraid flat style */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 10px; }
-.sys { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .dash-grid {
   display: grid;
   grid-template-columns: repeat(12, 1fr);
@@ -1050,8 +1048,7 @@ button.primary.loading::after { color: #fff; }
     color: var(--sub);
     word-break: break-word;
   }
-  /* Action clusters were the leftover page-stretcher after columns dropped:
-     eight nowrap tiny buttons still force a 560px-wide table. */
+  /* Prevent eight nowrap tiny action buttons from forcing wide dense tables. */
   table.dense .ops,
   table.dense .actions,
   table.dense .actions-cell {
@@ -1237,9 +1234,7 @@ table.dense tbody tr:has(> td.empty-row):hover {
 }
 .badge.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok-text); }
 .badge.down { background: color-mix(in srgb, var(--down) 12%, transparent); color: var(--down-text); }
-/* The literal amber-700 this used to carry was the first place the status
-   colours had to be darkened for 10px text; --warn-text does it per theme, so
-   the badge no longer reads as brown on the dark palettes. */
+/* --warn-text preserves readable contrast across light and dark palettes. */
 .badge.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn-text); }
 /* The literal #777 was 3.85:1 on its own tint in the light themes and 2.57:1 in
    the dark ones, where it is a dark grey on a dark grey. */
@@ -1410,6 +1405,7 @@ table.dense tbody tr:has(> td.empty-row):hover {
   border: 1px solid var(--line); border-radius: 10px; padding: 18px;
   /* y: auto so a tall form scrolls instead of being clipped on a short screen */
   display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto;
+  contain: layout style;
   box-shadow: 0 12px 40px rgba(0,0,0,.25);
   animation: slideUp .2s ease;
 }
@@ -1422,6 +1418,7 @@ table.dense tbody tr:has(> td.empty-row):hover {
 .drawer {
   width: min(580px, 100%); height: 100%; background: var(--card);
   border-left: 1px solid var(--line); padding: 18px; display: flex; flex-direction: column;
+  contain: layout style;
   box-shadow: -6px 0 24px rgba(0,0,0,.12);
   animation: slideIn .2s ease;
 }
@@ -1450,8 +1447,8 @@ input:focus-visible, select:focus-visible { outline: none; }
    edge reads as a system-blue strip. Always-off outline on the shell, then
    focus suppress including .topchrome / .top-nav / the full-viewport overlay.
    Closed-drawer descendants (.top-nav[inert] *) too: inert keeps them out of
-   the tab order, but a leftover ring can still paint at the untransformed
-   origin. Keep global :focus-visible on real controls. */
+   tab order and prevents stray focus rings at the untransformed origin. Keep
+   global :focus-visible on real controls. */
 html, body, #app, .layout, .main,
 .topchrome, .topchrome-inner, .subchrome, .top-nav,
 .nav-overlay {
@@ -1567,9 +1564,8 @@ img[loading="lazy"][complete] {
    Five views had a byte-identical copy of this under five different names
    (.run-form, .form-grid-m, .form-n, .form-m, .form-grid-p) — same display,
    same gap, same uppercase label treatment, same mobile collapse — differing
-   only in how wide the label column is. That is why "make the forms a little
-   tighter" used to be a five-file edit, and why one of them (Network) drifted
-   into leaving its selects at intrinsic width while the rest were full-bleed.
+   only in how wide the label column is. Shared classes eliminate cross-file
+   duplication across views (Network, Containers, Terminal, Pool).
 
    The label column is a knob rather than a fixed value so each page keeps the
    width it has today: set --field-label-w in the view's scoped block.
@@ -1605,34 +1601,32 @@ img[loading="lazy"][complete] {
   .field-grid label { margin-bottom: calc(var(--sp-2) * -1); }
 }
 
-/* Unraid info banner */
-.info-banner {
-  background: color-mix(in srgb, var(--accent) 6%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius);
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  font-size: 12px;
-  color: var(--sub);
-  line-height: 1.55;
+/* Shared small helper/layout utilities used across modals, drawers, and views */
+.hint { margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 1.55; }
+.sub-line { font-size: 11px; color: var(--sub); margin-top: 2px; line-height: 1.35; }
+.install-log {
+  margin-top: 12px; max-height: 220px; overflow: auto; font-size: 12px; line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word; color: var(--txt);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px;
 }
-
-/* Unraid-style summary strip */
-.summary-strip {
-  display: flex; flex-wrap: wrap; gap: 16px;
-  padding: 10px 0;
-  font-size: 12px;
+.notes {
+  font-size: 12px; color: var(--txt);
+  background: color-mix(in srgb, var(--warn) 12%, var(--card));
+  border-left: 3px solid var(--warn); padding: 8px 10px; margin: 0 0 10px;
+  white-space: pre-wrap; line-height: 1.5; word-break: break-word;
 }
-.summary-strip .item {
-  display: flex; align-items: center; gap: 6px;
+.drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
+.drawer-title { margin: 0; font-size: 18px; font-weight: 700; }
+.drawer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.twofa-qr {
+  width: 190px; max-width: 100%; aspect-ratio: 1; margin: 10px 0;
+  padding: 8px; background: #fff; border-radius: 8px; border: 1px solid var(--line);
 }
-.summary-strip .item .label { color: var(--sub); font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: .3px; }
-.summary-strip .item .value { font-weight: 700; }
-
-/* Smooth page transitions */
-.fade-enter-active, .fade-leave-active { transition: opacity .2s ease; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
+.twofa-qr svg { display: block; width: 100%; height: 100%; }
+.twofa-recovery-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px; margin-top: 8px;
+}
 
 /* Scrollbar styling (webkit) */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
@@ -1688,18 +1682,6 @@ img[loading="lazy"][complete] {
   -webkit-mask: var(--icon-inbox) center / contain no-repeat;
   mask: var(--icon-inbox) center / contain no-repeat;
 }
-.placeholder .retry-btn {
-  margin-top: 4px;
-  padding: 6px 16px;
-  font-size: 12px;
-}
-
-/* Loading pulse animation */
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .5; }
-}
-.loading-pulse { animation: pulse 1.5s ease-in-out infinite; }
 
 /* Route progress bar (NProgress-style) */
 #route-progress {
@@ -1974,8 +1956,8 @@ img[loading="lazy"][complete] {
 .skeleton-title { height: 18px; width: 60%; margin-bottom: 12px; }
 .skeleton-card { height: 120px; }
 
-/* Unraid-style card hover for service/app cards */
-.card, .stat {
+/* Card surface hover for service/app cards */
+.card {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -1986,8 +1968,6 @@ img[loading="lazy"][complete] {
   transition: border-color .15s, box-shadow .15s, transform .1s;
 }
 .card:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
-.stat .k { font-size: 10px; color: var(--sub); text-transform: uppercase; letter-spacing: .4px; }
-.stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; }
 
 /* Visible only on the phone layout. Pair with .col-hide-m so a dropped
    table column still appears under the primary cell. */
@@ -1996,9 +1976,7 @@ img[loading="lazy"][complete] {
 }
 
 /* Visually hidden but still announced — table captions, live-region status text.
-   Global because it is a utility, not a page style: it was previously copied
-   verbatim into Pool.vue and Settings.vue, and a third page needing it would
-   have copied it again. */
+   Global utility shared across pages instead of duplicating per view. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -2219,12 +2197,6 @@ img[loading="lazy"][complete] {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-[data-theme="macos"] .stat,
-[data-theme="macos-dark"] .stat {
-  background: var(--card);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
 [data-theme="macos"] .main,
 [data-theme="macos-dark"] .main {
   backdrop-filter: none;
@@ -2232,10 +2204,8 @@ img[loading="lazy"][complete] {
 }
 [data-theme="macos"] .dash-grid,
 [data-theme="macos"] .grid,
-[data-theme="macos"] .sys,
 [data-theme="macos-dark"] .dash-grid,
-[data-theme="macos-dark"] .grid,
-[data-theme="macos-dark"] .sys {
+[data-theme="macos-dark"] .grid {
   gap: 8px;
 }
 [data-theme="macos"] .section-title,

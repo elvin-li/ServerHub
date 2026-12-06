@@ -4,21 +4,8 @@ import {
 } from './lib/chunkRecovery'
 import { applyAuthStatus, MEMBER_ROUTE_NAMES } from './lib/authState'
 
-// Every page, including the two entry points, is an on-demand chunk.
-//
-// Dashboard used to be imported eagerly on the reasoning that the landing page
-// should not wait for a second request. That held when it was small; it has since
-// grown to 64 KB of source and, because LineChart and StackBar are used nowhere
-// else, it dragged those in too — 27% of the first-paint bundle. Everyone paid
-// for it: a deep link to /containers downloaded the whole dashboard, and an
-// unauthenticated visitor was sent to /login and downloaded it anyway.
-//
-// Login was eager for the same reason and has the mirror-image problem: an
-// authenticated visitor never renders it.
-//
-// The round trip that eagerness was avoiding is given back by warmLandingChunk(),
-// which starts the fetch for whichever of the two this URL will actually use,
-// concurrently with bootstrap's dictionary load and the auth-status probe.
+// Every page, including Dashboard and Login, loads on demand. warmLandingChunk()
+// prefetches whichever entry page the current auth state needs alongside boot.
 const Dashboard = () => import('./views/Dashboard.vue')
 const Login = () => import('./views/Login.vue')
 const MainArray = () => import('./views/MainArray.vue')

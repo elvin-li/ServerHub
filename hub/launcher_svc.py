@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import plistlib
-import re
 import shlex
 import subprocess
 import tempfile
@@ -19,10 +18,10 @@ from hub.errors import soft_fail
 from hub.launchd_cache import invalidate_launchd
 from hub.paths import BASE, user_home
 from hub.util import LazyPool, reap_async, sh, utf8_env
+from hub import _safe
 
 _pool = LazyPool(4, "hub-launcher")
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
-_ADDR_REPR_RE = re.compile(r" at 0x[0-9a-fA-F]+>")
 
 
 def shutdown_executor() -> None:
@@ -56,7 +55,7 @@ LEGACY_MENUBAR_ALTERNATES = (
 
 
 def _default_app_candidates() -> tuple[Path, ...]:
-    """User Applications fallback.  ``Path.home()`` leftover must not 500 import."""
+    """User Applications fallback. ``Path.home()`` stale must not 500 import."""
     home = user_home()
     extra = () if home is None else (home / "Applications" / "ServerHub.app",)
     return (Path("/Applications/ServerHub.app"),) + extra
@@ -66,25 +65,13 @@ APP_CANDIDATES = _default_app_candidates()
 _UNRESOLVED_APP_PATH = object()
 
 
-def _is_file(path: Path) -> bool:
-    try:
-        return path.is_file()
-    except OSError:
-        return False
+_is_file = _safe.safe_is_file
 
 
-def _is_dir(path: Path) -> bool:
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+_is_dir = _safe.safe_is_dir
 
 
-def _exists(path: Path) -> bool:
-    try:
-        return path.exists()
-    except OSError:
-        return False
+_exists = _safe.safe_exists
 
 
 def _resolve(primary_path: Path, primary: str, alternates: tuple[str, ...]) -> tuple[Path, str]:
@@ -120,50 +107,7 @@ def resolve_legacy_menubar() -> tuple[Path, str]:
     )
 
 
-def _as_text(value) -> str:
-    if value is None:
-        return ""
-    for base in (bytes, bytearray):
-        try:
-            return base.decode(value, "utf-8", "replace")
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-    try:
-        return str.encode(str.__str__(value), "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        pass
-    try:
-        cls = type(value)
-        if cls.__str__ is object.__str__ and cls.__repr__ is object.__repr__:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str(value)
-    except RecursionError:
-        try:
-            return type(value).__name__
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            return ""
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    try:
-        text = str.encode(text, "utf-8", "replace").decode("utf-8")
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
-    return "" if _ADDR_REPR_RE.search(text) else text
+_as_text = _safe.as_text
 
 
 def _job_state(label: str) -> str | None:
@@ -412,7 +356,8 @@ def schedule_panel_action(action: Literal["restart", "stop"]) -> dict:
         )
         reap_async(proc)
     except (OSError, ValueError, TypeError) as exc:
-        # Leftover ``\\ud800`` in the launchctl label UnicodeEncodeError'd Popen
-        # (ValueError, not OSError) and 500'd POST /api/launcher/panel.
+        # Malformed ``\\ud800`` in the launchctl label UnicodeEncodeError'd
+        # Popen (ValueError, not OSError) and would otherwise trigger HTTP 500
+        # on POST /api/launcher/panel.
         return {"ok": False, "message": _as_text(exc) or "spawn failed"}
     return {"ok": True, "message": f"panel {action} scheduled"}
