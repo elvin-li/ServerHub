@@ -1,4 +1,4 @@
-# ServerHub v3.9.5
+# ServerHub v4.0.0
 
 **English** | [简体中文](README.zh-CN.md)
 
