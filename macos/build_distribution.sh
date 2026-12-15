@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-VERSION="4.0.0"
+VERSION="4.1.0"
 ARCH="arm64"
 DMG_NAME="ServerHub-${VERSION}-arm64-test.dmg"
 PYTHON_VERSION="3.12.13"
@@ -300,7 +300,7 @@ fi
 
 INSTALL_TEXT="$WORK/INSTALL.txt"
 cat > "$INSTALL_TEXT" <<'TXT'
-ServerHub 4.0.0 Apple Silicon 测试版 / Test Build
+ServerHub 4.1.0 Apple Silicon 测试版 / Test Build
 
 要求 / Requirements: Apple Silicon Mac, macOS 13 or newer.
 安装 / Install: 将 ServerHub.app 拖入 Applications，然后启动。
