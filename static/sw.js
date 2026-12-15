@@ -1,12 +1,11 @@
 // ServerHub Service Worker — offline-first app shell caching
 // Vite replaces the placeholder with a stable fingerprint of the build output.
-const CACHE_NAME = 'serverhub-2967cdf72f39f7f8'
+const CACHE_NAME = 'serverhub-401c5694cb71269e'
 // Vite replaces the placeholder with the first-paint assets (entry + vendor
 // chunks and CSS) of the build output.
-const PRECACHE_ASSETS = ["/assets/en-BTv1lj-M.js","/assets/index-CP6tx7lZ.js","/assets/index-CXKBhHMP.css","/assets/vendor-B-IrQhQc.js"]
+const PRECACHE_ASSETS = ["/assets/index-1fKUNxt1.css","/assets/index-DOZkHdoa.js","/assets/vendor-BQqu6xfa.js"]
 const SHELL_ASSETS = [
   '/',
-  '/index.html',
   '/logo.svg',
   '/favicon.svg',
   '/site.webmanifest',
@@ -68,7 +67,7 @@ self.addEventListener('fetch', (event) => {
       try {
         const response = await fetch(request, { signal: controller.signal })
         if (response && response.ok) {
-          cacheIfOk(request, response)
+          cacheIfOk('/', response)
           return response
         }
         // A gateway that is up while the panel behind it is restarting answers
@@ -76,11 +75,9 @@ self.addEventListener('fetch', (event) => {
         // below never sees it. Returning it showed the operator raw nginx
         // output during the restarts the panel performs on itself. The cached
         // shell boots instead and the SPA shows its own reconnect state.
-        const stale = (await caches.match(request)) || (await caches.match('/'))
-        return (stale && stale.ok) ? stale : response
+        const shell = await caches.match('/')
+        return (shell && shell.ok) ? shell : response
       } catch {
-        const cached = await caches.match(request)
-        if (cached && cached.ok) return cached
         const shell = await caches.match('/')
         return (shell && shell.ok) ? shell : undefined
       } finally {

@@ -1160,20 +1160,23 @@ def _execute(job: dict, trigger: str) -> dict:
     # journalled.
     job_type = _mapping_get(job, "type")
     started = time.time()
+    skipped_entry = None
     with _running_guard:
         # _running_has / _add_running, not bare set ops: a malformed bomb
         # member (or a subclass table) can otherwise raise here — before the
         # try below — and break the "never raises" contract.
         if _running_has(jid):
-            entry = {
+            skipped_entry = {
                 "ts": _epoch_int(started), "end": _epoch_int(started), "job": jid,
                 "name": _job_label(job, jid), "type": job_type,
                 "trigger": trigger, "status": "skipped", "rc": None,
                 "tail": "previous run still in progress", "duration": 0,
             }
-            _record_run(entry)
-            return entry
-        _add_running(jid)
+        else:
+            _add_running(jid)
+    if skipped_entry is not None:
+        _record_run(skipped_entry)
+        return skipped_entry
     log: list[str] = []
     rc: int | None = -1
     try:

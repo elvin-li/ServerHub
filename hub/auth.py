@@ -56,6 +56,10 @@ _LOGIN_WINDOW = 300.0
 #: any household's device count, so the sweep is only ever paid for by a
 #: caller minting buckets rather than by one using the panel.
 _LOGIN_SWEEP_AT = 512
+_LOGIN_MAX_BUCKETS = 4096
+_LOGIN_SWEEP_INTERVAL = 30.0
+_last_login_sweep = 0.0
+_last_login_sweep_len = 0
 
 
 _isinst = _safe.safe_isinstance
@@ -454,7 +458,7 @@ ROLE_MEMBER = "member"
 ROLES = (ROLE_ADMIN, ROLE_MEMBER)
 
 
-def accounts() -> dict[str, dict]:
+def accounts(*, _auth: dict | None = None) -> dict[str, dict]:
     """Every configured account, keyed by username.
 
     The legacy shape stored one ``username``/``password_hash`` pair directly on
@@ -473,7 +477,7 @@ def accounts() -> dict[str, dict]:
     consumer (account/role_of/allowed_resources/verify_session) at once; the
     hand-written entry simply stops resolving, which is fail-closed.
     """
-    a = _auth_cfg()
+    a = _auth_cfg() if _auth is None else _auth
     out: dict[str, dict] = {}
 
     # _pick, not ``or``: a malformed value whose ``__bool__`` raises can
@@ -818,9 +822,16 @@ def is_direct_loopback(request: Request | None) -> bool:
     return True
 
 
+_trusted_proxy_cache: tuple[str, tuple[ipaddress._BaseNetwork, ...]] | None = None
+
+
 def trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     """CIDRs whose TCP peers may supply a forwarded client address."""
+    global _trusted_proxy_cache
     raw = os.environ.get("SERVERHUB_TRUSTED_PROXIES") or _DEFAULT_TRUSTED_PROXIES
+    cached = _trusted_proxy_cache
+    if cached is not None and cached[0] == raw:
+        return cached[1]
     nets: list[ipaddress._BaseNetwork] = []
     for part in raw.split(","):
         part = part.strip()
@@ -830,7 +841,9 @@ def trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
             nets.append(ipaddress.ip_network(part, strict=False))
         except ValueError:
             continue
-    return tuple(nets)
+    out = tuple(nets)
+    _trusted_proxy_cache = (raw, out)
+    return out
 
 
 def _addr_in_trusted_proxy(addr) -> bool:
@@ -1451,14 +1464,15 @@ def _secret() -> bytes:
     return value
 
 
-def _session_epoch(username: str) -> int:
+def _session_epoch(username: str, *, _auth: dict | None = None) -> int:
     """Per-account logout counter.  Bumping it invalidates that account's
     outstanding tokens without a server-side session store.
     """
     # _isinst: a ``__class__``-property bomb planted as the whole
     # session_epochs mapping can otherwise raise out of the bare isinstance
     # here.
-    epochs = _auth_cfg().get("session_epochs")
+    cfg_auth = _auth_cfg() if _auth is None else _auth
+    epochs = cfg_auth.get("session_epochs")
     if not _isinst(epochs, dict):
         return 0
     target = str(username)
@@ -1500,7 +1514,12 @@ def bump_session_epoch(username: str) -> None:
     config_mutate(apply)
 
 
-def account_session_version(username: str, *, _accts: dict[str, dict] | None = None) -> str:
+def account_session_version(
+    username: str,
+    *,
+    _accts: dict[str, dict] | None = None,
+    _auth: dict | None = None,
+) -> str:
     """Version stamp tying a session to one account's current credential.
 
     Per account, not global: with a single shared stamp, rotating the admin
@@ -1512,10 +1531,11 @@ def account_session_version(username: str, *, _accts: dict[str, dict] | None = N
     The logout epoch is appended only once it is non-zero, so cookies issued
     before the first logout on an upgraded install keep verifying unchanged.
     """
-    table = accounts() if _accts is None else _accts
+    auth_map = _auth_cfg() if _auth is None else _auth
+    table = accounts(_auth=auth_map) if _accts is None else _accts
     acct = table.get(username) or {}
     basis = str(acct.get("password_hash") or "legacy")
-    epoch = _session_epoch(username)
+    epoch = _session_epoch(username, _auth=auth_map)
     if epoch:
         basis = f"{basis}|{epoch}"
     return hashlib.sha256(_utf8(basis)).hexdigest()[:16]
@@ -1569,61 +1589,86 @@ def create_session(username: str) -> str:
     return base64.urlsafe_b64encode(payload + b"." + sig).decode().rstrip("=")
 
 
-def _verify_session_user(token: str | None) -> tuple[bool, str]:
+def _verify_session_user_full(
+    token: str | None, *, _auth: dict | None = None
+) -> tuple[bool, str, str]:
     if not token:
-        return False, ""
+        return False, "", ROLE_MEMBER
     try:
         split = _split_signed(_b64decode(token))
         if split is None:
-            return False, ""
+            return False, "", ROLE_MEMBER
         payload, sig = split
         if not hmac.compare_digest(sig, hmac.new(_secret(), payload, hashlib.sha256).digest()):
-            return False, ""
+            return False, "", ROLE_MEMBER
         username, exp_s, version = _parse_session_payload(
             payload.decode("utf-8", "surrogatepass")
         )
-        accts = accounts()
+        auth_map = _auth_cfg() if _auth is None else _auth
+        accts = accounts(_auth=auth_map)
         if username not in accts:
-            return False, ""
+            return False, "", ROLE_MEMBER
         ok = int(exp_s) > time.time() and constant_time_equals(
-            version, account_session_version(username, _accts=accts)
+            version, account_session_version(username, _accts=accts, _auth=auth_map)
         )
-        return (True, username) if ok else (False, "")
+        if not ok:
+            return False, "", ROLE_MEMBER
+        role = str(accts[username].get("role") or ROLE_MEMBER)
+        return True, username, role
     except (ValueError, UnicodeDecodeError, TypeError, OSError, OverflowError):
-        return False, ""
+        return False, "", ROLE_MEMBER
+
+
+def _verify_session_user(token: str | None) -> tuple[bool, str]:
+    ok, username, _role = _verify_session_user_full(token)
+    return ok, username
+
+
+def verify_ws_session(token: str | None) -> tuple[bool, bool, str, bool]:
+    """Single-pass ``(setup_required, valid_session, username, is_admin)``."""
+    auth_map = _auth_cfg()
+    if not _auth_is_claimed(auth_map):
+        return True, False, "", False
+    ok, username, role = _verify_session_user_full(token, _auth=auth_map)
+    return False, ok, username, (ok and role == ROLE_ADMIN)
 
 
 def verify_session(token: str | None) -> bool:
     return _verify_session_user(token)[0]
 
 
+_ORIG_ACCOUNTS = accounts
+_ORIG_IS_ADMIN = is_admin
+_ORIG_SETUP_REQUIRED = setup_required
 _ORIG_VERIFY_SESSION = verify_session
 
 
 def _request_session_entry(request: Request, token: str | None) -> tuple[bool, str]:
     """Memoize ``(verified, username)`` on *request.state* for the request lifetime."""
-    def _eval() -> tuple[bool, str]:
+    def _eval() -> tuple[bool, str, str]:
         if verify_session is not _ORIG_VERIFY_SESSION:
-            return bool(verify_session(token)), ""
-        return _verify_session_user(token)
+            return bool(verify_session(token)), "", ""
+        return _verify_session_user_full(token)
 
     try:
         state = request.state
     except Exception:
-        return _eval()
+        ok, username, _role = _eval()
+        return ok, username
     if state is not None and type(state).__name__ == "State":
         cached = getattr(state, "_serverhub_session_cache", None)
         if isinstance(cached, tuple) and len(cached) >= 2 and cached[0] == token:
             ok = bool(cached[1])
-            if len(cached) == 3:
+            if len(cached) >= 3:
                 return ok, cached[2]
-        ok, username = _eval()
+        ok, username, role = _eval()
         try:
-            state._serverhub_session_cache = (token, ok, username)
+            state._serverhub_session_cache = (token, ok, username, role)
         except Exception:
             pass
         return ok, username
-    return _eval()
+    ok, username, _role = _eval()
+    return ok, username
 
 
 def _request_session_verified(request: Request, token: str | None) -> bool:
@@ -1791,25 +1836,27 @@ def request_client(request: Request | None) -> str:
 
 
 def _sweep_login_attempts(now: float) -> None:
-    """Forget buckets whose whole window has passed.  Caller holds the lock.
-
-    :func:`login_allowed` prunes only the bucket it was asked about, so a
-    client that never comes back leaves its entry behind for good.  That is
-    harmless for a household, but the key is the peer address a trusted local
-    proxy reports, and a caller on an IPv6 /64 can spend a fresh address per
-    request: without this the table is a write-only record of every address
-    that ever reached the login form.
-
-    A bucket is dropped only when even its newest attempt has aged out, which
-    is exactly when ``login_allowed`` would have emptied it on the next visit.
-    A clock that stepped backwards makes the age negative, so the sweep keeps
-    the bucket rather than handing back attempts someone is still spending.
-    """
-    if len(_login_attempts) <= _LOGIN_SWEEP_AT:
+    """Forget buckets whose whole window has passed, bounded at _LOGIN_MAX_BUCKETS."""
+    global _last_login_sweep, _last_login_sweep_len
+    n = len(_login_attempts)
+    if n <= _LOGIN_SWEEP_AT:
+        _last_login_sweep = 0.0
+        _last_login_sweep_len = 0
+        return
+    if (
+        n < _LOGIN_MAX_BUCKETS
+        and n < (_last_login_sweep_len + _LOGIN_SWEEP_AT)
+        and _last_login_sweep > 0.0
+        and 0.0 <= (now - _last_login_sweep) < _LOGIN_SWEEP_INTERVAL
+    ):
         return
     for client, attempts in list(_login_attempts.items()):
         if not attempts or now - attempts[-1] >= _LOGIN_WINDOW:
             del _login_attempts[client]
+    while len(_login_attempts) > _LOGIN_MAX_BUCKETS:
+        _login_attempts.pop(next(iter(_login_attempts)), None)
+    _last_login_sweep = now
+    _last_login_sweep_len = len(_login_attempts)
 
 
 def login_allowed(client: str, *, consume: bool = True) -> tuple[bool, int]:
@@ -1860,8 +1907,10 @@ def record_login_failure(client: str) -> None:
     this or a single miss would count twice.  Tests and any caller that
     only saw the failure after the fact still use this.
     """
+    now = time.time()
     with _login_lock:
-        _login_attempts.setdefault(client, []).append(time.time())
+        _sweep_login_attempts(now)
+        _login_attempts.setdefault(client, []).append(now)
 
 
 def clear_login_failures(client: str) -> None:
@@ -1891,22 +1940,48 @@ def require_auth(
     credentials: Optional[HTTPBasicCredentials] = Depends(security),
 ):
     # Until setup completes, every privileged API stays closed.
-    if setup_required():
-        raise api_error("auth.setup_required")
-    if browser_authenticated(request):
-        username = request_username(request)
-        if is_admin(username):
-            request.state.serverhub_auth_kind = "browser-admin"
-            return True
-        # Shares and launcher mutations perform a stricter browser-admin check in
-        # the route itself. Let that check return its established namespaced code.
-        if _route_has_own_admin_guard(request):
-            return True
-        # Members fail closed: only a small read-only surface is reachable, and
-        # service-bearing responses filter again by the account resource list.
-        if member_request_authorized(request, username):
-            return True
-        raise api_error("auth.admin_required")
+    if (
+        setup_required is _ORIG_SETUP_REQUIRED
+        and accounts is _ORIG_ACCOUNTS
+        and is_admin is _ORIG_IS_ADMIN
+        and verify_session is _ORIG_VERIFY_SESSION
+    ):
+        auth_map = _auth_cfg()
+        if not _auth_is_claimed(auth_map):
+            raise api_error("auth.setup_required")
+        token = request.cookies.get(COOKIE_NAME)
+        ok, username, role = _verify_session_user_full(token, _auth=auth_map)
+        try:
+            state = request.state
+        except Exception:
+            state = None
+        if state is not None and type(state).__name__ == "State":
+            try:
+                state._serverhub_session_cache = (token, ok, username, role)
+            except Exception:
+                pass
+        if ok:
+            if role == ROLE_ADMIN:
+                request.state.serverhub_auth_kind = "browser-admin"
+                return True
+            if _route_has_own_admin_guard(request):
+                return True
+            if member_request_authorized(request, username):
+                return True
+            raise api_error("auth.admin_required")
+    else:
+        if setup_required():
+            raise api_error("auth.setup_required")
+        if browser_authenticated(request):
+            username = request_username(request)
+            if is_admin(username):
+                request.state.serverhub_auth_kind = "browser-admin"
+                return True
+            if _route_has_own_admin_guard(request):
+                return True
+            if member_request_authorized(request, username):
+                return True
+            raise api_error("auth.admin_required")
     # API keys (Authorization: Bearer shk_..., see hub/api_keys.py) for scripts
     # and monitoring.  Handled entirely here and *only* here: routes that demand
     # a browser session — require_admin_browser and the per-router

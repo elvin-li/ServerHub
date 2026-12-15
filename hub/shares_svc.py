@@ -638,42 +638,31 @@ def _connection_url(smb_name: str | None) -> str | None:
     return f"smb://{url_host(host_ip())}/{smb_name}"
 
 
-def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
+def list_smb_shares(*, include_sizes: bool = True, include_tm: bool = True) -> list[dict]:
     rc, output, _ = sh([SHARING, "-l", "-f", "json"], timeout=8)
     shares: list[dict]
-    # _rc_int / _truthy: an rc-subclass ``__eq__`` bomb or a ``__bool__``-bomb
-    # output from a patched/odd ``sh`` can otherwise detonate this very gate —
-    # a raw 500 on every share mutation through ``_find_share``, and a wiped
-    # listing under ``shares_overview``'s rescue. Junk rc reads as failure, so
-    # the legacy fallback still runs.
+    json_ok = False
     if _rc_int(rc) == 0 and _truthy(output):
         try:
             shares = _json_shares(_as_text(output))
+            json_ok = True
         except (TypeError, ValueError, json.JSONDecodeError, RecursionError):
-            # RecursionError: deeply-nested ``sharing -l -f json`` is not
-            # ValueError; GET /api/shares/acl and /api/storage/usage can
-            # otherwise trigger HTTP 500.
             shares = []
     else:
         shares = []
-    if not shares:
+    if not json_ok and not shares:
         legacy_rc, legacy_output, _ = sh([SHARING, "-l"], timeout=8)
         shares = _legacy_shares(legacy_output) if _rc_int(legacy_rc) == 0 else []
-    # `du -sm` per share, and on a share holding real data it runs for seconds --
-    # the timeout is 15 of them.  Serially the listing cost the sum, so a handful of
-    # populated shares could hold the page past a minute; they are separate trees
-    # with no shared state, so they are walked concurrently.  `fan_out` preserves the
-    # order `sharing` reported, which is what the table renders.
+    if not shares:
+        return shares
     wanted = [
         index
         for index, share in enumerate(shares)
         if include_sizes and share.get("path")
     ]
-    measured = fan_out(lambda i: _dir_size_mb(str(shares[i]["path"])), wanted)
+    measured = fan_out(lambda i: _dir_size_mb(str(shares[i]["path"])), wanted) if wanted else []
     sizes = dict(zip(wanted, measured))
-    # `sharing -l` knows nothing about the Time Machine attributes, so the
-    # share-point records are read once and merged into every row.
-    tm_records = _plain_tm_records()
+    tm_records = _plain_tm_records() if include_tm else {}
     for index, share in enumerate(shares):
         share["size_mb"] = sizes.get(index)
         share["url"] = _connection_url(share.get("smb_name"))
@@ -692,6 +681,9 @@ def list_smb_shares(*, include_sizes: bool = True) -> list[dict]:
             share["time_machine"] = False
             share["tm_quota_gb"] = None
     return shares
+
+
+_ORIG_LIST_SMB_SHARES = list_smb_shares
 
 
 def _validate_name(value: str) -> str:

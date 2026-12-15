@@ -554,214 +554,211 @@ def jsonable(
     if kind is bool or value is None:
         return value
 
-    def _rec(item):
-        return jsonable(
-            item,
-            depth + 1,
-            max_depth=max_depth,
-            unknown=unknown,
-            containers=containers,
-            str_cap=str_cap,
-            use_isoformat=use_isoformat,
-            iso_fallback=iso_fallback,
-            bool_coerce=bool_coerce,
-            recursion_as_none=recursion_as_none,
-            str_liar_as_text=str_liar_as_text,
-            base_iter=base_iter,
-            dict_mode=dict_mode,
-            impostor=impostor,
-            drop_liar_keys=drop_liar_keys,
-            allow_default_repr_keys=allow_default_repr_keys,
-        )
-
     def _coerce_key(k):
         if type(k) is str:
             return k if k.isascii() else str.encode(k, "utf-8", "replace").decode("utf-8")
         return key_text(k, drop_liars=drop_liar_keys, allow_default_repr=allow_default_repr_keys)
 
-    if kind is dict:
-        if not containers:
+    def _walk(node, d: int):
+        if d > max_depth:
             return None
-        out = {}
-        for k, v in list(value.items()):
-            key = _coerce_key(k)
-            if key is None:
-                continue
-            out[_cap_str(key, str_cap)] = _rec(v)
-        return out
-    if kind is list or kind is tuple:
-        if not containers:
-            return None
-        rows = value.copy() if kind is list else value
-        return [_rec(v) for v in rows]
-
-    if bool_coerce and safe_isinstance(value, bool):
-        try:
-            return bool(value)
-        except CONTROL_FLOW:
-            raise
-        except BaseException:
-            return None
-
-    if safe_isinstance(value, int):
-        num = None
-        try:
-            num = int.__index__(value)
-        except CONTROL_FLOW:
-            raise
-        except BaseException:
-            num = None
-        if num is not None:
-            return _renderable_exact_int(num)
-        if not safe_real(value, (float, str, bytes, bytearray, *_JSON_CONTAINER_TYPES)):
-            return None
-
-    if safe_isinstance(value, float):
-        num = None
-        try:
-            num = float.__float__(value)
-        except CONTROL_FLOW:
-            raise
-        except BaseException:
-            num = None
-        if num is not None:
-            return num if math.isfinite(num) else None
-        if not safe_real(value, (str, bytes, bytearray, *_JSON_CONTAINER_TYPES)):
-            return None
-
-    if safe_isinstance(value, str):
-        text = str_text(value)
-        if text is not None:
+        node_kind = type(node)
+        if node_kind is str:
+            text = node if node.isascii() else str.encode(node, "utf-8", "replace").decode("utf-8")
             return _cap_str(text, str_cap)
-        if not safe_real(value, (_BYTES_BASES[0], _BYTES_BASES[1], *_JSON_CONTAINER_TYPES)):
-            if str_liar_as_text:
-                return _cap_str(as_text(value), str_cap)
-            if impostor == "none":
-                return None
-            return _unknown_fallback(
-                value,
-                unknown,
-                str_cap,
-                recursion_as_none=recursion_as_none,
-            )
+        if node_kind is int:
+            return _renderable_exact_int(node)
+        if node_kind is float:
+            return node if math.isfinite(node) else None
+        if node_kind is bool or node is None:
+            return node
 
-    if safe_isinstance(value, _BYTES_BASES):
-        decoded = decode_bytes_or_none(value)
-        if decoded is not None:
-            return _cap_str(decoded, str_cap)
-        if not safe_real(value, _JSON_CONTAINER_TYPES):
-            if impostor == "none" or unknown == "none":
+        next_d = d + 1
+        if node_kind is dict:
+            if not containers:
                 return None
-            if impostor == "text":
+            out = {}
+            for k, v in list(node.items()):
+                key = _coerce_key(k)
+                if key is None:
+                    continue
+                out[_cap_str(key, str_cap)] = _walk(v, next_d)
+            return out
+        if node_kind is list or node_kind is tuple:
+            if not containers:
+                return None
+            rows = node.copy() if node_kind is list else node
+            return [_walk(v, next_d) for v in rows]
+
+        if bool_coerce and safe_isinstance(node, bool):
+            try:
+                return bool(node)
+            except CONTROL_FLOW:
+                raise
+            except BaseException:
+                return None
+
+        if safe_isinstance(node, int):
+            num = None
+            try:
+                num = int.__index__(node)
+            except CONTROL_FLOW:
+                raise
+            except BaseException:
+                num = None
+            if num is not None:
+                return _renderable_exact_int(num)
+            if not safe_real(node, (float, str, bytes, bytearray, *_JSON_CONTAINER_TYPES)):
+                return None
+
+        if safe_isinstance(node, float):
+            num = None
+            try:
+                num = float.__float__(node)
+            except CONTROL_FLOW:
+                raise
+            except BaseException:
+                num = None
+            if num is not None:
+                return num if math.isfinite(num) else None
+            if not safe_real(node, (str, bytes, bytearray, *_JSON_CONTAINER_TYPES)):
+                return None
+
+        if safe_isinstance(node, str):
+            text = str_text(node)
+            if text is not None:
+                return _cap_str(text, str_cap)
+            if not safe_real(node, (_BYTES_BASES[0], _BYTES_BASES[1], *_JSON_CONTAINER_TYPES)):
+                if str_liar_as_text:
+                    return _cap_str(as_text(node), str_cap)
+                if impostor == "none":
+                    return None
                 return _unknown_fallback(
-                    value,
+                    node,
                     unknown,
                     str_cap,
                     recursion_as_none=recursion_as_none,
                 )
-            return ""
 
-    if safe_isinstance(value, dict):
-        if not containers:
-            return None
-        try:
-            if dict_mode == "copy":
-                items = list(dict.items(dict(value)))
-            elif dict_mode == "bound":
-                items = list(value.items())
-                for entry in items:
-                    _, _ = entry
-            elif dict_mode == "bound_per_pair":
-                items = list(value.items())
-            else:
-                items = list(dict.items(value))
-        except CONTROL_FLOW:
-            raise
-        except BaseException:
-            if not safe_real(value, _JSON_SEQ_BASES):
-                if impostor == "text" and not safe_real(value, dict):
+        if safe_isinstance(node, _BYTES_BASES):
+            decoded = decode_bytes_or_none(node)
+            if decoded is not None:
+                return _cap_str(decoded, str_cap)
+            if not safe_real(node, _JSON_CONTAINER_TYPES):
+                if impostor == "none" or unknown == "none":
+                    return None
+                if impostor == "text":
                     return _unknown_fallback(
-                        value,
+                        node,
                         unknown,
                         str_cap,
                         recursion_as_none=recursion_as_none,
                     )
+                return ""
+
+        if safe_isinstance(node, dict):
+            if not containers:
                 return None
-            items = None
-        if items is not None:
-            out = {}
-            for entry in items:
-                try:
-                    k, v = entry
-                    key = _coerce_key(k)
-                    if key is None:
+            try:
+                if dict_mode == "copy":
+                    items = list(dict.items(dict(node)))
+                elif dict_mode == "bound":
+                    items = list(node.items())
+                    for entry in items:
+                        _, _ = entry
+                elif dict_mode == "bound_per_pair":
+                    items = list(node.items())
+                else:
+                    items = list(dict.items(node))
+            except CONTROL_FLOW:
+                raise
+            except BaseException:
+                if not safe_real(node, _JSON_SEQ_BASES):
+                    if impostor == "text" and not safe_real(node, dict):
+                        return _unknown_fallback(
+                            node,
+                            unknown,
+                            str_cap,
+                            recursion_as_none=recursion_as_none,
+                        )
+                    return None
+                items = None
+            if items is not None:
+                out = {}
+                for entry in items:
+                    try:
+                        k, v = entry
+                        key = _coerce_key(k)
+                        if key is None:
+                            continue
+                        out[_cap_str(key, str_cap)] = _walk(v, next_d)
+                    except CONTROL_FLOW:
+                        raise
+                    except BaseException:
                         continue
-                    out[_cap_str(key, str_cap)] = _rec(v)
+                return out
+
+        if safe_isinstance(node, _JSON_SEQ_BASES):
+            if not containers:
+                return None
+            if not base_iter:
+                try:
+                    rows = list(node)
+                except CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    if impostor == "text" and not safe_real(node, _JSON_SEQ_BASES):
+                        return _unknown_fallback(
+                            node,
+                            unknown,
+                            str_cap,
+                            recursion_as_none=recursion_as_none,
+                        )
+                    return None
+                return [_walk(v, next_d) for v in rows]
+            for base in _JSON_SEQ_BASES:
+                try:
+                    rows = list(base.__iter__(node))
                 except CONTROL_FLOW:
                     raise
                 except BaseException:
                     continue
-            return out
-
-    if safe_isinstance(value, _JSON_SEQ_BASES):
-        if not containers:
+                return [_walk(v, next_d) for v in rows]
+            if impostor == "text" and not safe_real(node, _JSON_SEQ_BASES):
+                return _unknown_fallback(
+                    node,
+                    unknown,
+                    str_cap,
+                    recursion_as_none=recursion_as_none,
+                )
             return None
-        if not base_iter:
-            try:
-                rows = list(value)
-            except CONTROL_FLOW:
-                raise
-            except BaseException:
-                if impostor == "text" and not safe_real(value, _JSON_SEQ_BASES):
-                    return _unknown_fallback(
-                        value,
-                        unknown,
-                        str_cap,
-                        recursion_as_none=recursion_as_none,
-                    )
-                return None
-            return [_rec(v) for v in rows]
-        for base in _JSON_SEQ_BASES:
-            try:
-                rows = list(base.__iter__(value))
-            except CONTROL_FLOW:
-                raise
-            except BaseException:
-                continue
-            return [_rec(v) for v in rows]
-        if impostor == "text" and not safe_real(value, _JSON_SEQ_BASES):
-            return _unknown_fallback(
-                value,
-                unknown,
-                str_cap,
-                recursion_as_none=recursion_as_none,
-            )
-        return None
 
-    if use_isoformat:
-        try:
-            iso = getattr(value, "isoformat", None)
-        except CONTROL_FLOW:
-            raise
-        except BaseException:
-            iso = None
-        if callable(iso):
+        if use_isoformat:
             try:
-                stamped = iso()
+                iso = getattr(node, "isoformat", None)
             except CONTROL_FLOW:
                 raise
             except BaseException:
-                if not iso_fallback:
-                    return None
-                stamped = _ISO_FALLTHROUGH  # fall through to _unknown_fallback
-            if stamped is not _ISO_FALLTHROUGH:
-                if stamped is value:
-                    return None
-                return _rec(stamped)
+                iso = None
+            if callable(iso):
+                try:
+                    stamped = iso()
+                except CONTROL_FLOW:
+                    raise
+                except BaseException:
+                    if not iso_fallback:
+                        return None
+                    stamped = _ISO_FALLTHROUGH  # fall through to _unknown_fallback
+                if stamped is not _ISO_FALLTHROUGH:
+                    if stamped is node:
+                        return None
+                    return _walk(stamped, next_d)
 
-    return _unknown_fallback(
-        value,
-        unknown,
-        str_cap,
-        recursion_as_none=recursion_as_none,
-    )
+        return _unknown_fallback(
+            node,
+            unknown,
+            str_cap,
+            recursion_as_none=recursion_as_none,
+        )
+
+    return _walk(value, depth)

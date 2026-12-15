@@ -156,7 +156,7 @@ async def files_upload(request: Request):
     ``require_auth`` dependency, so an anonymous client could have the whole
     upload spooled to the temp disk and only then get its 401.
     """
-    max_mb, cap = files_svc.upload_body_cap()
+    max_mb, cap = await run_in_threadpool(files_svc.upload_body_cap)
     declared = _declared_length(request)
     if declared is not None and declared > cap:
         # A body that cannot be drained within 2 x cap is not drained at all.
@@ -184,7 +184,7 @@ async def files_upload(request: Request):
             raise _form_missing("root_id")
         if not isinstance(file, StarletteUploadFile):
             raise _form_missing("file")
-        result = await files_svc.upload(path, file, root_id=root_id or None)
+        result = await files_svc.upload(path, file, root_id=root_id or None, max_mb=max_mb)
         # audit.record takes a file lock and appends to disk: worker thread, so a
         # contended trail cannot stall the event loop.
         await run_in_threadpool(

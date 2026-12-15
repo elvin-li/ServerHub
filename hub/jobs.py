@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import threading
 
@@ -10,7 +9,7 @@ from hub import cli_args
 from hub.config import cfg, maintenance_env
 from hub.errors import api_error
 from hub.status import invalidate_status
-from hub.util import iter_capped_lines, strftime_now, utf8_env
+from hub.util import iter_capped_lines, kill_process_group, strftime_now, utf8_env
 from hub import _safe
 
 _jobs = {}
@@ -118,6 +117,7 @@ def run_watchdog(argv, *, timeout, log, env=None, cwd=None):
     try:
         with subprocess.Popen(
             argv,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             # errors="replace": a stray non-UTF-8 byte in job output must
             # degrade to a replacement character, not kill the read loop.
@@ -125,18 +125,7 @@ def run_watchdog(argv, *, timeout, log, env=None, cwd=None):
         ) as p:
             def _reap():
                 """Signal the whole group; SIGTERM first, then SIGKILL."""
-                for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-                    if p.poll() is not None:
-                        return
-                    try:
-                        os.killpg(os.getpgid(p.pid), sig)
-                    except (ProcessLookupError, PermissionError):
-                        return
-                    try:
-                        p.wait(timeout=grace)
-                        return
-                    except subprocess.TimeoutExpired:
-                        continue
+                kill_process_group(p, term_grace=10.0, kill_grace=5.0)
 
             def _on_deadline():
                 if p.poll() is None:
@@ -158,8 +147,15 @@ def run_watchdog(argv, *, timeout, log, env=None, cwd=None):
                     if len(log) > 800:
                         del log[:200]
                         total = sum(len(x) for x in log)
-                    while total > LOG_TOTAL_CAP and len(log) > 1:
-                        total -= len(log.pop(0))
+                    if total > LOG_TOTAL_CAP and len(log) > 1:
+                        cut = 0
+                        keep = len(log)
+                        for idx in range(keep - 1):
+                            total -= len(log[idx])
+                            cut = idx + 1
+                            if total <= LOG_TOTAL_CAP:
+                                break
+                        del log[:cut]
             finally:
                 watchdog.cancel()
                 # stdout EOF usually means the child is done, but it may not

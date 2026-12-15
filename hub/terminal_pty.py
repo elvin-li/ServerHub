@@ -181,11 +181,26 @@ def _argv(target: str, container: str, shell: str) -> tuple[list[str], str | Non
 async def _write_all(fd: int, data: bytes) -> None:
     """Write to the non-blocking PTY fd without dying on a full buffer."""
     view = memoryview(data)
+    loop = asyncio.get_running_loop()
     while view:
         try:
             written = os.write(fd, view)
         except BlockingIOError:
-            await asyncio.sleep(0.01)
+            writable = asyncio.Event()
+            try:
+                loop.add_writer(fd, writable.set)
+            except (NotImplementedError, OSError, ValueError):
+                await asyncio.sleep(0.01)
+                continue
+            try:
+                await asyncio.wait_for(writable.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                try:
+                    loop.remove_writer(fd)
+                except (OSError, ValueError, RuntimeError):
+                    pass
             continue
         view = view[written:]
 
@@ -380,29 +395,49 @@ async def terminal_websocket(websocket: WebSocket) -> None:
 
         async def output_loop() -> None:
             nonlocal close_reason
-            # Adaptive idle backoff: a fixed 15ms sleep woke the loop ~66
-            # times a second per idle terminal, continuously, for sessions
-            # that live up to an hour.  Backing off toward 200ms while idle
-            # cuts that to ~5/s with no perceptible echo latency, and one
-            # keystroke's output resets it to 15ms instantly.
+            loop = asyncio.get_running_loop()
+            ready = asyncio.Event()
+            reader_added = False
+            try:
+                loop.add_reader(master_fd, ready.set)
+                reader_added = True
+            except (NotImplementedError, OSError, ValueError):
+                reader_added = False
             idle_sleep = 0.015
-            while proc is not None and proc.poll() is None:
-                try:
-                    chunk = os.read(master_fd, READ_SIZE)
-                except BlockingIOError:
-                    await asyncio.sleep(idle_sleep)
-                    idle_sleep = min(idle_sleep * 1.5, 0.2)
-                    continue
-                except OSError as exc:
-                    if exc.errno == errno.EIO:  # normal PTY EOF on macOS/Linux
-                        break
-                    raise
-                if chunk:
-                    idle_sleep = 0.015
-                    await websocket.send_bytes(chunk)
-                else:
-                    await asyncio.sleep(idle_sleep)
-                    idle_sleep = min(idle_sleep * 1.5, 0.2)
+            try:
+                while proc is not None and proc.poll() is None:
+                    if reader_added:
+                        ready.clear()
+                    try:
+                        chunk = os.read(master_fd, READ_SIZE)
+                    except BlockingIOError:
+                        if reader_added:
+                            try:
+                                await asyncio.wait_for(ready.wait(), timeout=1.0)
+                            except asyncio.TimeoutError:
+                                pass
+                        else:
+                            await asyncio.sleep(idle_sleep)
+                            idle_sleep = min(idle_sleep * 1.5, 0.2)
+                        continue
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:  # normal PTY EOF on macOS/Linux
+                            break
+                        raise
+                    if chunk:
+                        idle_sleep = 0.015
+                        await websocket.send_bytes(chunk)
+                    else:
+                        if reader_added:
+                            break
+                        await asyncio.sleep(idle_sleep)
+                        idle_sleep = min(idle_sleep * 1.5, 0.2)
+            finally:
+                if reader_added:
+                    try:
+                        loop.remove_reader(master_fd)
+                    except (OSError, ValueError, RuntimeError):
+                        pass
             # Drain the final bytes emitted while the process exited.
             for _ in range(8):
                 try:
@@ -523,6 +558,19 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         def _finish(code) -> None:
             """No awaits, never raises: runs on both the normal and the
             cancelled path, exactly once."""
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None and master_fd >= 0:
+                try:
+                    loop.remove_reader(master_fd)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                try:
+                    loop.remove_writer(master_fd)
+                except (OSError, ValueError, RuntimeError):
+                    pass
             for fd in (master_fd, slave_fd):
                 if fd >= 0:
                     try:

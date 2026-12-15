@@ -5,7 +5,6 @@ import json
 import math
 import os
 import re
-import signal
 import subprocess
 import threading
 import time
@@ -25,7 +24,7 @@ from hub.paths import DATA_DIR, DOCKER, user_home
 from hub.host_address import resolve_value
 from hub.secure_io import replace_bytes
 from hub.status import invalidate_status
-from hub.util import iter_capped_lines, read_text_capped, run_capped, safe_json_loads, strftime_now, ttl_memo, utf8_env
+from hub.util import iter_capped_lines, kill_process_group, read_text_capped, run_capped, safe_json_loads, strftime_now, ttl_memo, utf8_env
 from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
@@ -233,7 +232,7 @@ def _stream_job_command(cmd: list[str], j: dict, *, cwd=None, env=None,
         return -1
     try:
         p = subprocess.Popen(
-            argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             # errors="replace": binary junk in CLI output must not kill the read.
             text=True, errors="replace", env=utf8_env(env), start_new_session=True,
         )
@@ -257,20 +256,9 @@ def _stream_job_command(cmd: list[str], j: dict, *, cwd=None, env=None,
 
     with p:
         def _reap():
-            # Signal the process group: killing only the docker CLI would
-            # leave its children holding the pipe open.
-            for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-                if p.poll() is not None:
-                    return
-                try:
-                    os.killpg(os.getpgid(p.pid), sig)
-                except (ProcessLookupError, PermissionError):
-                    return
-                try:
-                    p.wait(timeout=grace)
-                    return
-                except subprocess.TimeoutExpired:
-                    continue
+            # Signal the process group via os.killpg (in kill_process_group):
+            # killing only the docker CLI would leave its children holding the pipe open.
+            kill_process_group(p, term_grace=10.0, kill_grace=5.0)
 
         def _on_deadline():
             if p.poll() is None:
@@ -290,8 +278,16 @@ def _stream_job_command(cmd: list[str], j: dict, *, cwd=None, env=None,
                 if len(j["log"]) > JOB_LOG_MAX_LINES:
                     del j["log"][:JOB_LOG_TRIM_LINES]
                     total = sum(len(x) for x in j["log"])
-                while total > JOB_LOG_TOTAL_CAP and len(j["log"]) > 1:
-                    total -= len(j["log"].pop(0))
+                if total > JOB_LOG_TOTAL_CAP and len(j["log"]) > 1:
+                    log_rows = j["log"]
+                    cut = 0
+                    keep = len(log_rows)
+                    for idx in range(keep - 1):
+                        total -= len(log_rows[idx])
+                        cut = idx + 1
+                        if total <= JOB_LOG_TOTAL_CAP:
+                            break
+                    del log_rows[:cut]
         finally:
             watchdog.cancel()
             # stdout EOF usually means the child is done, but it may not have
@@ -2214,20 +2210,20 @@ def stack_job_log(job_id: str) -> dict:
         return missing
     # _plain_job: a dict-subclass row whose .get() raised can otherwise
     # trigger HTTP 500 here.
-    try:
-        j = _plain_job(_cjobs.get(job_id))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        # The lookup itself can detonate: a malformed str-subclass KEY whose
-        # ``__eq__`` raises is compared against the queried id when their
-        # hashes collide (same string content), and the bomb raised out of
-        # ``dict.get`` — a raw 500 on the one poll that named the poisoned
-        # job. The fallback scan below re-finds it through _plain_text.
-        j = None
+    with _cjobs_lock:
+        try:
+            j = _plain_job(_cjobs.get(job_id))
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            j = None
+        if j is None:
+            cjobs_snap = list(_cjobs.items())
+        else:
+            cjobs_snap = None
     if j is None:
         # also allow latest job for stack
-        for k, v in reversed(list(_cjobs.items())):
+        for k, v in reversed(cjobs_snap):
             row = _plain_job(v)
             if row is None:
                 continue
@@ -2271,8 +2267,10 @@ def stack_job_log(job_id: str) -> dict:
 
 def latest_stack_jobs() -> list:
     # return recent unique by stack
+    with _cjobs_lock:
+        snap = list(_cjobs.items())
     by = {}
-    for k, v in _cjobs.items():
+    for k, v in snap:
         row = _plain_job(v)
         if row is None:
             continue

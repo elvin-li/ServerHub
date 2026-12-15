@@ -145,7 +145,8 @@ describe('the running-jobs refresh loop', () => {
     expect(getSchedulerJobs).toHaveBeenCalledTimes(1)
 
     setHidden(false)
-    await vi.advanceTimersByTimeAsync(POLL_MS)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
     expect(getSchedulerJobs).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })

@@ -61,7 +61,6 @@ export function createJobPoller({ intervalMs = 1500, poll, onError, immediate = 
     if (stopped || inflight) return
     if (tabHidden()) {
       pausedForHidden = true
-      schedule(intervalMs)
       return
     }
     pausedForHidden = false

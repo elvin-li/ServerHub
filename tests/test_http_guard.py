@@ -273,6 +273,18 @@ class WebhookUrlTests(unittest.TestCase):
             self.assertEqual(notify_connect_peer("ha.lan"), "ha.lan")
             self.assertIsNone(notify_connect_peer("ntfy.sh"))
 
+    def test_trailing_dot_fqdn_ssrf_is_blocked(self):
+        from hub.http_guard import is_allowed_webhook_url, local_http_origin
+        for url in (
+            "http://metadata.google.internal./",
+            "http://metadata./",
+            "http://169.254.169.254./",
+            "http://./",
+        ):
+            self.assertFalse(is_allowed_webhook_url(url, resolve=False), url)
+            self.assertFalse(is_allowed_webhook_url(url, resolve=True), url)
+            self.assertIsNone(local_http_origin(url), url)
+
     def test_pinned_opener_dials_the_given_ip(self):
         opener = pinned_no_redirect_opener("203.0.113.10")
         https = next(

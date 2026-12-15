@@ -120,8 +120,69 @@ def _fold(value: str) -> str:
     return text.lower()
 
 
+_PROTECTED_LOCK = False
+_protected_cache: tuple | None = None
+
+
+def _protected_rules() -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    frozenset[str],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    global _protected_cache
+    key = (PROTECTED_DIRS, PROTECTED_NAMES, PROTECTED_PREFIXES, PROTECTED_SUFFIXES)
+    cached = _protected_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    dir_exacts: list[str] = []
+    dir_prefixes: list[str] = []
+    seen_dirs: set[str] = set()
+    for d in PROTECTED_DIRS:
+        forms = [_fold(d)]
+        try:
+            resolved_dir = _fold(d.resolve())
+            if resolved_dir:
+                forms.append(resolved_dir)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        for folded_dir in forms:
+            if folded_dir and folded_dir not in seen_dirs:
+                seen_dirs.add(folded_dir)
+                dir_exacts.append(folded_dir)
+                dir_prefixes.append(folded_dir.rstrip(os.sep) + os.sep)
+    names_set = frozenset(_fold(n) for n in PROTECTED_NAMES)
+    prefixes_tuple = tuple(_fold(pre) for pre in PROTECTED_PREFIXES)
+    suffixes_tuple = tuple(_fold(suf) for suf in PROTECTED_SUFFIXES)
+    rules = (tuple(dir_exacts), tuple(dir_prefixes), names_set, prefixes_tuple, suffixes_tuple)
+    _protected_cache = (key, rules)
+    return rules
+
+
+def _matches_protected_folded(
+    candidates: list[str],
+    folded_name: str,
+    rules: tuple[tuple[str, ...], tuple[str, ...], frozenset[str], tuple[str, ...], tuple[str, ...]],
+) -> bool:
+    dir_exacts, dir_prefixes, names_set, prefixes_tuple, suffixes_tuple = rules
+    for folded in candidates:
+        for exact in dir_exacts:
+            if folded == exact:
+                return True
+        for prefix in dir_prefixes:
+            if folded.startswith(prefix):
+                return True
+    if folded_name in names_set:
+        return True
+    if any(folded_name.startswith(pre) for pre in prefixes_tuple):
+        return True
+    return any(folded_name.endswith(suf) for suf in suffixes_tuple)
+
+
 def is_protected(p: Path) -> bool:
     """True when *p* is inside a protected subtree or is a protected file."""
+    rules = _protected_rules()
     candidates = [_fold(p)]
     try:
         resolved_p = _fold(p.resolve())
@@ -129,27 +190,13 @@ def is_protected(p: Path) -> bool:
             candidates.append(resolved_p)
     except (OSError, RuntimeError, ValueError):
         pass
-    for d in PROTECTED_DIRS:
-        dir_forms = [_fold(d)]
-        try:
-            resolved_dir = _fold(d.resolve())
-            if resolved_dir and resolved_dir not in dir_forms:
-                dir_forms.append(resolved_dir)
-        except (OSError, RuntimeError, ValueError):
-            pass
-        for folded_dir in dir_forms:
-            if not folded_dir:
-                continue
-            prefix = folded_dir.rstrip(os.sep) + os.sep
-            for folded in candidates:
-                if folded == folded_dir or folded.startswith(prefix):
-                    return True
-    name = _fold(p.name)
-    if name in {_fold(n) for n in PROTECTED_NAMES}:
-        return True
-    if any(name.startswith(_fold(pre)) for pre in PROTECTED_PREFIXES):
-        return True
-    return any(name.endswith(_fold(suf)) for suf in PROTECTED_SUFFIXES)
+    return _matches_protected_folded(candidates, _fold(p.name), rules)
+
+
+_ORIG_IS_PROTECTED = is_protected
+_ORIG_PATH_ITERDIR = Path.iterdir
+_ORIG_PATH_LSTAT = Path.lstat
+_ORIG_OS_LSTAT = os.lstat
 
 
 FB_LABEL = "local.filebrowser"
@@ -514,9 +561,14 @@ def default_roots() -> list[dict]:
     return out
 
 
-def _resolve_safe(path: str | None, root_id: str | None = None) -> Path:
+def _resolve_safe(
+    path: str | None,
+    root_id: str | None = None,
+    *,
+    _roots: list[dict] | None = None,
+) -> Path:
     """Resolve path, ensure it stays under an allowed root and is not protected."""
-    roots = default_roots()
+    roots = default_roots() if _roots is None else _roots
     if not roots:
         raise api_error("files.no_roots")
 
@@ -572,19 +624,35 @@ def _resolve_safe(path: str | None, root_id: str | None = None) -> Path:
     return p
 
 
-def _entry(p: Path, root: Path) -> dict:
+def _entry(
+    p: Path,
+    root: Path,
+    *,
+    st: os.stat_result | None = None,
+) -> dict:
     try:
-        st = p.lstat()
+        if st is None:
+            st = p.lstat()
     except (OSError, ValueError, TypeError) as e:
         # ValueError: malformed ``\\ud800`` in a FUSE/SMB name. pathlib
         # exists/is_dir swallow that; lstat/open do not.
         return {"name": _as_text(p.name), "error": _as_text(e)}
     try:
-        is_link = p.is_symlink()
-        is_dir = p.is_dir() and not is_link
+        mode_val = st.st_mode
+        is_link = stat.S_ISLNK(mode_val)
+        if is_link:
+            try:
+                eff_st = p.stat()
+            except (OSError, ValueError):
+                eff_st = None
+        else:
+            eff_st = st
+        eff_mode = eff_st.st_mode if eff_st is not None else 0
+        is_dir_entry = bool(eff_st is not None and stat.S_ISDIR(eff_mode))
+        is_file_entry = bool(eff_st is not None and stat.S_ISREG(eff_mode))
         # follow only for size of regular files
         size = 0
-        if p.is_file():
+        if is_file_entry:
             size = _finite_int(st.st_size)
             if size < 0:
                 size = 0
@@ -594,27 +662,30 @@ def _entry(p: Path, root: Path) -> dict:
             rel = p.name
         mtime = _finite_int(st.st_mtime)
         try:
-            mode = stat.filemode(int(st.st_mode))
+            mode = stat.filemode(int(mode_val))
         except (TypeError, ValueError, OverflowError):
             mode = ""
         return {
             "name": _as_text(p.name or str(p)),
             "path": _as_text(p),
             "rel": _as_text(rel),
-            "is_dir": bool(is_dir or (is_link and p.is_dir())),
-            "is_file": p.is_file(),
+            "is_dir": is_dir_entry,
+            "is_file": is_file_entry,
             "is_link": is_link,
             "size": size,
             "mtime": mtime,
             "mode": mode,
-            "ext": _as_text(p.suffix.lower()) if p.is_file() else "",
+            "ext": _as_text(p.suffix.lower()) if is_file_entry else "",
         }
     except (OSError, TypeError, ValueError) as e:
         return {"name": _as_text(p.name), "error": _as_text(e)}
 
 
 def list_dir(path: str | None = None, root_id: str | None = None) -> dict:
-    p = _resolve_safe(path, root_id)
+    roots = default_roots()
+    if not roots:
+        raise api_error("files.no_roots")
+    p = _resolve_safe(path, root_id, _roots=roots)
     try:
         exists = p.exists()
         is_dir = p.is_dir() if exists else False
@@ -627,9 +698,6 @@ def list_dir(path: str | None = None, root_id: str | None = None) -> dict:
         raise api_error("files.not_a_dir")
 
     # pick root for relative paths
-    roots = default_roots()
-    if not roots:
-        raise api_error("files.no_roots")
     root = _try_resolve(roots[0]["path"])
     if root is None:
         raise api_error("files.no_roots")
@@ -654,11 +722,16 @@ def list_dir(path: str | None = None, root_id: str | None = None) -> dict:
                 continue
 
     items = []
+    use_scandir = Path.iterdir is _ORIG_PATH_ITERDIR
     try:
         # exists/is_dir above can lose a race: the directory is unmounted or
         # replaced before iterdir, and FileNotFoundError / NotADirectoryError
         # can otherwise trigger HTTP 500 the Files page.
-        children = list(p.iterdir())
+        if use_scandir:
+            with os.scandir(p) as scan:
+                children = list(scan)
+        else:
+            children = list(p.iterdir())
     except FileNotFoundError:
         raise api_error("files.not_found", path=str(p))
     except NotADirectoryError:
@@ -679,14 +752,41 @@ def list_dir(path: str | None = None, root_id: str | None = None) -> dict:
         raise
     except BaseException:
         show_hidden = False
+    rules = _protected_rules() if use_scandir and is_protected is _ORIG_IS_PROTECTED else None
+    use_scandir_stat = Path.lstat is _ORIG_PATH_LSTAT and os.lstat is _ORIG_OS_LSTAT
     for c in children:
-        if c.name.startswith(".") and not show_hidden:
+        name = c.name
+        if name.startswith(".") and not show_hidden:
             continue
-        # Also omit protected entries so they do not show up as rows that
-        # error on every click.  _resolve_safe() is the actual gate.
-        if is_protected(c):
-            continue
-        items.append(_entry(c, root))
+        if use_scandir:
+            c_path = Path(c.path)
+            if rules is None:
+                if is_protected(c_path):
+                    continue
+            else:
+                try:
+                    c_is_link = c.is_symlink()
+                except OSError:
+                    c_is_link = True
+                if c_is_link:
+                    if is_protected(c_path):
+                        continue
+                elif _matches_protected_folded([_fold(c.path)], _fold(name), rules):
+                    continue
+            if use_scandir_stat:
+                try:
+                    entry_st = c.stat(follow_symlinks=False)
+                except (OSError, ValueError, TypeError):
+                    entry_st = None
+                items.append(_entry(c_path, root, st=entry_st))
+            else:
+                items.append(_entry(c_path, root))
+        else:
+            # Also omit protected entries so they do not show up as rows that
+            # error on every click.  _resolve_safe() is the actual gate.
+            if is_protected(c):
+                continue
+            items.append(_entry(c, root))
     items.sort(key=lambda x: (not x.get("is_dir"), (x.get("name") or "").lower()))
 
     # breadcrumb
@@ -1088,25 +1188,38 @@ def download(path: str, root_id: str | None = None) -> StreamingResponse:
             "Content-Disposition": "attachment; filename*=UTF-8''" + quote(_as_text(p.name)),
         }
 
-        def chunks():
+        if hasattr(os, "set_blocking"):
             try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+
+        def chunks():
+            with fh:
                 while True:
-                    buf = os.read(fd, 65536)
+                    buf = fh.read(262144)
                     if not buf:
                         break
                     yield buf
-            finally:
-                os.close(fd)
 
         return StreamingResponse(chunks(), media_type=media, headers=headers)
     except _CONTROL_FLOW:
         raise
     except BaseException:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
         raise
 
 
-async def upload(path: str, file: UploadFile, root_id: str | None = None) -> dict:
+async def upload(
+    path: str,
+    file: UploadFile,
+    root_id: str | None = None,
+    *,
+    max_mb: int | None = None,
+) -> dict:
     # Every filesystem touch below runs in a worker thread.  This is the only
     # async route that hits the disk, and upload targets include external
     # drives under power management: a stat() or open() against a spun-down
@@ -1160,9 +1273,21 @@ async def upload(path: str, file: UploadFile, root_id: str | None = None) -> dic
         return dest, name, fd
 
     dest, name, fd = await asyncio.to_thread(_prepare)
-    max_mb = _max_upload_mb()
+    if max_mb is None:
+        max_mb = _max_upload_mb()
     max_bytes = max_mb * 1024 * 1024
     written = 0
+
+    def _cleanup_partial() -> None:
+        try:
+            f.close()
+        except OSError:
+            pass
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+
     try:
         f = os.fdopen(fd, "wb")
         fd = -1
@@ -1180,18 +1305,11 @@ async def upload(path: str, file: UploadFile, root_id: str | None = None) -> dic
             # write() — and can otherwise escape this function raw (see below)
             # with the torn file left on disk.
             await asyncio.to_thread(f.close)
+        except asyncio.CancelledError:
+            _cleanup_partial()
+            raise
         except BaseException:
-            try:
-                # No-op when the failure came from f.close() itself:
-                # BufferedWriter closes the raw fd even when its flush
-                # raises, and a second close() on a closed file returns.
-                await asyncio.to_thread(f.close)
-            except OSError:
-                pass
-            try:
-                await asyncio.to_thread(dest.unlink)
-            except OSError:
-                pass
+            await asyncio.to_thread(_cleanup_partial)
             raise
     except OSError as exc:
         # A failing disk write (ENOSPC on a full volume, EIO on a dying

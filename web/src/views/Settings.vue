@@ -266,7 +266,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { asArray, asRecord, finiteN, finiteText, jsonText } from '../lib/finite'
 import {
@@ -321,8 +321,8 @@ const followSystemOn = computed(() => {
 const tab = ref('appearance')
 const form = ref(null)
 const formError = ref('')
-const host = ref(null)
-const identity = ref(null)
+const host = shallowRef(null)
+const identity = shallowRef(null)
 const identityForm = ref({ computer_name: '', comment: '', host_ip: '' })
 // Whether identityForm holds the server's real values. Save is blocked until it
 // does: the form starts blank, saveIdentity() sends comment and host_ip
@@ -332,9 +332,9 @@ const identityForm = ref({ computer_name: '', comment: '', host_ip: '' })
 // value that resolves every app's link across the whole panel.
 const identityLoaded = ref(false)
 const identityError = ref('')
-const dockerInfo = ref(null)
+const dockerInfo = shallowRef(null)
 const dockerError = ref('')
-const sysBundle = ref(null)
+const sysBundle = shallowRef(null)
 const sysBundleError = ref('')
 //: How many sleep assertions the backend found but did not send.  A panel that
 //: predates `assertion_count` sends none, so fall back to the row count and keep
@@ -413,8 +413,12 @@ function applyTab(id) {
   const next = normalizeTab(id)
   if (next === tab.value) return
   tab.value = next
+  if (next === 'identity' && (!identityLoaded.value || identityError.value)) loadIdentity()
   if (next === 'docker') loadDockerInfo()
-  if (['datetime', 'power', 'disk', 'network', 'shares', 'access', 'vms', 'scheduler', 'advanced', 'diagnostics'].includes(next)) {
+  if (
+    ['datetime', 'power', 'disk', 'network', 'shares', 'access', 'vms', 'scheduler', 'advanced', 'diagnostics'].includes(next)
+    && (!sysBundle.value || sysBundleError.value)
+  ) {
     loadSysBundle()
   }
 }
@@ -954,7 +958,6 @@ watch(() => route.query.tab, (q) => {
 onMounted(() => {
   pageAlive = true
   load()
-  loadIdentity()
   applyTab(queryTab())
   // Don't load full system bundle until a tab needs it (saves ~1.5s shell storm)
 })

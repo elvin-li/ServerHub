@@ -123,7 +123,7 @@
             v-for="a in asArray(pending?.assets)"
             :key="a.id"
             class="review-tile"
-            :class="{ picked: selected.includes(a.id) }"
+            :class="{ picked: selectedSet.has(a.id) }"
           >
             <input
               type="checkbox"
@@ -286,7 +286,7 @@
             </div>
           </div>
           <p v-if="logError" class="hint bad" role="alert">{{ finiteText(logError) }}</p>
-          <pre v-if="asArray(logData?.lines).length" class="mono logbox" aria-live="polite">{{ asArray(logData?.lines).map(l => finiteText(l, '')).filter(Boolean).join('\n') }}</pre>
+          <pre v-if="asArray(logData?.lines).length" class="mono logbox" aria-live="polite">{{ logText }}</pre>
           <pre v-else class="mono logbox">{{ '—' }}</pre>
         </div>
       </template>
@@ -317,8 +317,8 @@ const TABS = ['overview', 'pending', 'settings', 'logs']
 const tabs = TABS.map((id) => ({ id }))
 
 const data = shallowRef(null)
-const cfg = ref(null)
-const pending = ref(null)
+const cfg = shallowRef(null)
+const pending = shallowRef(null)
 const loaded = ref(false)
 const loading = ref(false)
 const pendingLoading = ref(false)
@@ -328,13 +328,17 @@ const busyAction = ref('')
 const loadError = ref('')
 const settingsError = ref('')
 const pendingError = ref('')
-const selected = ref([])
+const selected = shallowRef([])
+const selectedSet = computed(() => new Set(asArray(selected.value)))
 //: asset id -> true once its preview 404s/502s, so the tile stops retrying and
 //: shows the asset type instead of a broken-image glyph.
 const thumbFailed = ref({})
-const lastAction = ref(null)
+const lastAction = shallowRef(null)
 const logName = ref('bridge')
-const logData = ref(null)
+const logData = shallowRef(null)
+const logText = computed(() =>
+  asArray(logData.value?.lines).map(l => finiteText(l, '')).filter(Boolean).join('\n'),
+)
 const logError = ref('')
 const logNames = ['bridge', 'delete', 'cleanup', 'backup', 'external', 'errors']
 const form = ref(emptyForm())
@@ -764,6 +768,15 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .review-tile.picked { border-color: var(--down); background: rgba(220, 60, 60, .07); }
+:global(html:not([data-theme="glass"])) .review-grid > .review-tile:nth-child(n+13) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 180px;
+}
+@supports not (content-visibility: auto) {
+  :global(html:not([data-theme="glass"])) .review-grid > .review-tile:nth-child(n+13) {
+    contain: layout style paint;
+  }
+}
 .review-tile input { position: absolute; top: 10px; left: 10px; z-index: 1; }
 .review-tile img,
 .review-noimg {

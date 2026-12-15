@@ -136,11 +136,15 @@
                 <div class="mono sub-id">{{ finiteText(s.id) }}</div>
                 <div class="show-m sub">{{ displayGroup(s.group) }} · {{ kindLabel(s.kind) }}</div>
                 <div v-if="finiteText(s.detail, '')" class="show-m sub">{{ finiteText(s.detail) }}</div>
+                <div v-if="s.probe?.summary" class="show-m sub probe-inline-pill" :class="{ degraded: s.probe.degraded }">{{ finiteText(s.probe.summary) }}</div>
               </td>
               <td class="col-hide-m">{{ displayGroup(s.group) }}</td>
               <td class="col-hide-m"><span class="badge kind-badge">{{ kindLabel(s.kind) }}</span></td>
               <td class="mono">{{ portOf(s) }}</td>
-              <td class="detail-cell col-hide-m" :title="finiteText(s.detail)">{{ finiteText(s.detail) }}</td>
+              <td class="detail-cell col-hide-m" :title="[finiteText(s.detail, ''), finiteText(s.probe?.summary, '')].filter(Boolean).join(' · ')">
+                <div class="detail-line">{{ finiteText(s.detail) }}</div>
+                <div v-if="s.probe?.summary" class="probe-inline-pill" :class="{ degraded: s.probe.degraded }">{{ finiteText(s.probe.summary) }}</div>
+              </td>
               <td class="actions-cell" @click.stop>
                 <ServiceActions :service="s" :busy="busy" variant="table" @act="onAction(s, $event)" @logs="openLogs(s)" @more="openDetail(s)" />
               </td>
@@ -185,6 +189,7 @@
               </span>
             </div>
             <div class="detail" :title="finiteText(s.detail)">{{ finiteText(s.detail) }}</div>
+            <div v-if="s.probe?.summary" class="probe-inline-pill card-probe" :class="{ degraded: s.probe.degraded }" :title="finiteText(s.probe.summary)">{{ finiteText(s.probe.summary) }}</div>
             <ServiceActions :service="s" :busy="busy" variant="card" @act="onAction(s, $event)" @logs="openLogs(s)" @more="openDetail(s)" @click.stop />
           </article>
         </div>
@@ -210,6 +215,7 @@
       @save-override="saveOverride"
       @hide="hideService"
       @uninstall="openUninstall(detail)"
+      @probe-toggle="toggleProbeSetting"
     />
 
     <!-- Logs modal (standalone) -->
@@ -270,6 +276,7 @@ import {
   getServiceLogs,
   getServices,
   getServiceUninstallPreview,
+  serviceProbeAction,
   setServiceHidden,
   uninstallService,
   updateServiceOverride,
@@ -727,6 +734,23 @@ async function loadDetailLogs() {
   }
 }
 
+async function toggleProbeSetting({ key, value }) {
+  if (!detail.value || !canManage.value) return
+  busy.value = true
+  try {
+    const saved = detail.value
+    await serviceProbeAction(saved.id, { action: 'toggle', key, value })
+    if (!pageAlive) return
+    toast(`✅ ${finiteText(key)}`)
+    await Promise.all([refresh(true), openDetail(saved, true)])
+  } catch (e) {
+    if (!pageAlive) return
+    toast('❌ ' + finiteText(e.message || e))
+  } finally {
+    if (pageAlive) busy.value = false
+  }
+}
+
 function onPtrRefresh() {
   void refresh(true)
 }
@@ -789,19 +813,19 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 .state-chips {
   display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px;
 }
-.chip {
+:where(.chip) {
   border: 1px solid var(--line); background: var(--card); color: var(--txt);
   border-radius: var(--radius-pill); padding: 3px 10px; font-size: 12px; cursor: pointer;
   font-weight: 500; transition: border-color .12s, box-shadow .12s;
 }
-.chip.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.chip-ok.active, .chip-ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
-.chip-warn.active { border-color: var(--warn); }
-.chip-down.active { border-color: var(--down); }
+:where(.chip.active) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+:where(.chip-ok.active, .chip-ok) { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+:where(.chip-warn.active) { border-color: var(--warn); }
+:where(.chip-down.active) { border-color: var(--down); }
 .chip-muted { opacity: .85; }
 /* --accent-text, not --accent: this is 10-12px label text on --card, and the
    raw accent measures 2.3-4.0:1 there in most themes (contrast.test.js). */
-.chip-sig {
+:where(.chip-sig) {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--accent-text); font-weight: 600; cursor: default;
   display: inline-block; white-space: nowrap; overflow-wrap: normal; word-break: normal;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
@@ -834,7 +858,13 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 .svc-table tr.bad { box-shadow: inset 3px 0 0 var(--down); }
 .col-check { width: 32px; }
 .sub-id { font-size: 10px; color: var(--sub); margin-top: 2px; }
-.detail-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--sub); }
+.detail-cell { max-width: 220px; font-size: 12px; color: var(--sub); }
+.detail-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:global([data-theme="macos"] .svc-table tr.selected .probe-inline-pill),
+:global([data-theme="macos-dark"] .svc-table tr.selected .probe-inline-pill) {
+  color: var(--on-accent);
+  opacity: 0.92;
+}
 .actions-cell { vertical-align: middle; }
 .svc-table .actions-cell :deep(.act-row) { align-items: center; }
 .kind-badge { font-size: 10px; }
@@ -849,12 +879,12 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 
 .svc-grid { margin-bottom: 16px; }
 .svc-card { cursor: pointer; transition: border-color .15s, transform .1s; }
-.svc-grid > .svc-card:nth-child(n+10) {
+:global(html:not([data-theme="glass"])) .svc-grid > .svc-card:nth-child(n+10) {
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 140px;
 }
 @supports not (content-visibility: auto) {
-  .svc-grid > .svc-card:nth-child(n+10) {
+  :global(html:not([data-theme="glass"])) .svc-grid > .svc-card:nth-child(n+10) {
     contain: layout style paint;
   }
 }
@@ -862,6 +892,13 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 .svc-card .row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .svc-card .name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc-card .detail { font-size: 12px; color: var(--sub); margin-bottom: 8px; min-height: 1.4em; }
+.probe-inline-pill {
+  margin-top: 2px; font-size: 11px; color: var(--accent-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.probe-inline-pill.degraded { color: var(--warn-text); }
+.probe-inline-pill.card-probe { margin-top: -4px; margin-bottom: 8px; }
 
 .plain-list { margin: 0; padding-left: 18px; font-size: 11px; }
 

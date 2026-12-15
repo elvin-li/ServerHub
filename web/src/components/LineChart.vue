@@ -208,12 +208,18 @@ function niceBounds(dataMin, dataMax, tickCount = 4) {
 }
 
 const scale = computed(() => {
-  const all = []
+  const seriesList = asArray(cleaned.value)
+  let count = 0
+  let rawMin = Infinity
+  let rawMax = -Infinity
   if (props.stacked) {
     // Stacked totals drive the y-scale.
-    const seriesList = asArray(cleaned.value)
-    const n = Math.max(0, ...seriesList.map(s => asArray(recGet(s, 'values')).length))
-    for (let i = 0; i < n; i++) {
+    let maxLen = 0
+    for (const s of seriesList) {
+      const vals = asArray(recGet(s, 'values'))
+      if (vals.length > maxLen) maxLen = vals.length
+    }
+    for (let i = 0; i < maxLen; i++) {
       let sum = 0
       let any = false
       for (const s of seriesList) {
@@ -223,17 +229,31 @@ const scale = computed(() => {
           any = true
         }
       }
-      if (any) all.push(sum)
+      if (any) {
+        count++
+        if (sum < rawMin) rawMin = sum
+        if (sum > rawMax) rawMax = sum
+      }
     }
   } else {
-    for (const s of asArray(cleaned.value)) {
-      for (const v of asArray(recGet(s, 'values'))) if (v != null) all.push(v)
+    for (const s of seriesList) {
+      for (const v of asArray(recGet(s, 'values'))) {
+        if (v != null) {
+          count++
+          if (v < rawMin) rawMin = v
+          if (v > rawMax) rawMax = v
+        }
+      }
     }
   }
-  if (props.reference != null) all.push(props.reference)
+  if (props.reference != null) {
+    count++
+    if (props.reference < rawMin) rawMin = props.reference
+    if (props.reference > rawMax) rawMax = props.reference
+  }
 
   if (isPercent.value) {
-    const dataMax = all.length ? Math.max(...all) : 0
+    const dataMax = count ? rawMax : 0
     const hi = props.max != null
       ? props.max
       : (dataMax > 100 ? Math.ceil(dataMax / 25) * 25 : 100)
@@ -242,10 +262,10 @@ const scale = computed(() => {
     return { lo, hi: Math.max(hi, lo + step), step }
   }
 
-  if (!all.length) return { lo: 0, hi: 1, step: 0.25 }
+  if (!count) return { lo: 0, hi: 1, step: 0.25 }
 
-  let dataMin = props.min != null ? props.min : Math.min(...all)
-  let dataMax = props.max != null ? props.max : Math.max(...all)
+  let dataMin = props.min != null ? props.min : rawMin
+  let dataMax = props.max != null ? props.max : rawMax
   if (props.max == null) dataMax = dataMax * 1.05
   if (props.min === 0 || (props.min == null && dataMin >= 0)) {
     dataMin = Math.min(0, dataMin)
@@ -438,6 +458,27 @@ const drawn = computed(() => {
   const seriesList = asArray(cleaned.value)
   if (!seriesList.length) return []
   const fill = fillOpacity.value
+  const { lo: sLo, hi: sHi } = scale.value
+  const plotH = H - PAD.t - PAD.b
+  const plotW = W - PAD.l - PAD.r
+  const span = sHi - sLo || 1
+  const ext = timeExtent.value
+  const ts = ext ? asArray(props.times) : null
+  const tSpan = ext ? ext.hi - ext.lo : 0
+  const yCoord = (v) => {
+    const clamped = v < sLo ? sLo : (v > sHi ? sHi : v)
+    return PAD.t + plotH - ((clamped - sLo) / span) * plotH
+  }
+  const xCoord = (i, n) => {
+    if (ext) {
+      const t = ts[i]
+      if (typeof t === 'number' && Number.isFinite(t)) {
+        return PAD.l + ((t - ext.lo) / tSpan) * plotW
+      }
+    }
+    if (n <= 1) return PAD.l
+    return PAD.l + (i / (n - 1)) * plotW
+  }
 
   if (!props.stacked) {
     return seriesList.map(s => {
@@ -446,11 +487,13 @@ const drawn = computed(() => {
       const lines = []
       const areas = []
       let pts = []
+      let firstX = 0
+      let lastX = 0
       const flush = () => {
         if (pts.length >= 2) {
           const line = pts.join(' ')
           lines.push(line)
-          areas.push(`${pts[0].split(',')[0]},${H - PAD.b} ${line} ${pts[pts.length - 1].split(',')[0]},${H - PAD.b}`)
+          areas.push(`${firstX},${H - PAD.b} ${line} ${lastX},${H - PAD.b}`)
         }
         pts = []
       }
@@ -459,8 +502,10 @@ const drawn = computed(() => {
           flush()
           continue
         }
-        const vv = Math.min(scale.value.hi, Math.max(scale.value.lo, vals[i]))
-        pts.push(`${xOf(i, n)},${yOf(vv)}`)
+        const x = xCoord(i, n)
+        if (!pts.length) firstX = x
+        lastX = x
+        pts.push(`${x},${yCoord(vals[i])}`)
       }
       flush()
       return { lines, areas, polys: [], color: recGet(s, 'color') || 'var(--accent)', fillOpacity: fill }
@@ -468,38 +513,44 @@ const drawn = computed(() => {
   }
 
   // Stacked: bottom→top cumulative bands (Activity Monitor CPU LOAD).
-  const n = Math.max(...seriesList.map(s => asArray(recGet(s, 'values')).length), 0)
+  let n = 0
+  for (const s of seriesList) {
+    const len = asArray(recGet(s, 'values')).length
+    if (len > n) n = len
+  }
   const base = new Array(n).fill(0)
   const out = []
   for (const s of seriesList) {
+    const vals = asArray(recGet(s, 'values'))
     const polys = []
     const lines = []
-    let run = []
+    let topPts = []
+    let botPts = []
     // Closed band per unbroken run: top L→R then bottom R→L. A hole ends the
     // run, as the non-stacked path breaks its line, so an outage is a gap
     // rather than a flat band bridging it.
     const flush = () => {
-      if (run.length >= 2) {
-        const top = run.map(p => `${p.x},${p.yTop}`).join(' ')
-        const bot = [...run].reverse().map(p => `${p.x},${p.yBot}`).join(' ')
-        polys.push(`${top} ${bot}`)
+      if (topPts.length >= 2) {
+        const top = topPts.join(' ')
+        botPts.reverse()
+        polys.push(`${top} ${botPts.join(' ')}`)
         lines.push(top)
       }
-      run = []
+      topPts = []
+      botPts = []
     }
     for (let i = 0; i < n; i++) {
-      const raw = asArray(recGet(s, 'values'))[i]
+      const raw = vals[i]
       if (raw == null || !Number.isFinite(raw)) {
         flush()
         continue
       }
-      const x = xOf(i, n)
+      const x = xCoord(i, n)
       const lo = base[i]
       const hi = lo + Math.max(0, raw)
       base[i] = hi
-      const yTop = yOf(Math.min(scale.value.hi, Math.max(scale.value.lo, hi)))
-      const yBot = yOf(Math.min(scale.value.hi, Math.max(scale.value.lo, lo)))
-      run.push({ x, yTop, yBot })
+      topPts.push(`${x},${yCoord(hi)}`)
+      botPts.push(`${x},${yCoord(lo)}`)
     }
     flush()
     out.push({
@@ -786,6 +837,6 @@ function formatLegend(v) {
 .leg-unit {
   margin-left: auto;
   font-size: 10px;
-  opacity: 0.5;
+  opacity: 0.8;
 }
 </style>

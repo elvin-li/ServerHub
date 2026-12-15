@@ -26,6 +26,7 @@ from hub import _safe
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 import hashlib
+import heapq
 import os
 import stat
 import threading
@@ -62,6 +63,10 @@ _NEVER_WALK = (
     "/sbin", "/dev", "/cores", "/Library/Caches", "/.Spotlight-V100",
     "/.fseventsd", "/.DocumentRevisions-V100", "/.TemporaryItems",
 )
+_NEVER_WALK_PREFIXES = tuple(b + "/" for b in _NEVER_WALK)
+_NEVER_WALK_NAMES = frozenset({
+    ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems",
+})
 
 _HASH_CHUNK = 1024 * 1024
 
@@ -181,14 +186,23 @@ def _dup_min_mb(floor: int) -> float:
         return 1.0
 
 
+def _is_never_walk_str(text: str, name: str | None = None) -> bool:
+    if text in _NEVER_WALK or text.startswith(_NEVER_WALK_PREFIXES):
+        return True
+    if name is not None and name in _NEVER_WALK_NAMES:
+        return True
+    for marker in _NEVER_WALK_NAMES:
+        if marker in text and f"/{marker}/" in (text + "/"):
+            return True
+    return False
+
+
 def _is_never_walk(path: Path) -> bool:
     text = str(path)
-    for blocked in _NEVER_WALK:
-        if text == blocked or text.startswith(blocked + "/"):
-            return True
+    if text in _NEVER_WALK or text.startswith(_NEVER_WALK_PREFIXES):
+        return True
     # Volume-relative variants of the metadata stores above.
-    return any(part in {".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems"}
-               for part in path.parts)
+    return any(part in _NEVER_WALK_NAMES for part in path.parts)
 
 
 # Where mounted volumes live.  A module constant so tests can point the scan
@@ -304,7 +318,10 @@ def scan_roots() -> list[dict]:
     try:
         from hub import shares_svc
 
-        listed = shares_svc.list_smb_shares(include_sizes=False) or []
+        if shares_svc.list_smb_shares is getattr(shares_svc, "_ORIG_LIST_SMB_SHARES", None):
+            listed = shares_svc.list_smb_shares(include_sizes=False, include_tm=False) or []
+        else:
+            listed = shares_svc.list_smb_shares(include_sizes=False) or []
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -354,9 +371,14 @@ def scan_roots() -> list[dict]:
     return roots
 
 
-def _resolve(path: str | None, root_id: str | None) -> Path:
+def _resolve(
+    path: str | None,
+    root_id: str | None,
+    *,
+    _roots: list[dict] | None = None,
+) -> Path:
     """Validate *path* against :func:`scan_roots`, mirroring files_svc semantics."""
-    roots = scan_roots()
+    roots = scan_roots() if _roots is None else _roots
     if not roots:
         raise api_error("files.no_roots")
 
@@ -559,9 +581,8 @@ def _walk_parallel(target: Path, budget: _Budget, make_sink, on_file, *,
                                 if entry.is_symlink():
                                     continue
                                 if entry.is_dir(follow_symlinks=False):
-                                    child = Path(entry.path)
-                                    if not _is_never_walk(child):
-                                        subdirs.append(child)
+                                    if not _is_never_walk_str(entry.path, entry.name):
+                                        subdirs.append(Path(entry.path))
                                 elif entry.is_file(follow_symlinks=False):
                                     on_file(entry, sink)
                             except _CONTROL_FLOW:
@@ -611,9 +632,8 @@ def _dir_size(path: Path, spender: _Spender) -> tuple[int, int]:
                         if entry.is_symlink():
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            child = Path(entry.path)
-                            if not _is_never_walk(child):
-                                stack.append(child)
+                            if not _is_never_walk_str(entry.path, entry.name):
+                                stack.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False):
                             total += _safe_bytes(entry.stat(follow_symlinks=False).st_size)
                             files += 1
@@ -638,7 +658,8 @@ def tree(path: str | None = None, root_id: str | None = None) -> dict:
     One level at a time, the way a usage explorer is actually driven: the operator
     drills into the big directory rather than waiting for a whole-array report.
     """
-    target = _resolve(path, root_id)
+    scan_root_rows = scan_roots()
+    target = _resolve(path, root_id, _roots=scan_root_rows)
     budget = _Budget(SCAN_SECONDS, SCAN_ENTRIES)
     started = time.monotonic()
 
@@ -740,11 +761,11 @@ def tree(path: str | None = None, root_id: str | None = None) -> dict:
             child["percent"] = 0.0
 
     parent = _as_text(target.parent)
-    roots = {r["path"] for r in scan_roots()}
+    roots = {r["path"] for r in scan_root_rows}
     return {
         "path": _as_text(target),
         "parent": parent if _as_text(target) not in roots else "",
-        "roots": scan_roots(),
+        "roots": scan_root_rows,
         "total_bytes": total,
         "total_gb": _gb(total),
         "own_files": own_files,
@@ -798,10 +819,11 @@ def largest_files(path: str | None = None, root_id: str | None = None, limit: in
             return
         sink["seen"] += 1
         top = sink["top"]
-        top.append((size, path, mtime))
-        if len(top) > cap * 20:
-            top.sort(key=lambda x: x[0], reverse=True)
-            del top[cap:]
+        item = (size, path, mtime)
+        if len(top) < cap:
+            heapq.heappush(top, item)
+        elif size > top[0][0]:
+            heapq.heapreplace(top, item)
 
     sinks = _walk_parallel(target, budget, _sink, _on_file)
     scanned = sum(s["seen"] for s in sinks)
@@ -1271,10 +1293,13 @@ def set_spotlight(volume: str, enabled: bool) -> dict:
 
 def overview() -> dict:
     """Landing payload: roots to pick from, plus Spotlight state."""
+    roots, spotlight = fan_out(
+        lambda fn: fn(), (scan_roots, spotlight_status), max_workers=2
+    )
     return {
         "ts": strftime_now("%Y-%m-%d %H:%M:%S"),
-        "roots": scan_roots(),
-        "spotlight": spotlight_status(),
+        "roots": roots,
+        "spotlight": spotlight,
         "limits": {
             "scan_seconds": SCAN_SECONDS,
             "scan_entries": SCAN_ENTRIES,

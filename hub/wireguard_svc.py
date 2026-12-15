@@ -58,6 +58,7 @@ from hub.util import fan_out, read_text_capped, safe_json_loads, sh, strftime_no
 from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 #: Homebrew's bin directory: Apple silicon, then Intel.
 _BREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
@@ -868,6 +869,27 @@ def _cli_missing(rc, err) -> bool:
 def _run_with_input(argv: list[str], data: str, *, timeout: int = 8) -> str:
     """Run *argv* feeding *data* on stdin, returning trimmed stdout."""
     payload = data.encode("utf-8") if _isa(data, str) else (data or b"")
+    if subprocess.run is _ORIG_SUBPROCESS_RUN:
+        try:
+            proc = subprocess.run(
+                argv,
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+                env=utf8_env(),
+            )
+        except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+            return ""
+        captured = getattr(proc, "stdout", None)
+        if _isa(captured, (bytes, bytearray)):
+            text = bytes(captured[:4096]).decode("utf-8", "replace")
+        elif _isa(captured, str):
+            text = captured[:4096]
+        else:
+            text = ""
+        return text.strip() if proc.returncode == 0 else ""
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
@@ -2121,12 +2143,28 @@ def client_allowed_ips(mode: str) -> str:
     return ", ".join(parts)
 
 
-def _endpoint_for_clients() -> str:
+def _cached_lookup(cache: dict | None, key: str, loader):
+    """Memoize *loader* inside an explicit per-operation dict without changing exceptions."""
+    if cache is None:
+        return loader()
+    if key not in cache:
+        cache[key] = loader()
+    return cache[key]
+
+
+def _endpoint_for_clients(*, _cache: dict | None = None) -> str:
     """``host:port`` clients dial.  Empty when the operator has not set a host."""
-    host, port = split_endpoint(settings()["endpoint"])
+    cfg_ = _cached_lookup(_cache, "cfg", settings)
+    host, port = split_endpoint(cfg_["endpoint"])
     if not host:
         return ""
-    return format_endpoint(host, port or server_identity()["listen_port"])
+    if port:
+        return format_endpoint(host, port)
+    listen_port = _cached_lookup(_cache, "server", server_identity)["listen_port"]
+    return format_endpoint(host, listen_port)
+
+
+_ORIG_ENDPOINT_FOR_CLIENTS = _endpoint_for_clients
 
 
 def wstunnel_status() -> dict:
@@ -2141,10 +2179,11 @@ def build_client_conf(
     mode: str,
     preshared_key: str = "",
     obfuscated: bool = False,
+    _cache: dict | None = None,
 ) -> str:
     """Assemble the peer-side config for a client."""
-    cfg_ = settings()
-    server = server_identity()
+    cfg_ = _cached_lookup(_cache, "cfg", settings)
+    server = _cached_lookup(_cache, "server", server_identity)
     wst = wstunnel_status() if obfuscated else None
     lines = [
         "[Interface]",
@@ -2164,7 +2203,11 @@ def build_client_conf(
             lines.append(f"# {wst['client_command']}")
         lines.append(f"Endpoint = {wst['local_endpoint']}")
     else:
-        endpoint = _endpoint_for_clients()
+        endpoint = (
+            _endpoint_for_clients(_cache=_cache)
+            if _endpoint_for_clients is _ORIG_ENDPOINT_FOR_CLIENTS
+            else _endpoint_for_clients()
+        )
         if endpoint:
             lines.append(f"Endpoint = {endpoint}")
         else:
@@ -2172,6 +2215,9 @@ def build_client_conf(
     if cfg_["keepalive"]:
         lines.append(f"PersistentKeepalive = {cfg_['keepalive']}")
     return "\n".join(lines) + "\n"
+
+
+_ORIG_BUILD_CLIENT_CONF = build_client_conf
 
 
 # ── peer operations ──────────────────────────────────────────────────────────
@@ -2239,6 +2285,7 @@ def _mint_peer(
     psk: bool,
     keep_key: bool,
     taken: set[str],
+    _cache: dict | None = None,
 ) -> tuple[dict, dict, dict]:
     """Generate one peer's keys and records without writing anything.
 
@@ -2252,13 +2299,14 @@ def _mint_peer(
 
     private, public = generate_keypair()
     preshared = generate_psk() if psk else ""
+    cfg_ = _cached_lookup(_cache, "cfg", settings)
 
     entry = {
         "public_key": public,
         "ip": address,
         "preshared_key": preshared,
         "name": label,
-        "keepalive": settings()["keepalive"],
+        "keepalive": cfg_["keepalive"],
     }
     meta = {
         "name": label,
@@ -2270,6 +2318,21 @@ def _mint_peer(
         **({"private_key": private} if keep_key else {}),
         **({"preshared_key": preshared} if preshared else {}),
     }
+    client_conf = (
+        build_client_conf(
+            private_key=private, ip=address, mode=mode, preshared_key=preshared,
+            _cache=_cache,
+        )
+        if build_client_conf is _ORIG_BUILD_CLIENT_CONF
+        else build_client_conf(
+            private_key=private, ip=address, mode=mode, preshared_key=preshared,
+        )
+    )
+    endpoint_ok = bool(
+        _endpoint_for_clients(_cache=_cache)
+        if _endpoint_for_clients is _ORIG_ENDPOINT_FOR_CLIENTS
+        else _endpoint_for_clients()
+    )
     result = {
         "ok": True,
         "name": label,
@@ -2277,14 +2340,15 @@ def _mint_peer(
         "pub": public,
         "mode": mode,
         "psk": preshared,
-        "client_conf": build_client_conf(
-            private_key=private, ip=address, mode=mode, preshared_key=preshared
-        ),
+        "client_conf": client_conf,
         "reissuable": bool(keep_key),
         "applied": False,
-        "endpoint_configured": bool(_endpoint_for_clients()),
+        "endpoint_configured": endpoint_ok,
     }
     return entry, meta, result
+
+
+_ORIG_MINT_PEER = _mint_peer
 
 
 def batch_add(
@@ -2320,12 +2384,21 @@ def batch_add(
         peers = _peers_for_write()
         taken = used_addresses()
         registry = _load_registry()
+        batch_cache: dict = {}
         for index in range(total):
             # Names must stay unique and within the name pattern; the registry is
             # keyed by public key, so a collision here is only cosmetic.
             label = f"{base}-{index + 1}"[:32]
-            entry, meta, result = _mint_peer(
-                label=label, ip="", mode=mode, psk=psk, keep_key=keep_key, taken=taken
+            entry, meta, result = (
+                _mint_peer(
+                    label=label, ip="", mode=mode, psk=psk, keep_key=keep_key,
+                    taken=taken, _cache=batch_cache,
+                )
+                if _mint_peer is _ORIG_MINT_PEER
+                else _mint_peer(
+                    label=label, ip="", mode=mode, psk=psk, keep_key=keep_key,
+                    taken=taken,
+                )
             )
             peers.append(entry)
             registry["peers"][entry["public_key"]] = meta
@@ -2478,7 +2551,13 @@ def toggle_psk(*, pubkey: str, op: str) -> dict:
             "applied": applied}
 
 
-def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
+def peer_conf(
+    pubkey: str,
+    fmt: str = "wg",
+    *,
+    _rows: list | None = None,
+    _cache: dict | None = None,
+) -> dict:
     """Re-issue a stored peer's config in *fmt*.
 
     Only possible for peers whose private key was retained; anything else would
@@ -2508,7 +2587,8 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
     # raise a raw 500 out of GET /api/wireguard/peers/config, /peers/download
     # and /export — a coded 404-shaped error (or a clean skip) is the honest
     # answer for junk this route can never render anyway.
-    meta = _mapping_get(_registry_peers(), public)
+    reg_map = _cached_lookup(_cache, "registry", _registry_peers)
+    meta = _mapping_get(reg_map, public)
     if _isa(meta, dict):
         try:
             meta = dict(meta)
@@ -2527,12 +2607,15 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
     # _plain_rows + _mapping_get (the export walk rule): a junk listing, a
     # partial row (bare ``r["public_key"]`` can otherwise KeyError) or a
     # shadowed key must read as "not configured", never a raw 500.
-    try:
-        rows = _plain_rows(peer_records())
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        rows = []
+    if _rows is not None:
+        rows = _rows
+    else:
+        try:
+            rows = _plain_rows(peer_records())
+        except _CONTROL_FLOW:
+            raise
+        except BaseException:
+            rows = []
     configured = next(
         (
             r for r in rows
@@ -2545,21 +2628,27 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
         # server, so a config for it could only ever fail to connect.
         raise WireGuardError("wg.peer_not_found", pubkey=public[:16])
 
-    conf = build_client_conf(
-        private_key=private,
-        # _as_text, not str: a malformed ``\\ud800`` in the registry's ip
-        # (hand-edited, or restored from a backup) leaked into ``content``
-        # whenever the conf block had no AllowedIPs to prefer, and would
-        # otherwise trigger HTTP 500 on peers/config (JSON body),
-        # peers/download (PlainTextResponse encode) and export under
-        # Starlette's UTF-8 encode.
-        ip=_as_text(_mapping_get(configured, "ip")).strip()
-        or _as_text(_mapping_get(meta, "ip")).strip(),
-        mode=_as_text(_mapping_get(meta, "mode")) or "split",
-        preshared_key=_as_text(_mapping_get(configured, "preshared_key")),
-        obfuscated=(fmt or "").lower() == "wst",
+    conf = (
+        build_client_conf(
+            private_key=private,
+            ip=_as_text(_mapping_get(configured, "ip")).strip()
+            or _as_text(_mapping_get(meta, "ip")).strip(),
+            mode=_as_text(_mapping_get(meta, "mode")) or "split",
+            preshared_key=_as_text(_mapping_get(configured, "preshared_key")),
+            obfuscated=(fmt or "").lower() == "wst",
+            _cache=_cache,
+        )
+        if build_client_conf is _ORIG_BUILD_CLIENT_CONF
+        else build_client_conf(
+            private_key=private,
+            ip=_as_text(_mapping_get(configured, "ip")).strip()
+            or _as_text(_mapping_get(meta, "ip")).strip(),
+            mode=_as_text(_mapping_get(meta, "mode")) or "split",
+            preshared_key=_as_text(_mapping_get(configured, "preshared_key")),
+            obfuscated=(fmt or "").lower() == "wst",
+        )
     )
-    cfg_ = settings()
+    cfg_ = _cached_lookup(_cache, "cfg", settings)
     name = _as_text(_mapping_get(meta, "name")) or "peer"
     rendered = wireguard_export.render(
         fmt, conf, name, lan_cidr=cfg_["lan_cidr"], wg_cidr=cfg_["subnet"]
@@ -2571,6 +2660,9 @@ def peer_conf(pubkey: str, fmt: str = "wg") -> dict:
         "filename": wireguard_export.filename_for(fmt, name),
         "content": rendered,
     }
+
+
+_ORIG_PEER_CONF = peer_conf
 
 
 def export_all(fmt: str = "wg") -> dict:
@@ -2589,10 +2681,15 @@ def export_all(fmt: str = "wg") -> dict:
         raise
     except BaseException:
         rows = []
+    export_cache: dict = {}
     for record in rows:
         public = _as_text(_mapping_get(record, "public_key"))
         try:
-            items.append(peer_conf(public, fmt))
+            items.append(
+                peer_conf(public, fmt, _rows=rows, _cache=export_cache)
+                if peer_conf is _ORIG_PEER_CONF
+                else peer_conf(public, fmt)
+            )
         except WireGuardError:
             skipped.append({
                 "pubkey": public,

@@ -115,9 +115,25 @@ export function jsonLoad(text, fallback = null) {
     return fallback
   }
 }
+const localDateFormatter = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+  : null
+
+/** Format a valid Date using the shared local date-time formatter. */
+export function fmtLocalDate(d) {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return ''
+  return localDateFormatter ? localDateFormatter.format(d) : d.toLocaleString()
+}
+
 export function fmtTs(value, fallback = '—') {
   const n = finiteN(value, null)
   if (n == null || n <= 0) return fallback
-  const d = new Date(n * 1000)
-  return Number.isNaN(d.getTime()) ? fallback : d.toLocaleString()
+  return fmtLocalDate(new Date(n * 1000)) || fallback
 }

@@ -242,7 +242,7 @@ def _utf8_host(host: str) -> str | None:
     host = _coerce_text(host)
     if host is None:
         return None
-    host = host.strip("[]").lower()
+    host = host.strip("[]").lower().rstrip(".")
     if not host or "\x00" in host:
         return None
     try:
@@ -266,7 +266,7 @@ def _url_parts(raw: str):
         return None
     try:
         parts = urlsplit(text)
-        host = (parts.hostname or "").strip("[]").lower()
+        host = (parts.hostname or "").strip("[]").lower().rstrip(".")
         # .port re-parses the netloc tail lazily: a nonnumeric or out-of-range
         # port ("http://127.0.0.1:x", ":-1", ":99999") passed every gate built
         # on this helper, so PUT /api/settings persisted an ollama.url that
@@ -337,7 +337,7 @@ def is_allowed_webhook_url(raw: str, *, resolve: bool = True) -> bool:
         return False
     if host in _BLOCKED_HOSTS:
         return False
-    if not resolve and _ip_from_host(host) is None:
+    if not resolve and _ip_from_host(host) is None and not is_numeric_host(host):
         return True
     return is_allowed_notify_host(host, resolve_required=False)
 

@@ -178,22 +178,30 @@ async function run(task) {
   }
 }
 
+let pollPausedForHidden = false
 function stopLogPolling() {
   pollGeneration += 1
   pollFailures = 0
+  pollPausedForHidden = false
   if (pollTimer) clearTimeout(pollTimer)
   pollTimer = null
+}
+
+function onPollVisibility() {
+  if (!pageAlive || !pollPausedForHidden || tabHidden()) return
+  pollPausedForHidden = false
+  void pollLog(pollGeneration)
 }
 
 async function pollLog(generation) {
   const id = curId.value
   if (!id || generation !== pollGeneration || !pageAlive) return
-  // A hidden tab asks the host for nothing; the loop stays armed and reads the
-  // log again shortly after the tab is shown.
+  // A hidden tab asks the host for nothing; visibilitychange resumes on return.
   if (tabHidden()) {
-    pollTimer = setTimeout(() => { void pollLog(generation) }, 1500)
+    pollPausedForHidden = true
     return
   }
+  pollPausedForHidden = false
   try {
     const j = asRecord(await getMaintenanceLog(id))
     if (generation !== pollGeneration || curId.value !== id || !pageAlive) return
@@ -236,12 +244,18 @@ function closeLog() {
 let pageAlive = true
 onMounted(() => {
   pageAlive = true
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onPollVisibility)
+  }
   void refresh()
   listTimer = startVisibleInterval(refresh, 15000)
 })
 onUnmounted(() => {
   pageAlive = false
   listGeneration += 1
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onPollVisibility)
+  }
   if (typeof listTimer === 'function') listTimer()
   listTimer = null
   stopLogPolling()

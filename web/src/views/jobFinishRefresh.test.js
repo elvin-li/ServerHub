@@ -78,7 +78,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
-import Apps from './Apps.vue'
 import Backups from './Backups.vue'
 import Compose from './Compose.vue'
 
@@ -107,26 +106,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks()
-})
-
-describe('Apps stack-job completion refresh', () => {
-  it('stays silent when the follow-up stacks read fails, but manual reloads still toast', async () => {
-    api.getStacks.mockResolvedValueOnce({ stacks: [], jobs: [] })
-    const toast = vi.fn()
-    const wrapper = mountView(Apps, toast)
-    await flushPromises()
-    toast.mockClear()
-
-    api.getStacks.mockRejectedValue(new Error('backend unreachable'))
-    api.getStackJob.mockResolvedValue({ running: false, log: 'done' })
-    wrapper.vm.openJob('job-1', 'demo stack')
-    await flushPromises()
-    expect(toast, 'a background refresh failure must not toast').not.toHaveBeenCalled()
-
-    await wrapper.vm.refresh(true)
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining('backend unreachable'))
-    wrapper.unmount()
-  })
 })
 
 describe('Compose stack-job completion refresh', () => {

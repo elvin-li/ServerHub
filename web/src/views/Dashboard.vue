@@ -104,7 +104,7 @@
     >
       <div class="row">
         <span class="name">{{ t('dashboard.update_available', { v: finiteText(status.panel_update.latest) }) }}</span>
-        <router-link class="tiny primary" to="/tools?tab=updates">{{ t('dashboard.open_updates') }}</router-link>
+        <router-link class="btn tiny primary" to="/tools?tab=updates">{{ t('dashboard.open_updates') }}</router-link>
       </div>
     </div>
     <!-- Host strip — Unraid / Glances header -->
@@ -181,7 +181,7 @@
               assistive tech drops. This control is icon-only, so dropping the
               label left it announced as nothing at all. State the role and
               carry the off state in aria-disabled instead. -->
-         <a class="tiny primary"
+         <a class="btn tiny primary"
            role="link"
            :class="{ disabled: !ss.running }"
            :href="ss.running ? hrefText(ss.vnc_url) : undefined"
@@ -902,11 +902,11 @@ const topProcs = computed(() => asArray(sensors.value?.top_processes))
 const engineUp = computed(() => !!status.value?.engine_up)
 const isAppleEngine = computed(() => status.value?.container_engine === 'apple')
 const ss = computed(() => asRecord(powerData.value?.screen_sharing))
-const ncpu = computed(() => finiteN(cpu.value.ncpu || sys.value.ncpu || host.value?.ncpu, 1))
+const ncpu = computed(() => finiteN(cpu.value.ncpu || sys.value.ncpu || sys.value.cpus || host.value?.ncpu, 1))
 
-const load1 = computed(() => cpu.value.load1 ?? sys.value.load1)
-const load5 = computed(() => cpu.value.load5 ?? sys.value.load5)
-const load15 = computed(() => cpu.value.load15 ?? sys.value.load15)
+const load1 = computed(() => cpu.value.load1 ?? sys.value.load1 ?? sys.value.load_1)
+const load5 = computed(() => cpu.value.load5 ?? sys.value.load5 ?? sys.value.load_5)
+const load15 = computed(() => cpu.value.load15 ?? sys.value.load15 ?? sys.value.load_15)
 const loadPct = computed(() => finiteN(cpu.value.load_pct ?? sys.value.load_pct, 0))
 const cpuUsed = computed(() => {
   const v = sensors.value?.cpu_used_pct ?? cpu.value.used_pct
@@ -1013,10 +1013,16 @@ const smartSummaryTitle = computed(() => t('dashboard.smart_summary_title', {
 /** Activity Monitor red (system) + cyan (user). */
 const CPU_APPLE_SYS = '#FF453A'
 const CPU_APPLE_USER = '#5AC8FA'
-const memTotal = computed(() => finiteN(mem.value.total_gb ?? sys.value.mem_total_gb ?? host.value?.mem_total_gb))
+const memTotal = computed(() => {
+  const bytesGb = sys.value.mem_total_bytes != null
+    ? Math.round((Number(sys.value.mem_total_bytes) / 1073741824) * 10) / 10
+    : null
+  return finiteN(mem.value.total_gb ?? sys.value.mem_total_gb ?? bytesGb ?? host.value?.mem_total_gb)
+})
 // pressure-based (macOS); NOT PhysMem cache-inflated used%
 const memUsedPct = computed(() => {
   const raw = mem.value.pressure_used_pct ?? mem.value.used_pct
+    ?? sys.value.mem_used_pct ?? sys.value.mem_pct
     ?? (sys.value.mem_free_pct != null ? 100 - sys.value.mem_free_pct : 0)
   const n = Number(raw)
   return Number.isFinite(n) ? n : 0
@@ -1080,9 +1086,14 @@ const diskPct = computed(() => {
   return finiteN(sensors.value?.disk?.root_pct ?? sys.value.disk_pct, 0)
 })
 
-const uptimeText = computed(() =>
-  finiteText(sensors.value?.uptime?.uptime_text, '') || finiteText(sys.value.uptime)
-)
+const uptimeText = computed(() => {
+  const direct = finiteText(sensors.value?.uptime?.uptime_text, '') || finiteText(sys.value.uptime, '')
+  if (direct) return direct
+  const sec = Number(sys.value.uptime_sec)
+  if (!Number.isFinite(sec) || sec <= 0) return '—'
+  const hrs = Math.floor(sec / 3600)
+  return hrs >= 24 ? `${Math.floor(hrs / 24)}d ${hrs % 24}h` : `${hrs}h ${Math.floor((sec % 3600) / 60)}m`
+})
 
 const upsPolicyPhase = computed(() => ups.value?.shutdown_state?.phase || 'idle')
 
@@ -1340,11 +1351,12 @@ const gpuChartTitle = computed(() => {
 })
 const gpuChartSeries = computed(() => {
   const pts = asArray(metrics.value)
-  const live = gpuUtilPct.value
+  const vals = pts.map(p => p.gpu_util_pct ?? null)
+  const needsLive = vals.length > 0 && vals[vals.length - 1] == null
   return [
     {
       name: t('dashboard.gpu_util'),
-      values: seedLiveTail(pts.map(p => p.gpu_util_pct ?? null), live),
+      values: needsLive ? seedLiveTail(vals, gpuUtilPct.value) : vals,
       color: GPU_CHART,
     },
     {
@@ -1587,7 +1599,17 @@ async function loadMetrics() {
       : null
   } catch {}
 }
-async function refreshHeavy(forceSensors = false, withDockerStats = false) {
+function loadDashContainers(withDockerStats, stillHere) {
+  return getContainers(withDockerStats).then(c => {
+    if (!stillHere()) return
+    containers.value = asArray(c.containers)
+    if (Object.keys(asRecord(c.stats)).length) {
+      cstats.value = asRecord(c.stats)
+      cstatsAt.value = Date.now()
+    }
+  }).catch(() => {})
+}
+async function refreshHeavy(forceSensors = false, withDockerStats = false, { skipContainers = false } = {}) {
   // Secondary tiles keep their previous snapshot on failure (their catches stay
   // deliberately silent), so they cannot decide whether this tick "failed". The
   // host read is the canonical liveness probe — it already drives the failure
@@ -1602,14 +1624,7 @@ async function refreshHeavy(forceSensors = false, withDockerStats = false) {
   // None of these may sit in the skeleton Promise.all: on this host they
   // measured 1.1–3.4s and, when awaited next to docker stats, the cheap
   // list call queued behind it and put the 3s wait back on first paint.
-  void getContainers(withDockerStats).then(c => {
-    if (!stillHere()) return
-    containers.value = asArray(c.containers)
-    if (Object.keys(asRecord(c.stats)).length) {
-      cstats.value = asRecord(c.stats)
-      cstatsAt.value = Date.now()
-    }
-  }).catch(() => {})
+  if (!skipContainers) void loadDashContainers(withDockerStats, stillHere)
   void getHealthChecks().then(h => { if (stillHere()) health.value = h }).catch(() => {})
   // Heavy tick always full-collects: low-mode light payloads omit network /
   // top_processes / proc counts, so first paint and idle 90s ticks showed "—".
@@ -1721,15 +1736,20 @@ onMounted(() => {
   dashReady = false
   window.addEventListener('ptr-refresh', onPtrRefresh)
   void (async () => {
-    await refresh()
+    const statusPromise = refresh()
+    // Start mode-independent heavy probes concurrently with /api/status on mount;
+    // docker stats (mode-dependent) waits for highMode to settle.
+    const heavyPromise = !isMemberView.value
+      ? refreshHeavy(false, false, { skipContainers: true })
+      : null
+    await statusPromise
     if (!dashAlive) return
     if (!isMemberView.value) {
-      // Low: names/state only. High: docker stats fill CPU/MEM.
-      void refreshHeavy(false, highMode.value)
+      void loadDashContainers(highMode.value, () => dashAlive)
     }
-    if (!dashAlive) return
     dashReady = true
     startDashTimers()
+    await heavyPromise
   })()
 })
 watch(highMode, (_mode, _prev, onCleanup) => {
@@ -1876,7 +1896,7 @@ onUnmounted(() => {
 .am-cpu :deep(.lc-legend) { display: none; }
 .am-mem :deep(.lc-legend) { display: none; }
 .am-disk .am-monitor-chart { position: relative; }
-.am-disk :deep(.lc-legend) {
+.am-surface .am-disk :deep(.lc-legend) {
   position: absolute;
   top: 6px;
   right: 8px;
@@ -1894,7 +1914,7 @@ onUnmounted(() => {
 :global([data-theme="macos-dark"] .cpu-charts .lc-plot) {
   background: transparent;
   border: none;
-  padding: 0;
+  padding: 6px 0;
 }
 .am-chart { margin-top: 6px; }
 .am-monitor-chart .am-chart,
@@ -2032,7 +2052,7 @@ onUnmounted(() => {
 .host-ups.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok-text); border-color: transparent; }
 .host-ups.danger { background: color-mix(in srgb, var(--down) 12%, transparent); color: var(--down-text); border-color: transparent; }
 a.host-ollama { text-decoration: none; }
-button.host-assist { cursor: pointer; font: inherit; color: inherit; }
+button.host-assist { cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 600; color: inherit; }
 .host-meta { color: var(--sub); font-size: 12px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 5px; }
 .host-meta .dot { opacity: .35; }
 .host-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -2047,7 +2067,7 @@ button.host-assist { cursor: pointer; font: inherit; color: inherit; }
 
 .res-card .big {
   font-size: 28px; font-weight: 800; line-height: 1.1;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.5px; font-variant-numeric: tabular-nums;
 }
 .res-card .big small {
   font-size: 13px; font-weight: 600; color: var(--sub); margin-left: 2px;
@@ -2182,7 +2202,7 @@ table.top-cpu .mini-bar { margin-left: 6px; }
   text-align: center; padding: 12px 6px; border-radius: var(--radius-sm);
   border: 1px solid var(--line); background: var(--bg);
 }
-.hg .n { font-size: 24px; font-weight: 800; }
+.hg .n { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .hg .l { font-size: 9px; color: var(--sub); text-transform: uppercase; margin-top: 3px; letter-spacing: .3px; }
 .hg.ok .n { color: var(--ok-text); }
 .hg.warn .n { color: var(--warn-text); }

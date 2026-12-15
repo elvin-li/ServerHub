@@ -109,7 +109,21 @@ describe('the offline shell', () => {
     const got = await navigate(worker, 'https://panel.test/health')
     expect(got.body).toBe('cached shell')
   })
+
+  it('stores successful route navigations under the root shell without duplicating index.html', async () => {
+    expect(SOURCE).not.toContain("'/index.html'")
+    vi.stubGlobal('fetch', vi.fn(async () => reply('live route html')))
+    const got = await navigate(worker, 'https://panel.test/services')
+    expect(got.body).toBe('live route html')
+    await flushMicrotasks()
+    expect(worker.store.get('https://panel.test/')?.body).toBe('live route html')
+    expect(worker.store.get('https://panel.test/services')).toBeUndefined()
+  })
 })
+
+function flushMicrotasks() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
 
 describe('what the worker refuses to touch', () => {
   let worker

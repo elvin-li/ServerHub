@@ -5,7 +5,9 @@ import base64
 import contextvars
 import hashlib
 import logging
+import os
 import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
-from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import GZipMiddleware as _StarletteGZipMiddleware
 
 from hub import __version__
 from hub import fast_json
@@ -33,7 +35,7 @@ from hub.routers.api_keys_api import router as api_keys_router
 from hub.routers.auth_api import router as auth_router
 from hub.routers.twofa_api import router as twofa_router
 from hub.terminal_pty import terminal_websocket
-from hub.util import read_bytes_capped, ttl_memo
+from hub.util import read_bytes_capped
 from hub.vm_console import console_websocket
 from hub import _safe
 
@@ -59,8 +61,11 @@ _INLINE_SCRIPT_RE = re.compile(
 #: Cap on the shell we will hash. A multi-MB index.html is already refused
 #: elsewhere; refusing it here too keeps startup off that path.
 _INDEX_HASH_CAP = 2 * 1024 * 1024
-#: How long a computed policy is reused before the shell is read again.
+#: How long a computed policy is reused before the shell is stat-revalidated.
 _CSP_TTL = 30.0
+_csp_lock = threading.Lock()
+#: (static_dir, st_mtime_ns, st_size, st_ino, checked_at, header)
+_csp_cache: tuple[str, int, int, int, float, str] | None = None
 
 
 def _inline_script_hashes() -> tuple[str, ...]:
@@ -95,16 +100,54 @@ def _inline_script_hashes() -> tuple[str, ...]:
     return tuple(dict.fromkeys(digests))
 
 
-@ttl_memo(_CSP_TTL)
+def _csp_invalidate() -> None:
+    global _csp_cache
+    with _csp_lock:
+        _csp_cache = None
+
+
 def _csp_header() -> str:
-    """The policy, re-derived every so often rather than pinned at import."""
+    """The policy, re-derived when index.html changes rather than read on every interval."""
+    global _csp_cache
+    static_dir = str(STATIC_DIR)
+    now = time.monotonic()
+    cached = _csp_cache
+    if (
+        cached is not None
+        and cached[0] == static_dir
+        and (now - cached[4]) < _CSP_TTL
+    ):
+        return cached[5]
+    index_path = STATIC_DIR / "index.html"
+    try:
+        st = os.stat(index_path)
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        sig = (-1, -1, -1)
+    if (
+        cached is not None
+        and cached[0] == static_dir
+        and cached[1] == sig[0]
+        and cached[2] == sig[1]
+        and cached[3] == sig[2]
+    ):
+        with _csp_lock:
+            if _csp_cache is cached:
+                _csp_cache = (static_dir, sig[0], sig[1], sig[2], now, cached[5])
+        return cached[5]
     script_src = " ".join(("'self'",) + _inline_script_hashes())
-    return (
+    header = (
         "default-src 'self'; base-uri 'none'; object-src 'none'; "
         "frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; "
         f"style-src 'self' 'unsafe-inline'; script-src {script_src}; "
         "connect-src 'self' ws: wss:"
     )
+    with _csp_lock:
+        _csp_cache = (static_dir, sig[0], sig[1], sig[2], now, header)
+    return header
+
+
+_csp_header.invalidate = _csp_invalidate
 
 
 def _health_ts() -> int:
@@ -419,6 +462,16 @@ class SecurityHeadersMiddleware:
             request_id_var.reset(request_id_token)
 
 
+class GZipMiddleware(_StarletteGZipMiddleware):
+    """Apply GZip compression except on pre-sized binary file downloads."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") == "http" and scope.get("path") == "/api/files/download":
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     _configure_logging()
     fast_json.install()
@@ -447,7 +500,9 @@ def create_app() -> FastAPI:
     # Level 6, not Starlette's default 9: compression runs on the event loop,
     # and on the panel's own bodies level 9 costs 3.4x the CPU of level 6
     # (780 KB metrics: 24 ms vs 7 ms) for 4-5 % fewer bytes on a LAN.
-    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=GZIP_LEVEL)
+    app.add_middleware(
+        GZipMiddleware, minimum_size=1024, compresslevel=GZIP_LEVEL
+    )
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(RequestValidationError)

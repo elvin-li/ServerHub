@@ -72,6 +72,7 @@ class ConsoleTarget:
     host: str
     port: int
     view_only: bool
+    connect_ip: str = ""
 
 
 @dataclass
@@ -94,6 +95,8 @@ class _Session:
 
 _tickets: dict[str, _Ticket] = {}
 _sessions: dict[str, _Session] = {}
+#: Hard upper bound on per-user ticket timestamps kept in memory.
+_TICKET_REQUESTS_MAX = 512
 #: Ticket-mint timestamps per admin user, so a scripted loop cannot mint an
 #: unbounded number of short-lived bridge authorisations.
 _ticket_requests: dict[str, list[float]] = {}
@@ -261,37 +264,40 @@ def _as_host_text(value) -> str:
     return "" if _ADDR_REPR_RE.search(text) else text
 
 
-def _is_loopback(host: str) -> bool:
-    """True only when *host* can exclusively resolve to a loopback address.
-
-    Resolution is checked rather than pattern-matched: a name that resolves off
-    the loopback interface (or to a mix of addresses) is rejected, which also
-    rules out DNS-rebinding style configuration mistakes.
-    """
+def _resolve_loopback_ip(host: str) -> str | None:
+    """Resolve *host* if and only if every address is loopback, returning a literal IP."""
     text = _as_host_text(host)
-    # Control characters (NUL) can otherwise truncate ``127.0.0.1\\x00evil``
-    # at the resolver.
     if not text or len(text) > 253:
-        return False
+        return None
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
-        return False
+        return None
     try:
-        return ipaddress.ip_address(text).is_loopback
+        addr = ipaddress.ip_address(text)
+        return str(addr) if addr.is_loopback else None
     except (TypeError, ValueError, OverflowError):
         pass
     try:
         infos = socket.getaddrinfo(text, None, proto=socket.IPPROTO_TCP)
     except (OSError, TypeError, ValueError, UnicodeError, OverflowError):
-        return False
+        return None
     if not infos:
-        return False
+        return None
+    first_ip: str | None = None
     for info in infos:
         try:
-            if not ipaddress.ip_address(info[4][0]).is_loopback:
-                return False
+            addr = ipaddress.ip_address(info[4][0])
+            if not addr.is_loopback:
+                return None
+            if first_ip is None:
+                first_ip = str(addr)
         except (TypeError, ValueError, IndexError, OverflowError):
-            return False
-    return True
+            return None
+    return first_ip
+
+
+def _is_loopback(host: str) -> bool:
+    """True only when *host* can exclusively resolve to a loopback address."""
+    return _resolve_loopback_ip(host) is not None
 
 
 def resolve_target(console_id: str, *, vm_uuid: str | None = None) -> ConsoleTarget | None:
@@ -335,7 +341,10 @@ def resolve_target(console_id: str, *, vm_uuid: str | None = None) -> ConsoleTar
     # Bool is an int (``True`` → port 1). JSON ``1e309`` / YAML ``port: .inf``
     # OverflowError ``int(inf)``; a 400-digit malformed int is not a TCP port.
     port = _coerce_port(_mapping_get(entry, "port"))
-    if port is None or not 1 <= port <= 65535 or not _is_loopback(host):
+    if port is None or not 1 <= port <= 65535:
+        return None
+    connect_ip = _resolve_loopback_ip(host)
+    if connect_ip is None:
         return None
     return ConsoleTarget(
         console_id=console_id_for_utm(uuid),
@@ -344,6 +353,7 @@ def resolve_target(console_id: str, *, vm_uuid: str | None = None) -> ConsoleTar
         host=host,
         view_only=_flag(_mapping_get(entry, "view_only")),
         port=port,
+        connect_ip=connect_ip,
     )
 
 
@@ -448,6 +458,8 @@ def allow_ticket_request(user: str) -> bool:
                 if not any(now - t < TICKET_RATE_WINDOW for t in ts_list)
             ]:
                 _ticket_requests.pop(k, None)
+            while len(_ticket_requests) >= _TICKET_REQUESTS_MAX:
+                _ticket_requests.pop(next(iter(_ticket_requests)), None)
         recent = [t for t in _ticket_requests.get(user, []) if now - t < TICKET_RATE_WINDOW]
         if len(recent) >= TICKET_RATE_LIMIT:
             if recent:
@@ -677,6 +689,8 @@ async def bridge(websocket, reader: asyncio.StreamReader, writer: asyncio.Stream
     finally:
         for task in tasks:
             task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
     return str(state["reason"]), int(state["up"]), int(state["down"])
 
 
@@ -698,7 +712,7 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
         return
     session_token, user = authenticated
 
-    target = resolve_target(console_id)
+    target = await asyncio.to_thread(resolve_target, console_id)
     if target is None:
         await reject_websocket(websocket, 4404, "vm_console.unavailable")
         return
@@ -734,7 +748,7 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
     try:
         try:
             reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(target.host, target.port),
+                asyncio.open_connection(target.connect_ip or target.host, target.port),
                 timeout=CONNECT_TIMEOUT_SECONDS,
             )
         except (OSError, asyncio.TimeoutError):
@@ -785,7 +799,7 @@ async def console_websocket(websocket: WebSocket, console_id: str) -> None:
             pass
         if writer is not None:
             try:
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
             except _CONTROL_FLOW:
                 raise
             except BaseException:

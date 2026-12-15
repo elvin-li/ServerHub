@@ -168,8 +168,11 @@ else
 
   "$SWIFTC" -target "$SWIFT_TARGET" \
     -parse-as-library -warnings-as-errors -O \
-    -framework AppKit -framework Foundation \
+    -framework AppKit -framework Foundation -framework SwiftUI \
     "$ROOT/macos/ServerHubLauncher.swift" \
+    "$ROOT/macos/WorkbenchModels.swift" \
+    "$ROOT/macos/WorkbenchStore.swift" \
+    "$ROOT/macos/WorkbenchView.swift" \
     -o "$MACOS/ServerHub"
 
   cat > "$CONTENTS/Info.plist" <<'PLIST'

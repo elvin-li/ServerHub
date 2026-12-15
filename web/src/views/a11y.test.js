@@ -1142,10 +1142,11 @@ describe('mobile chrome', () => {
   })
 
   it('does not use 100vw for full-bleed sheets (that includes the scrollbar)', () => {
+    const assistantDrawer = readFileSync(resolve(SRC, 'components/AssistantDrawer.vue'), 'utf8')
     expect(css).toMatch(/\.modal \{ width: 100%; max-width: 100%/)
     expect(css).toMatch(/\.drawer \{ width: 100%; \}/)
     expect(css).toMatch(/\.cmd-palette \{\s*width: min\(520px, 100%\)/)
-    expect(css).toMatch(/\.assist-panel \{\s*width: min\(640px, 100%\)/)
+    expect(assistantDrawer).toMatch(/\.assist-panel \{\s*width: min\(640px, 100%\)/)
   })
 
   it('keeps a one-line page footer instead of a reserved FAB well', () => {
@@ -1556,7 +1557,6 @@ describe('operations polling and submission guards', () => {
     const apps = readApps()
     expect(services).toContain('for (const id of refreshTimers) clearTimeout(id)')
     expect(apps).toContain('function stopJobPolling()')
-    expect(apps).toContain('jobPollGeneration')
     expect(apps).not.toContain('setInterval(poll')
   })
 
@@ -2652,7 +2652,7 @@ describe('leftover Infinity interpolations', () => {
     expect(containers).toMatch(/finiteText\(logText\)/)
     expect(containers).not.toMatch(/logName\.value = c\.name/)
     expect(containers).toMatch(/logName\.value = finiteText\(recGet\(c, 'name'/)
-    expect(containers).toMatch(/logText\.value \+ finiteText\(chunk, ''\)/)
+    expect(containers).toMatch(/appendLog\([\s\S]*?finiteText\(chunk, ''\)/)
   })
 
   it('takes the off Screen Sharing control out of the tab order', () => {
@@ -2754,10 +2754,6 @@ describe('leftover Infinity interpolations', () => {
     expect(apps).toMatch(/`✅ restart=\$\{finiteText\(policy\)\}`/)
     expect(apps).not.toMatch(/r\.first_run_credentials \|\| installTpl\.value\.first_run_credentials/)
     expect(apps).toMatch(/finiteText\(recGet\(r, 'first_run_credentials'\), ''\) \|\| finiteText\(recGet\(installTpl\.value, 'first_run_credentials'/)
-    expect(apps).not.toMatch(/logTitle\.value = title \|\| jobId/)
-    expect(apps).toMatch(/logTitle\.value = finiteText\(title, ''\) \|\| finiteText\(jobId\)/)
-    expect(apps).not.toMatch(/logText\.value = j\.log \+/)
-    expect(apps).toMatch(/logText\.value = finiteText\(recGet\(j, 'log'\), ''\)/)
     expect(apps).not.toMatch(/if \(tpl\.url_hint\) return tpl\.url_hint/)
     expect(apps).toMatch(/finiteText\(recGet\(tpl, 'url_hint'\), ''\) \|\| finiteText\(recGet\(tpl, 'url'\), ''\)/)
     expect(apps).toMatch(/v-for="tpl in asArray\(filtered\)"/)

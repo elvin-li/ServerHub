@@ -8,6 +8,7 @@ unmounted at boot), fall back to TMPDIR so the panel stays reachable.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -31,13 +32,29 @@ def _append(name: str) -> int:
         # The fallback name is predictable, so never write *through* a
         # symlink someone planted there (O_NOFOLLOW).  If even this cannot be
         # opened, drop the log rather than refuse to start the panel.
+        fd = -1
         try:
-            return os.open(
+            fd = os.open(
                 fallback,
-                os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
                 0o600,
             )
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                os.close(fd)
+                fd = -1
+                return os.open(os.devnull, os.O_WRONLY)
+            if hasattr(os, "set_blocking"):
+                os.set_blocking(fd, True)
+            res = fd
+            fd = -1
+            return res
         except OSError:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             return os.open(os.devnull, os.O_WRONLY)
 
 

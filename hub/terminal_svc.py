@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -33,7 +32,7 @@ from hub.config import settings_section
 from hub.docker_cli import engine_up, looks_engine_down
 from hub.errors import CODES, api_error
 from hub.paths import DATA_DIR, DOCKER, user_home
-from hub.util import iter_capped_lines, safe_json_loads, tail_file_lines, utf8_env
+from hub.util import iter_capped_lines, kill_process_group, safe_json_loads, tail_file_lines, utf8_env
 from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
@@ -507,18 +506,7 @@ def _audit(entry: dict[str, Any]) -> None:
 
 
 def _reap_group(proc: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
-        if proc.poll() is not None:
-            return
-        try:
-            os.killpg(os.getpgid(proc.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            proc.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+    kill_process_group(proc, term_grace=2.0, kill_grace=2.0)
 
 
 def _drain_capped(stream, limit: int) -> tuple[str, bool]:

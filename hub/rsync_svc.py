@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 import re
-import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -29,7 +28,7 @@ from hub import secure_io
 from hub.errors import api_error
 from hub.jobs import run_watchdog
 from hub.paths import DATA_DIR
-from hub.util import cached_snapshot, iter_capped_lines, sh, strftime_now, utf8_env
+from hub.util import cached_snapshot, iter_capped_lines, kill_process_group as _kill_pg, sh, strftime_now, utf8_env
 from hub import _safe
 
 #: Probe order: brew's rsync 3.x first (both prefixes), Apple's last.
@@ -329,18 +328,7 @@ def _preview_key(p: dict) -> tuple:
 
 def _kill_group(proc: subprocess.Popen) -> None:
     """SIGTERM then SIGKILL the child's whole process group."""
-    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
-        if proc.poll() is not None:
-            return
-        try:
-            os.killpg(os.getpgid(proc.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            proc.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+    _kill_pg(proc, term_grace=5.0, kill_grace=5.0)
 
 
 def _binary_on_disk(path) -> bool:
@@ -367,6 +355,7 @@ def _run_preview(argv: list[str], *, itemize: bool, timeout: int) -> dict:
     try:
         proc = subprocess.Popen(
             argv,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, errors="replace", env=utf8_env(), start_new_session=True,
         )
@@ -426,7 +415,11 @@ def _run_preview(argv: list[str], *, itemize: bool, timeout: int) -> dict:
             counter.feed(line)
     finally:
         watchdog.cancel()
-        _kill_group(proc)
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
         try:
             proc.wait()
         except _CONTROL_FLOW:

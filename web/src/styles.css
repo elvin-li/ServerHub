@@ -255,6 +255,12 @@
   --glass-blur: 12px;
   --card-shadow: 0 4px 24px rgba(0,0,0,.25);
 }
+[data-theme="glass"] .topchrome,
+[data-theme="glass"] .tile,
+[data-theme="glass"] .card {
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
 
 /* High-contrast mono */
 [data-theme="mono"] {
@@ -441,6 +447,8 @@
      stay on the lucide stroke language the .vue files import. Used as a mask, so
      the stroke colour in the payload is irrelevant — only its alpha is read. */
   --icon-inbox: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-6l-2 3h-4l-2-3H2'/%3E%3Cpath d='M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'/%3E%3C/svg%3E");
+  --scrollbar-thumb: color-mix(in srgb, var(--sub) 55%, transparent);
+  --scrollbar-track: transparent;
 }
 
 /* density */
@@ -633,8 +641,6 @@ button.primary.loading::after { color: #fff; }
   right: 0;
   z-index: 40;
   box-shadow: 0 2px 8px rgba(0,0,0,.3);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
   /* Safe-area inset on the same box that owns the header fill, so
      viewport-fit=cover + black-translucent status bar is painted, not a
      gap of unstyled html white above the toolbar. Do not also pad
@@ -791,6 +797,7 @@ button.primary.loading::after { color: #fff; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  font-variant-numeric: tabular-nums;
   background: rgba(255,255,255,.08); color: var(--header-txt);
 }
 .pill.ok { background: rgba(63,163,63,.2); color: #8fdf8f; }
@@ -852,9 +859,7 @@ button.primary.loading::after { color: #fff; }
   border-radius: var(--radius);
   padding: var(--pad-tile, 12px 14px);
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  transition: box-shadow .15s, border-color .15s;
+  transition: box-shadow .15s var(--ease), border-color .15s var(--ease);
 }
 .tile:hover { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
 /* A tile heading is h3 when the tile sits in a grid under an h2.section-title,
@@ -869,7 +874,7 @@ button.primary.loading::after { color: #fff; }
   margin-bottom: 10px;
   display: flex; justify-content: space-between; align-items: center;
 }
-.tile .v { font-size: 22px; font-weight: 700; }
+.tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .tile .sub { color: var(--sub); font-size: 11px; margin-top: 3px; }
 .span-3 { grid-column: span 3; }
 .span-4 { grid-column: span 4; }
@@ -907,7 +912,8 @@ button.primary.loading::after { color: #fff; }
      filter, perspective, contain) makes it resolve against the 46px header box
      instead of the viewport — it then renders as a small clipped strip.  Drop the
      blur here; it is decorative and the drawer is opaque anyway. */
-  .topchrome {
+  .topchrome,
+  [data-theme="glass"] .topchrome {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -1143,6 +1149,7 @@ button.primary.loading::after { color: #fff; }
   border-radius: var(--radius);
   background: var(--card);
   box-shadow: var(--card-shadow);
+  contain: layout style;
 }
 /* Focusable since lib/tableWrapFocus.js (keyboard scrolling, WCAG 2.1.1).
    Draw the ring inside the box: the global :focus-visible offset of 2px sits
@@ -1385,9 +1392,9 @@ table.dense tbody tr:has(> td.empty-row):hover {
   box-shadow: 0 6px 20px rgba(0,0,0,.2);
   font-size: 12px;
   font-weight: 600;
-  animation: slideUp .3s ease;
+  animation: swBannerSlideUp .3s ease;
 }
-@keyframes slideUp {
+@keyframes swBannerSlideUp {
   from { opacity: 0; transform: translateX(-50%) translateY(20px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
@@ -1407,7 +1414,7 @@ table.dense tbody tr:has(> td.empty-row):hover {
   display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto;
   contain: layout style;
   box-shadow: 0 12px 40px rgba(0,0,0,.25);
-  animation: slideUp .2s ease;
+  animation: slideUp .2s cubic-bezier(.2, .8, .2, 1);
 }
 @keyframes slideUp { from { transform: translateY(8px); opacity: .8; } to { transform: translateY(0); opacity: 1; } }
 .modal pre, .drawer pre.log {
@@ -1420,7 +1427,7 @@ table.dense tbody tr:has(> td.empty-row):hover {
   border-left: 1px solid var(--line); padding: 18px; display: flex; flex-direction: column;
   contain: layout style;
   box-shadow: -6px 0 24px rgba(0,0,0,.12);
-  animation: slideIn .2s ease;
+  animation: slideIn .2s cubic-bezier(.2, .8, .2, 1);
 }
 @keyframes slideIn { from { transform: translateX(12px); opacity: .8; } to { transform: translateX(0); opacity: 1; } }
 
@@ -1432,6 +1439,10 @@ table.dense tbody tr:has(> td.empty-row):hover {
 
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; font-size: 12px; }
 .kv .k { color: var(--sub); }
+
+input[type="checkbox"], input[type="radio"] {
+  accent-color: var(--accent);
+}
 
 select, input[type=text], input[type=number], input[type=password] {
   background: var(--card); color: var(--txt); border: 1px solid var(--line);
@@ -1478,7 +1489,7 @@ body:focus, body:focus-visible,
   border: 1px solid rgba(0,0,0,.12);
   flex-shrink: 0;
 }
-.led.on { background: radial-gradient(circle at 35% 35%, #a5f3a5, #2e9e2e); box-shadow: 0 0 4px rgba(76,175,80,.4); animation: ledPulse 2.5s ease-in-out infinite; }
+.led.on { background: radial-gradient(circle at 35% 35%, #a5f3a5, #2e9e2e); box-shadow: 0 0 4px rgba(76,175,80,.4); }
 .led.off { background: radial-gradient(circle at 35% 35%, #ccc, #777); }
 .led.warn { background: radial-gradient(circle at 35% 35%, #ffe08a, #e6a000); box-shadow: 0 0 4px rgba(255,152,0,.35); animation: ledPulse 1.5s ease-in-out infinite; }
 .led.err { background: radial-gradient(circle at 35% 35%, #ff9a9a, #d32f2f); box-shadow: 0 0 4px rgba(244,67,54,.35); }
@@ -1628,11 +1639,86 @@ img[loading="lazy"][complete] {
   gap: 6px; margin-top: 8px;
 }
 
-/* Scrollbar styling (webkit) */
-::-webkit-scrollbar { width: 7px; height: 7px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--bar-track); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--sub); }
+/* Scrollbar styling on explicit inner scrollers so viewport retains native overlay scrollbars */
+.table-wrap,
+.drawer,
+.modal,
+.cmd-list,
+pre.log,
+.assist-log,
+.install-log,
+.managed-table-wrap,
+.log-box,
+.hw-pre,
+.update-list,
+.top-nav {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+@supports not (scrollbar-color: auto) {
+  .table-wrap,
+  .drawer,
+  .modal,
+  .cmd-list,
+  pre.log,
+  .assist-log,
+  .install-log,
+  .managed-table-wrap,
+  .log-box,
+  .hw-pre,
+  .update-list,
+  .top-nav {
+    scrollbar-width: auto;
+  }
+  .table-wrap::-webkit-scrollbar,
+  .drawer::-webkit-scrollbar,
+  .modal::-webkit-scrollbar,
+  .cmd-list::-webkit-scrollbar,
+  pre.log::-webkit-scrollbar,
+  .assist-log::-webkit-scrollbar,
+  .install-log::-webkit-scrollbar,
+  .managed-table-wrap::-webkit-scrollbar,
+  .log-box::-webkit-scrollbar,
+  .hw-pre::-webkit-scrollbar,
+  .update-list::-webkit-scrollbar,
+  .top-nav::-webkit-scrollbar { width: 7px; height: 7px; }
+  .table-wrap::-webkit-scrollbar-track,
+  .drawer::-webkit-scrollbar-track,
+  .modal::-webkit-scrollbar-track,
+  .cmd-list::-webkit-scrollbar-track,
+  pre.log::-webkit-scrollbar-track,
+  .assist-log::-webkit-scrollbar-track,
+  .install-log::-webkit-scrollbar-track,
+  .managed-table-wrap::-webkit-scrollbar-track,
+  .log-box::-webkit-scrollbar-track,
+  .hw-pre::-webkit-scrollbar-track,
+  .update-list::-webkit-scrollbar-track,
+  .top-nav::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+  .table-wrap::-webkit-scrollbar-thumb,
+  .drawer::-webkit-scrollbar-thumb,
+  .modal::-webkit-scrollbar-thumb,
+  .cmd-list::-webkit-scrollbar-thumb,
+  pre.log::-webkit-scrollbar-thumb,
+  .assist-log::-webkit-scrollbar-thumb,
+  .install-log::-webkit-scrollbar-thumb,
+  .managed-table-wrap::-webkit-scrollbar-thumb,
+  .log-box::-webkit-scrollbar-thumb,
+  .hw-pre::-webkit-scrollbar-thumb,
+  .update-list::-webkit-scrollbar-thumb,
+  .top-nav::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+  .table-wrap::-webkit-scrollbar-thumb:hover,
+  .drawer::-webkit-scrollbar-thumb:hover,
+  .modal::-webkit-scrollbar-thumb:hover,
+  .cmd-list::-webkit-scrollbar-thumb:hover,
+  pre.log::-webkit-scrollbar-thumb:hover,
+  .assist-log::-webkit-scrollbar-thumb:hover,
+  .install-log::-webkit-scrollbar-thumb:hover,
+  .managed-table-wrap::-webkit-scrollbar-thumb:hover,
+  .log-box::-webkit-scrollbar-thumb:hover,
+  .hw-pre::-webkit-scrollbar-thumb:hover,
+  .update-list::-webkit-scrollbar-thumb:hover,
+  .top-nav::-webkit-scrollbar-thumb:hover { background: var(--sub); }
+}
 
 /* Tablet breakpoint.
    Lower bound is deliberate: below 641px the nav is a fixed off-canvas drawer
@@ -1811,134 +1897,12 @@ img[loading="lazy"][complete] {
   border-color: rgba(255,255,255,.3);
 }
 .assist-launch.assist-page { margin-left: 4px; }
-.assist-bg {
-  position: fixed;
-  inset: 0;
-  z-index: 310;
-  background: rgba(0,0,0,.5);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 10vh;
-}
-.assist-panel {
-  width: min(640px, 100%);
-  max-height: 78vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0,0,0,.3);
-  overflow: hidden;
-  animation: cmdIn .15s ease;
-}
-.assist-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 8px;
-}
-.assist-head h2 {
-  margin: 0;
-  font-size: 16px;
-}
-.assist-sub {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--sub);
-}
-.assist-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px 10px;
-}
-.assist-ollama {
-  font-size: 12px;
-  color: var(--accent-text);
-  text-decoration: none;
-}
-.assist-log {
-  flex: 1;
-  min-height: 180px;
-  max-height: 46vh;
-  overflow-y: auto;
-  padding: 8px 16px 12px;
-  border-top: 1px solid var(--line);
-}
-.assist-empty {
-  color: var(--sub);
-  font-size: 13px;
-  text-align: center;
-  padding: 28px 8px;
-}
-.assist-turn {
-  margin: 0 0 12px;
-}
-.assist-turn.user .assist-text {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.assist-who {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: .4px;
-  color: var(--sub);
-  margin-bottom: 4px;
-}
-.assist-text {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bar-track);
-}
-.assist-panels {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.assist-meta {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--sub);
-}
-.assist-form {
-  display: flex;
-  gap: 8px;
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--line);
-}
-.assist-form input {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--txt);
-  font-size: 14px;
-}
-.assist-form input:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
 @media (max-width: 640px) {
   .assist-launch-label { display: none; }
   .assist-launch { margin-left: 4px; padding: 6px 8px; }
-  .assist-bg { padding-top: 6vh; }
-  .assist-panel { max-height: 88vh; width: 100%; }
   .cmd-palette-bg { padding: 0; align-items: stretch; }
   .cmd-palette { width: 100%; max-width: 100%; border-radius: 0 0 12px 12px; }
   .cmd-palette input { font-size: 16px; }
-  .assist-form { flex-wrap: nowrap; padding: 8px 12px; }
-  .assist-form input { font-size: 16px; }
-  .assist-form button { min-height: 36px; flex: 0 0 auto; }
 }
 
 /* Skeleton loading placeholders */
@@ -1963,8 +1927,6 @@ img[loading="lazy"][complete] {
   border-radius: var(--radius);
   padding: var(--pad-tile, 12px 14px);
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
   transition: border-color .15s, box-shadow .15s, transform .1s;
 }
 .card:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
@@ -2271,9 +2233,9 @@ img[loading="lazy"][complete] {
   padding: 5px 10px;
   font-size: 12px;
 }
-[data-theme="macos"] button:not(.tiny):not(.mac-switch),
+[data-theme="macos"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
 [data-theme="macos"] .btn:not(.tiny),
-[data-theme="macos-dark"] button:not(.tiny):not(.mac-switch),
+[data-theme="macos-dark"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
 [data-theme="macos-dark"] .btn:not(.tiny) {
   min-height: var(--control-h);
   padding: 4px 12px;
@@ -2302,9 +2264,9 @@ img[loading="lazy"][complete] {
    scored (0,5,1) against those rules' (0,3,0) and painted over all of them, so
    the Services status filter rendered its selected chip identically to the
    unselected ones. */
-[data-theme="macos"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip),
+[data-theme="macos"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
 [data-theme="macos"] .btn:not(.primary):not(.danger),
-[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip),
+[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
 [data-theme="macos-dark"] .btn:not(.primary):not(.danger) {
   /* White (elevated) fill on gray canvas — gray-on-gray --btn looked inert. */
   background: #fff;
@@ -2312,7 +2274,7 @@ img[loading="lazy"][complete] {
   color: var(--txt);
   box-shadow: 0 0.5px 0.5px rgba(0, 0, 0, 0.06);
 }
-[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip),
+[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
 [data-theme="macos-dark"] .btn:not(.primary):not(.danger) {
   background: #3a3a3c;
   border-color: #48484a;
@@ -2387,6 +2349,9 @@ img[loading="lazy"][complete] {
      this ink, and the pair is what the contrast test keeps AA-safe. */
   color: var(--on-accent);
 }
+tr.selected input[type="checkbox"] {
+  accent-color: var(--on-accent);
+}
 [data-theme="macos"] table.dense tbody tr.dim td,
 [data-theme="macos-dark"] table.dense tbody tr.dim td {
   color: var(--sub);
@@ -2398,7 +2363,7 @@ img[loading="lazy"][complete] {
   border: 1px solid var(--line);
   box-shadow: none;
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  overflow: auto;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -2552,8 +2517,10 @@ html[data-theme="macos-dark"] .range-btns {
   background: #3a3a3c;
 }
 html[data-theme="macos"] .range-btns button,
+html[data-theme="macos"] .range-btns button:not(.primary):not(.danger):not(.tiny):not(.mac-switch):not(.hamburger),
 html[data-theme="macos"] .range-btns .btn,
 html[data-theme="macos-dark"] .range-btns button,
+html[data-theme="macos-dark"] .range-btns button:not(.primary):not(.danger):not(.tiny):not(.mac-switch):not(.hamburger),
 html[data-theme="macos-dark"] .range-btns .btn {
   background: transparent;
   border-color: transparent;

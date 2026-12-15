@@ -166,6 +166,15 @@ onUnmounted(() => {
   box-shadow: var(--card-shadow);
   transition: border-color .15s, transform .1s, box-shadow .15s;
 }
+:global(html:not([data-theme="glass"])) .bm-page-grid > .bm-page-card:nth-child(n+13) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 120px;
+}
+@supports not (content-visibility: auto) {
+  :global(html:not([data-theme="glass"])) .bm-page-grid > .bm-page-card:nth-child(n+13) {
+    contain: layout style paint;
+  }
+}
 .bm-page-card:hover {
   border-color: var(--accent);
   transform: translateY(-1px);

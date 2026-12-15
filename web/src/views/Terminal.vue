@@ -134,6 +134,7 @@ let pageAlive = true
 // Bumped by every open and by closeTerminal(), so an open that was still waiting
 // for the xterm chunk when the dialog was closed (or reopened) abandons itself.
 let openGeneration = 0
+let loadGeneration = 0
 
 function clearConnectTimer() {
   if (connectTimer) clearTimeout(connectTimer)
@@ -157,19 +158,19 @@ watch(container, (id) => {
 })
 
 async function load() {
-  try {
-    const next = asRecord(await getTerminal())
-    if (!pageAlive) return
-    status.value = next
+  const generation = ++loadGeneration
+  const [termRes, contRes] = await Promise.allSettled([getTerminal(), getContainers(false)])
+  if (!pageAlive || generation !== loadGeneration) return
+  if (termRes.status === 'fulfilled') {
+    status.value = asRecord(termRes.value)
     statusError.value = ''
-  } catch (error) {
-    if (!pageAlive) return
-    statusError.value = finiteText(error.message || String(error), '')
-    toast?.('❌ ' + finiteText(error.message))
+  } else {
+    const error = termRes.reason
+    statusError.value = finiteText(error?.message || String(error), '')
+    toast?.('❌ ' + finiteText(error?.message || String(error)))
   }
-  try {
-    const response = asRecord(await getContainers(false))
-    if (!pageAlive) return
+  if (contRes.status === 'fulfilled') {
+    const response = asRecord(contRes.value)
     containers.value = asArray(recGet(response, 'containers'))
       .map((c) => asRecord(c))
       .filter((c) => recGet(c, 'state') === 'ok' || finiteText(recGet(c, 'status'), '').startsWith('Up'))
@@ -181,12 +182,12 @@ async function load() {
       .filter((c) => recGet(c, 'id'))
     if (!container.value && asArray(containers.value).length) container.value = recGet(asArray(containers.value)[0], 'id')
     containerListError.value = ''
-  } catch (error) {
+  } else {
     // Container discovery is optional -- the template falls back to a free-text
     // container field -- but say why the picker is empty rather than leaving the
     // operator to guess whether Docker is down or they have no containers.
-    if (!pageAlive) return
-    containerListError.value = error.message || String(error)
+    const error = contRes.reason
+    containerListError.value = error?.message || String(error)
   }
 }
 

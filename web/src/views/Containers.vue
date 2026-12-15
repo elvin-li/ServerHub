@@ -496,6 +496,9 @@ const logText = ref('')
 let logScrollQueued = false
 let logScrollRaf = 0
 const logEl = ref(null)
+let logLines = []
+let pendingLogChunks = []
+let logFlushRaf = 0
 const inspectData = shallowRef(null)
 const inspectPanel = ref(null)
 const execC = ref(null)
@@ -784,11 +787,35 @@ function watchJob(id) {
 //: node, so the drawer eventually stalls the tab.
 const LOG_MAX_LINES = 2000
 
+function flushLogChunks() {
+  logFlushRaf = 0
+  if (!pendingLogChunks.length) return
+  const added = pendingLogChunks.join('').split('\n')
+  pendingLogChunks = []
+  if (logLines.length && added.length) {
+    logLines[logLines.length - 1] += added[0]
+    for (let i = 1; i < added.length; i++) logLines.push(added[i])
+  } else {
+    logLines.push(...added)
+  }
+  if (logLines.length > LOG_MAX_LINES) {
+    logLines = logLines.slice(-LOG_MAX_LINES)
+  }
+  logText.value = logLines.join('\n')
+  scrollLogToEnd()
+}
+
 function appendLog(chunk) {
-  let next = logText.value + finiteText(chunk, '')
-  const lines = next.split('\n')
-  if (lines.length > LOG_MAX_LINES) next = lines.slice(-LOG_MAX_LINES).join('\n')
-  logText.value = next
+  const s = finiteText(chunk, '')
+  if (!s) return
+  pendingLogChunks.push(s)
+  if (typeof requestAnimationFrame !== 'function') {
+    flushLogChunks()
+    return
+  }
+  if (!logFlushRaf) {
+    logFlushRaf = requestAnimationFrame(flushLogChunks)
+  }
 }
 
 function scrollLogToEnd() {
@@ -808,7 +835,9 @@ function scrollLogToEnd() {
 function openLogs(c) {
   closeLogs()
   logName.value = finiteText(recGet(c, 'name'))
-  logText.value = t('docker.log_connecting') + '\n'
+  const banner = t('docker.log_connecting')
+  logLines = [banner, '']
+  logText.value = banner + '\n'
   logDrawer.value = true
   es = openContainerLogs(c.id, { tail: 300, follow: true })
   es.onmessage = (ev) => {
@@ -817,11 +846,14 @@ function openLogs(c) {
       appendLog('\n' + t('docker.log_driver_none') + '\n')
       es?.close(); es = null
     }
-    scrollLogToEnd()
   }
   es.onerror = () => { if (es) { appendLog(`\n—— ${t('docker.log_ended')} ——\n`); es.close(); es = null } }
 }
 function closeLogs() {
+  if (logFlushRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(logFlushRaf)
+  logFlushRaf = 0
+  pendingLogChunks = []
+  logLines = []
   if (logScrollRaf) cancelAnimationFrame(logScrollRaf)
   logScrollRaf = 0
   logScrollQueued = false

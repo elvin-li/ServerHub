@@ -264,13 +264,13 @@ const tab = ref('panel')
 
 // ── panel jobs state ─────────────────────────────────────────────────────
 const jobs = shallowRef([])
-const systemJobs = ref([])
+const systemJobs = shallowRef([])
 const jobsLoaded = ref(false)
 const jobsBusy = ref(false)
 const jobsError = ref('')
 const editorOpen = ref(false)
-const editing = ref(null)
-const runsFor = ref(null)
+const editing = shallowRef(null)
+const runsFor = shallowRef(null)
 const runs = shallowRef([])
 const runsLoaded = ref(false)
 const runsError = ref('')
@@ -342,6 +342,7 @@ async function loadJobs() {
 // and last-run status update themselves; the timer stops as soon as nothing
 // is running, so an idle page polls nothing.
 let pollTimer = null
+let pollPausedForHidden = false
 // With the panel dead mid-run, the stale `running` flag keeps this loop alive
 // forever — back it off like lib/poll.js (1.5^n, capped at 6x) instead of
 // asking a host that is not answering every 7 seconds.
@@ -350,22 +351,34 @@ const POLL_MS = 7000
 function pollDelay() {
   return Math.min(POLL_MS * Math.pow(1.5, pollFailures), POLL_MS * 6)
 }
+function onPollVisibility() {
+  if (pollStopped || !pollPausedForHidden) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  pollPausedForHidden = false
+  loadJobs()
+}
 function schedulePoll() {
   if (pollStopped || pollTimer) return
   if (!asArray(jobs.value).some(j => asRecord(j).running)) return
   pollTimer = setTimeout(() => {
     pollTimer = null
     if (pollStopped) return
-    // Skip the fetch while the tab is hidden but keep the loop armed, so the
-    // badge catches up shortly after the operator returns instead of a hidden
-    // tab asking the host for job status all night.
-    if (typeof document !== 'undefined' && document.hidden) schedulePoll()
-    else loadJobs()
+    // Pause without background wakeups while hidden; visibilitychange resumes.
+    if (typeof document !== 'undefined' && document.hidden) {
+      pollPausedForHidden = true
+      return
+    }
+    pollPausedForHidden = false
+    loadJobs()
   }, pollDelay())
 }
 
 onBeforeUnmount(() => {
   pollStopped = true
+  pollPausedForHidden = false
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onPollVisibility)
+  }
   if (pollTimer) clearTimeout(pollTimer)
   pollTimer = null
 })
@@ -470,7 +483,7 @@ async function openRuns(job) {
 }
 
 // ── launchd (system) tab state — unchanged read-only view ────────────────
-const data = ref(null)
+const data = shallowRef(null)
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -529,6 +542,9 @@ async function load() {
 }
 
 onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onPollVisibility)
+  }
   loadJobs()
   load()
 })

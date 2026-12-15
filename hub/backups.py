@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -21,7 +20,7 @@ from hub import secure_io
 from hub.config import cfg
 from hub.errors import CODES, api_error
 from hub.paths import CONFIG_FILE, DATA_DIR, user_home
-from hub.util import read_text_capped, run_capped, safe_json_loads, strftime_now, utf8_env
+from hub.util import kill_process_group, read_text_capped, run_capped, safe_json_loads, strftime_now, utf8_env
 from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
@@ -715,7 +714,7 @@ _RESTORE_HINTS: tuple[tuple[str, str], ...] = (
 )
 
 
-def restore_hint(name: str) -> str:
+def restore_hint(name: str, *, _pg: list | None = None) -> str:
     """The command that puts *name* back, or "" when this module cannot say.
 
     Matched on the filename so it also answers for artefacts written before this
@@ -730,7 +729,8 @@ def restore_hint(name: str) -> str:
     # Longest id first: ``teslamate_old_<stamp>`` also starts with
     # ``teslamate_``, and the hint carries ``--clean`` -- restoring one
     # target's dump into another target's database is not a hint.
-    for target in sorted(pg_targets(), key=lambda t: len(t["id"]), reverse=True):
+    targets = pg_targets() if _pg is None else _pg
+    for target in sorted(targets, key=lambda t: len(t["id"]), reverse=True):
         if name.startswith(f"{target['id']}_"):
             port = "" if target["port"] == 5432 else f" -p {target['port']}"
             return (
@@ -767,6 +767,7 @@ def scan_backups() -> list:
     roots = [BACKUP_ROOT, DATA_DIR]
     if home is not None:
         roots.insert(1, home / "Services" / "teslamate" / "backups")
+    targets = pg_targets()
     for root in roots:
         try:
             if not root.is_dir():
@@ -796,7 +797,7 @@ def scan_backups() -> list:
                 continue
             size, mtime = nums
             try:
-                hint = restore_hint(name)
+                hint = restore_hint(name, _pg=targets)
                 items.append({
                     "path": _as_text(p),
                     "name": _as_text(name),
@@ -1167,11 +1168,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     waiting for a process nobody is watching any more.  The child is started in
     its own session (``start_new_session``) so the whole group can go at once.
     """
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (OSError, ProcessLookupError):
-        with contextlib.suppress(Exception):
-            proc.kill()
+    kill_process_group(proc, kill_grace=2.0, sigkill_only=True)
 
 
 def _backup_immich_native() -> dict:
@@ -1217,8 +1214,8 @@ def _backup_immich_native() -> dict:
         with tempfile.TemporaryFile() as errfile:
             try:
                 dump = subprocess.Popen(
-                    argv, stdout=subprocess.PIPE, stderr=errfile, env=utf8_env(env),
-                    start_new_session=True,
+                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errfile,
+                    env=utf8_env(env), start_new_session=True,
                 )
             except FileNotFoundError:
                 # pg18 vanished between the _pg18_dump() probe and this spawn
@@ -1784,6 +1781,14 @@ def _recover_one(marker: Path, stack_id: str, info: dict) -> dict:
         pass
     try:
         marker.unlink()
+    except OSError:
+        pass
+    dest_dir = BACKUP_ROOT / "appdata" / stack_id
+    try:
+        if dest_dir.is_dir():
+            for leftover in dest_dir.iterdir():
+                if leftover.name.startswith(".staging-") and leftover.is_dir():
+                    shutil.rmtree(leftover, ignore_errors=True)
     except OSError:
         pass
     # _as_text on both: an undecodable marker *filename* (os

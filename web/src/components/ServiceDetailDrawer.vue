@@ -23,7 +23,7 @@
   <div class="drawer-bg" @click.self="emit('close')" role="presentation">
     <aside ref="panel" class="drawer svc-drawer" role="dialog" aria-modal="true" aria-labelledby="svc-detail-title" tabindex="-1">
       <div class="drawer-head">
-        <div>
+        <div class="drawer-head-info">
           <h2 id="svc-detail-title" class="drawer-title">{{ finiteText(recGet(service, 'name')) }}</h2>
           <div class="app-badges" style="margin-top:6px">
             <span class="chip">{{ kindLabel(recGet(service, 'kind')) }}</span>
@@ -64,6 +64,46 @@
         </div>
         <div v-if="asArray(recGet(service, 'links')).length" class="quick-links" style="margin-top:8px">
           <a v-for="l in asArray(recGet(service, 'links'))" :key="finiteText(recGet(l, 'url'))" class="btn tiny" :href="hrefText(recGet(l, 'url'))" target="_blank" rel="noopener">{{ finiteText(recGet(l, 'name')) }}</a>
+        </div>
+      </section>
+
+      <section class="drawer-sec" v-if="probeData">
+        <h3>{{ t('services.sec_probe') }} <span v-if="probeData.latency_ms != null" class="meta-count">{{ finiteText(probeData.latency_ms) }} ms</span></h3>
+        <div v-if="probeData.degraded_reason" class="hint-line">{{ finiteText(probeData.degraded_reason) }}</div>
+        <div v-if="probeBadges.length" class="probe-badges">
+          <div v-for="(b, i) in probeBadges" :key="i" class="probe-badge">
+            <span class="probe-badge-k">{{ finiteText(recGet(b, 'label')) }}</span>
+            <strong class="mono">{{ finiteText(recGet(b, 'value')) }}</strong>
+          </div>
+        </div>
+        <div v-if="probeModules.length" style="margin-top:10px">
+          <div class="probe-sub">{{ t('services.probe_modules') }}</div>
+          <div class="app-badges">
+            <span
+              v-for="(m, i) in probeModules"
+              :key="i"
+              class="chip probe-mod-chip"
+              :class="probeModuleClass(m)"
+              :title="probeModuleTitle(m)"
+            >
+              <span class="probe-mod-dot" aria-hidden="true"></span>
+              {{ finiteText(recGet(m, 'name') || recGet(m, 'id') || m) }}
+            </span>
+          </div>
+        </div>
+        <div v-if="probeToggleEntries.length" style="margin-top:10px">
+          <div class="probe-sub">{{ t('services.probe_toggles') }}</div>
+          <div class="probe-toggles">
+            <div v-for="item in probeToggleEntries" :key="item.key" class="probe-toggle-row">
+              <span class="mono">{{ item.key }}</span>
+              <MacSwitch
+                :checked="item.value"
+                :aria-label="item.key"
+                :disabled="busy || !probeTogglesWritable || !canManage"
+                @change="emit('probe-toggle', { key: item.key, value: $event })"
+              />
+            </div>
+          </div>
         </div>
       </section>
 
@@ -207,6 +247,7 @@ import { asArray, asRecord, finiteText, hrefText, jsonText, recGet } from '../li
 import { portOf, serviceLabels, signatureOf, stateChipClass } from '../lib/serviceActions'
 import { backendText } from '../lib/backendText'
 import ServiceActions from './ServiceActions.vue'
+import MacSwitch from './MacSwitch.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -228,7 +269,7 @@ const props = defineProps({
   logSource: { type: String, default: '' },
 })
 
-const emit = defineEmits(['close', 'act', 'load-logs', 'adopt', 'save-script', 'forget', 'save-override', 'hide', 'uninstall'])
+const emit = defineEmits(['close', 'act', 'load-logs', 'adopt', 'save-script', 'forget', 'save-override', 'hide', 'uninstall', 'probe-toggle'])
 
 const panel = ref(null)
 const editForm = reactive({ name: '', group: '', url: '', port: null })
@@ -240,6 +281,51 @@ const scriptForm = reactive({
   name: '', group: '', url: '', ports: '', start: '', stop: '',
 })
 const sig = computed(() => signatureOf(props.service))
+const probeData = computed(() => {
+  const raw = recGet(props.service, 'probe')
+  return raw && typeof raw === 'object' ? raw : null
+})
+const probeBadges = computed(() => asArray(probeData.value ? recGet(probeData.value, 'badges') : null))
+const probeModules = computed(() => asArray(probeData.value ? recGet(probeData.value, 'modules') : null))
+const probeTogglesObj = computed(() => {
+  const tgl = probeData.value ? recGet(probeData.value, 'toggles') : null
+  return tgl && typeof tgl === 'object' ? tgl : null
+})
+const probeTogglesWritable = computed(() => Boolean(probeTogglesObj.value && recGet(probeTogglesObj.value, 'writable')))
+const probeToggleEntries = computed(() => {
+  const vals = probeTogglesObj.value ? recGet(probeTogglesObj.value, 'values') : null
+  if (!vals || typeof vals !== 'object') return []
+  return Object.entries(vals).map(([key, value]) => ({ key, value: Boolean(value) }))
+})
+
+function probeModuleClass(m) {
+  const st = String(recGet(m, 'state') || '').toLowerCase()
+  if (recGet(m, 'ok') === false || ['error', 'failed', 'degraded', 'crashed', 'down'].includes(st)) {
+    return 'chip-warn'
+  }
+  if (recGet(m, 'enabled') === false || ['disabled', 'stopped', 'idle', 'off'].includes(st)) {
+    return 'chip-muted'
+  }
+  return 'chip-ok'
+}
+
+function probeModuleTitle(m) {
+  if (!m || typeof m !== 'object') return ''
+  const parts = []
+  const st = recGet(m, 'state')
+  if (st) parts.push(finiteText(st))
+  const up = Number(recGet(m, 'uptime_secs'))
+  if (Number.isFinite(up) && up > 0) {
+    if (up < 60) parts.push(`${Math.round(up)}s`)
+    else if (up < 3600) parts.push(`${Math.floor(up / 60)}m`)
+    else parts.push(`${Math.floor(up / 3600)}h ${Math.floor((up % 3600) / 60)}m`)
+  }
+  const restarts = Number(recGet(m, 'restarts'))
+  if (Number.isFinite(restarts) && restarts > 0) parts.push(`↻${restarts}`)
+  const err = recGet(m, 'last_error')
+  if (err) parts.push(finiteText(err))
+  return parts.join(' · ')
+}
 
 function parsePorts(raw) {
   return String(raw || '')
@@ -364,9 +450,10 @@ useDismissable(() => props.service, () => emit('close'), panel, {
 
 <style scoped>
 .svc-drawer { overflow: auto; width: min(640px, 100%); }
+.drawer-head-info { min-width: 0; }
 .drawer-sec { margin-bottom: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
 .drawer-sec h3 { margin: 0 0 8px; font-size: 11px; color: var(--sub); text-transform: uppercase; letter-spacing: .5px; font-weight: 700; }
-.sub-id { font-size: 10px; color: var(--sub); margin-top: 2px; }
+.sub-id { font-size: 10px; color: var(--sub); margin-top: 2px; overflow-wrap: anywhere; }
 .meta-count { font-weight: 600; }
 .hint-line { font-size: 12px; color: var(--sub); margin: 0 0 8px; }
 .quick-links { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
@@ -385,10 +472,38 @@ useDismissable(() => props.service, () => emit('close'), panel, {
 .ports-list { font-size: 11px; color: var(--sub); margin-top: 6px; }
 .plain-list { margin: 0; padding-left: 18px; font-size: 11px; }
 .mini-log { max-height: 160px; }
+.probe-badges { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 8px; }
+.probe-badge {
+  padding: 7px 10px; border: 1px solid var(--line); border-left: 2px solid var(--accent);
+  border-radius: 6px; background: var(--bg);
+  display: flex; flex-direction: column; gap: 2px; font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.probe-badge strong { min-width: 0; overflow-wrap: anywhere; }
+.probe-badge-k { font-size: 10.5px; color: var(--sub); }
+.probe-sub { font-size: 11px; color: var(--sub); margin-bottom: 6px; font-weight: 600; }
+.probe-mod-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.probe-mod-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+.chip-warn .probe-mod-dot { background: var(--warn); }
+.chip-muted .probe-mod-dot { background: var(--sub); opacity: .65; }
+.probe-toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 6px 10px; }
+.probe-toggle-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg); font-size: 12px;
+  min-width: 0;
+}
+.probe-toggle-row .mono {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .app-badges { display: flex; flex-wrap: wrap; gap: 4px; }
-.chip {
+:where(.chip) {
   border: 1px solid var(--line); background: var(--card); color: var(--txt);
-  border-radius: var(--radius-pill); padding: 4px 12px; font-size: 12px; cursor: pointer;
+  border-radius: var(--radius-pill); padding: 4px 12px; font-size: 12px; cursor: default;
   font-weight: 500; transition: border-color .12s, box-shadow .12s;
 }
 .chip-ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
@@ -397,9 +512,14 @@ useDismissable(() => props.service, () => emit('close'), panel, {
   border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
   color: var(--warn-text);
 }
+.chip-down {
+  background: color-mix(in srgb, var(--down) 14%, var(--card));
+  border-color: color-mix(in srgb, var(--down) 40%, var(--line));
+  color: var(--down-text);
+}
 .chip-muted { opacity: .85; }
 /* Ink, so the AA tint — raw --accent is 2.3-4.0:1 on --card in most themes. */
-.chip-sig {
+:where(.chip-sig) {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--accent-text); font-weight: 600;
   display: inline-block; white-space: nowrap; overflow-wrap: normal; word-break: normal;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;

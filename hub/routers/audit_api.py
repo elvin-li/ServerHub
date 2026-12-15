@@ -61,9 +61,10 @@ def _page_rows(limit: int) -> list:
     except BaseException:
         return []
     out = []
+    pre_shaped = audit.recent is audit._ORIG_RECENT
     for row in seq:
         try:
-            shaped = audit._jsonable(audit.redact(row))
+            shaped = audit.redact(row) if pre_shaped else audit._jsonable(audit.redact(row))
         except _CONTROL_FLOW:
             raise
         except BaseException:

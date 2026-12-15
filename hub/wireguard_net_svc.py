@@ -640,7 +640,7 @@ def endpoint_resolution() -> dict:
     if bad:
         result.update(ok=False, reason="not_this_host", unreachable=bad)
         if any(":" in address for address in bad):
-            result["suggest"] = stable_local_addresses()[:2]
+            result["suggest"] = [a for a in local if ":" in a][:2]
     return result
 
 

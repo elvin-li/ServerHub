@@ -95,7 +95,9 @@ DOMAIN="gui/$(id -u)"
 LOCK_DIR="${STATE_FILE}.lck"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   # Reclaim stale lock directory left after an unclean exit (e.g. SIGKILL).
-  age=$(( $(date +%s) - $(_stat_int %m %Y "$LOCK_DIR") ))
+  lock_mtime="$(_stat_int %m %Y "$LOCK_DIR")"
+  [ "$lock_mtime" -gt 0 ] || exit 0
+  age=$(( $(date +%s) - lock_mtime ))
   if [ "$age" -le 180 ]; then
     exit 0
   fi
@@ -114,9 +116,17 @@ log() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LOG"; }
 
 # Keep the log from growing without bound; this runs every minute forever.
 if [ -f "$LOG" ] && [ "$(_stat_file_size "$LOG")" -gt 262144 ]; then
-  tmp="$LOG.$$.tmp"
-  tail -n 500 "$LOG" > "$tmp" 2>/dev/null && mv "$tmp" "$LOG"
-  rm -f "$tmp"
+  if [ -L "$LOG" ]; then
+    tmp="$(mktemp 2>/dev/null || printf '%s.%s.tmp' "$LOG" "$$")"
+    if tail -n 500 "$LOG" > "$tmp" 2>/dev/null; then
+      cat "$tmp" > "$LOG" 2>/dev/null || true
+    fi
+    rm -f "$tmp"
+  else
+    tmp="$LOG.$$.tmp"
+    tail -n 500 "$LOG" > "$tmp" 2>/dev/null && mv "$tmp" "$LOG"
+    rm -f "$tmp"
+  fi
 fi
 
 # Backstop rotation for the panel's launchd logs.  launchd appends to
@@ -136,13 +146,14 @@ for panel_log in "$HOME/Library/Logs/serverhub.out.log" \
                  "$HOME/Library/Logs/serverhub-watchdog.err.log"; do
   [ -f "$panel_log" ] || continue
   [ "$(_stat_file_size "$panel_log")" -gt "$PANEL_LOG_MAX" ] || continue
-  if gzip -c "$panel_log" > "$panel_log.0.gz" 2>/dev/null; then
+  gz_tmp="$panel_log.0.gz.$$.tmp"
+  if gzip -c "$panel_log" > "$gz_tmp" 2>/dev/null && mv -f "$gz_tmp" "$panel_log.0.gz" 2>/dev/null; then
     : > "$panel_log"
     log "rotated $(basename "$panel_log") past $PANEL_LOG_MAX bytes into $(basename "$panel_log").0.gz"
   else
     # Failed compress (full disk, most likely): keep the original intact and
     # drop the partial archive rather than truncating data away.
-    rm -f "$panel_log.0.gz"
+    rm -f "$gz_tmp" "$panel_log.0.gz"
   fi
 done
 

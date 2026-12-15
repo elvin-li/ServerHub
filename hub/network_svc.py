@@ -1178,7 +1178,9 @@ def remove_ip_alias(device: str, ip: str) -> dict:
 _alias_thread = None
 _alias_stop = None
 _alias_lock = threading.RLock()
-_failover_lock = threading.Lock()
+_failover_tick_lock = threading.Lock()
+_failover_state_lock = threading.Lock()
+_ORIG_SH = sh
 _failover_state = {
     "mode": "starting",
     "wired_failures": 0,
@@ -1770,17 +1772,34 @@ def _wired_devices() -> list[dict]:
     return devices
 
 
-def _service_gateway_for_device(device: str) -> dict:
-    # ``_rows`` + ``_mapping_get`` + ``_as_text``: a poisoned order listing or
-    # a row whose stored device ``__eq__`` bombs can otherwise raise out of
-    # the ``next`` generator on the failover probe path.
+def _service_gateway_for_device(device: str, *, _ip: str | None = None) -> dict:
+    can_reuse = getattr(_loop_local, "reuse", False) and sh is _ORIG_SH
+    fp = None
+    cache_key = f"service_gateway:{device}"
+    if can_reuse:
+        order_fp = _static_fingerprint("service_order")
+        if order_fp is not None:
+            dev_ip = _ip if _ip is not None else _primary_ipv4_for_device(device)
+            fp = (order_fp, dev_ip)
+            with _static_lock:
+                hit = _static_store.get(cache_key)
+            if (
+                hit is not None
+                and hit[0] == fp
+                and time.monotonic() - hit[2] < _STATIC_REUSE_MAX
+            ):
+                return dict(hit[1])
     entry = None
     for item in _rows(_network_service_order_entries()):
         if _isinst(item, dict) and _as_text(_mapping_get(item, "device")) == device:
             entry = item
             break
     if not entry:
-        return {"service": None, "gateway": None}
+        res = {"service": None, "gateway": None}
+        if fp is not None:
+            with _static_lock:
+                _static_store[cache_key] = (fp, res, time.monotonic())
+        return dict(res)
     service_name = _as_text(_mapping_get(entry, "name"))
     rc, out, _ = _sh([NS, "-getinfo", service_name], timeout=8)
     gateway = None
@@ -1789,7 +1808,14 @@ def _service_gateway_for_device(device: str) -> dict:
         candidate = match.group(1) if match else ""
         if _valid_ip(candidate) and candidate != "0.0.0.0":
             gateway = candidate
-    return {"service": service_name, "gateway": gateway}
+    res = {"service": service_name, "gateway": gateway}
+    if fp is not None and rc == 0:
+        with _static_lock:
+            _static_store[cache_key] = (fp, res, time.monotonic())
+    return dict(res)
+
+
+_ORIG_SERVICE_GATEWAY_FOR_DEVICE = _service_gateway_for_device
 
 
 def _probe_wired_device(
@@ -1798,7 +1824,11 @@ def _probe_wired_device(
     ip = _primary_ipv4_for_device(device, iface=iface)
     if not ip:
         return {"ok": False, "device": device, "ip": None, "gateway": None, "reason": "link or IPv4 not ready"}
-    service = _service_gateway_for_device(device)
+    service = (
+        _service_gateway_for_device(device, _ip=ip)
+        if _service_gateway_for_device is _ORIG_SERVICE_GATEWAY_FOR_DEVICE
+        else _service_gateway_for_device(device)
+    )
     gateway = service.get("gateway")
     if not gateway:
         return {
@@ -1837,24 +1867,20 @@ def _probe_wired_device(
 def network_failover_tick(force: bool = False) -> dict:
     """Power-save Wi-Fi while wired is healthy; restore it after stable failure."""
     conf = _failover_settings()
-    with _failover_lock:
+    with _failover_tick_lock:
         if not conf["enabled"]:
             result = {"ok": True, "enabled": False, "mode": "disabled", "action": None}
-            _failover_state.update(mode="disabled", last_check_at=strftime_now("%Y-%m-%d %H:%M:%S"), last_result=result)
+            with _failover_state_lock:
+                _failover_state.update(
+                    mode="disabled",
+                    last_check_at=strftime_now("%Y-%m-%d %H:%M:%S"),
+                    last_result=result,
+                )
             return result
 
         wired = _wired_devices()
         if not wired and not hardware_ports() and _networksetup_missing():
-            # An empty hardware-port listing with networksetup confirmed
-            # absent is the tool gone, not a Mac without wired adapters — POST
-            # /failover/run can otherwise answer 200 ok:false with the nested
-            # "No Wi-Fi adapter found" lie. The background loop wraps this
-            # tick in its own try, so the coded raise only reaches HTTP.
             raise api_error("network.networksetup_missing")
-        # ``_rows`` + ``_mapping_get`` + ``_as_text``, not a bare
-        # comprehension: a poisoned ``interfaces()`` listing or a row whose
-        # stored name bombs / is unhashable can otherwise trigger HTTP 500
-        # POST /failover/run before any probe ran.
         iface_map = {}
         for iface in _rows(interfaces()):
             if not _isinst(iface, dict):
@@ -1863,16 +1889,18 @@ def network_failover_tick(force: bool = False) -> dict:
             if name:
                 iface_map[name] = iface
 
-        # Read here, on the calling thread: fan_out may run the probes on pool
-        # threads, which never carry the loop's flag.  Passed only when set, so
-        # every other caller makes the same call as before (tests replace the
-        # probe with the old three-argument signature).
-        native_kwargs = {"native": True} if getattr(_loop_local, "reuse", False) else {}
+        loop_reuse = getattr(_loop_local, "reuse", False)
+        native_kwargs = {"native": True} if loop_reuse else {}
+        if loop_reuse and wired:
+            _network_service_order_entries()
 
         def probe(item) -> dict:
             """Never raises: `fan_out` re-raises on iteration, and losing the whole
             batch here would read as "no wired link" and switch Wi-Fi back on."""
             device = item["device"]
+            prev_reuse = getattr(_loop_local, "reuse", False)
+            if loop_reuse and not prev_reuse:
+                _loop_local.reuse = True
             try:
                 return _probe_wired_device(
                     device, conf["probe_timeout_ms"], iface=iface_map.get(device),
@@ -1881,27 +1909,17 @@ def network_failover_tick(force: bool = False) -> dict:
             except _CONTROL_FLOW:
                 raise
             except BaseException as exc:  # noqa: BLE001 - reported, not swallowed
-                # The label stays ASCII on purpose: the payload is the operating
-                # system's own message ("no route to host"), which has no
-                # translation, and hub/errors.py is for text we author.
                 return {
                     "ok": False, "device": device, "ip": None, "gateway": None,
                     "reason": "probe failed: " + _as_text(exc),
                 }
+            finally:
+                if loop_reuse and not prev_reuse:
+                    _loop_local.reuse = False
 
-        # Every wired device is probed regardless -- the healthy pick below reads the
-        # finished list -- so there is no short-circuit to preserve, and in series a
-        # machine with two wired links waited out both ping timeouts on a poll that
-        # runs on a timer.  `fan_out` keeps device order, so which link is chosen as
-        # healthy stays deterministic rather than depending on which ping returned
-        # first.
         probes = fan_out(probe, wired)
         healthy = next((probe_result for probe_result in probes if probe_result.get("ok")), None)
         if not healthy and wired and not iface_map and _ifconfig_missing():
-            # networksetup still lists wired adapters, but every probe read
-            # "link or IPv4 not ready" because a vanished ifconfig emptied
-            # the interface table — blaming the link for a missing host
-            # tool.  Disk-confirmed on the empty-table failure path only.
             raise api_error("network.ifconfig_missing")
         if (
             not healthy
@@ -1912,13 +1930,6 @@ def network_failover_tick(force: bool = False) -> dict:
             )
             and _cli_gone(PING)
         ):
-            # A probe that reached the ping spawn and got ``sh``'s vanished
-            # sentinel is not an unreachable gateway.  Before this raise, a
-            # vanished /sbin/ping read every wired link as dead: the tick
-            # switched the Wi-Fi radio ON and answered 200 mode wifi_backup
-            # — mutating radio state over a missing host tool.  The raise
-            # sits before the wifi read/action on purpose, and the
-            # background loop's own try wraps the tick.
             raise api_error("network.ping_missing")
         wifi = wifi_power_status()
         action = None
@@ -1926,33 +1937,36 @@ def network_failover_tick(force: bool = False) -> dict:
 
         wifi_preferred = False
         if healthy:
-            _failover_state["wired_successes"] += 1
-            _failover_state["wired_failures"] = 0
-            threshold_met = force or _failover_state["wired_successes"] >= conf["recover_threshold"]
+            with _failover_state_lock:
+                _failover_state["wired_successes"] += 1
+                _failover_state["wired_failures"] = 0
+                wired_successes = _failover_state["wired_successes"]
+            threshold_met = force or wired_successes >= conf["recover_threshold"]
             if conf["power_save_wifi"] and wifi.get("on") is True and threshold_met:
-                # Power-saving the radio is for a wired-preferred order.  When
-                # the user put Wi-Fi first (the wifi / wifi_only profiles turn
-                # it on and move it up), switching it off here silently undid
-                # that choice on the next tick.
                 wifi_preferred = _wifi_preferred(_as_text(wifi.get("device")))
                 if not wifi_preferred:
                     action = "wifi_off"
                     action_result = set_wifi_power(False)
             mode = "wired"
         else:
-            _failover_state["wired_failures"] += 1
-            _failover_state["wired_successes"] = 0
-            threshold_met = force or _failover_state["wired_failures"] >= conf["fail_threshold"]
+            with _failover_state_lock:
+                _failover_state["wired_failures"] += 1
+                _failover_state["wired_successes"] = 0
+                wired_failures = _failover_state["wired_failures"]
+            threshold_met = force or wired_failures >= conf["fail_threshold"]
             if wifi.get("on") is False and threshold_met:
                 action = "wifi_on"
                 action_result = set_wifi_power(True)
             mode = "wifi_backup" if wifi.get("on") is not False or action == "wifi_on" else "waiting_for_failover"
 
-        if action:
-            _failover_state["last_action"] = action
-            _failover_state["last_action_at"] = strftime_now("%Y-%m-%d %H:%M:%S")
-            if action_result and action_result.get("ok"):
-                wifi = {**wifi, "on": action == "wifi_on"}
+        with _failover_state_lock:
+            if action:
+                _failover_state["last_action"] = action
+                _failover_state["last_action_at"] = strftime_now("%Y-%m-%d %H:%M:%S")
+                if action_result and action_result.get("ok"):
+                    wifi = {**wifi, "on": action == "wifi_on"}
+            cur_failures = _failover_state["wired_failures"]
+            cur_successes = _failover_state["wired_successes"]
         result = {
             "ok": bool(wired) and (action_result is None or bool(action_result.get("ok"))),
             "enabled": True,
@@ -1963,15 +1977,16 @@ def network_failover_tick(force: bool = False) -> dict:
             "wifi": wifi,
             "action": action,
             "action_result": action_result,
-            "wired_failures": _failover_state["wired_failures"],
-            "wired_successes": _failover_state["wired_successes"],
+            "wired_failures": cur_failures,
+            "wired_successes": cur_successes,
             "wifi_preferred": wifi_preferred,
         }
-        _failover_state.update(
-            mode=mode,
-            last_check_at=strftime_now("%Y-%m-%d %H:%M:%S"),
-            last_result=result,
-        )
+        with _failover_state_lock:
+            _failover_state.update(
+                mode=mode,
+                last_check_at=strftime_now("%Y-%m-%d %H:%M:%S"),
+                last_result=result,
+            )
         return result
 
 
@@ -2001,7 +2016,7 @@ def _wifi_preferred(wifi_device: str) -> bool:
 
 
 def network_failover_status() -> dict:
-    with _failover_lock:
+    with _failover_state_lock:
         state = dict(_failover_state)
     return {"config": _failover_settings(), "state": state}
 
@@ -2445,17 +2460,11 @@ def docker_networks_detail() -> list:
             continue
         rows.append((p[0], p[1], p[2], p[3]))  # id, name, driver, scope
 
-    def _detail(row: tuple) -> dict:
-        nid, name, driver, scope = row
+    def _build_row(nid: str, name: str, driver: str, scope: str, n: dict | None) -> dict:
         containers: list = []
         subnet = gateway = ""
-        rc2, jout, _ = docker("network", "inspect", name, timeout=10)
-        if rc2 == 0:
+        if _isinst(n, dict):
             try:
-                # docker inspect is a list; a dict/string malformed can
-                # otherwise AttributeError on ``.get`` inside this page
-                # collector.
-                n = inspect_object(jout) or {}
                 ipam_obj = n.get("IPAM") if _isinst(n.get("IPAM"), dict) else {}
                 ipam = ipam_obj.get("Config") if _isinst(ipam_obj.get("Config"), list) else []
                 first = ipam[0] if ipam and _isinst(ipam[0], dict) else {}
@@ -2486,7 +2495,53 @@ def docker_networks_detail() -> list:
             "builtin": name in ("bridge", "host", "none"),
         }
 
-    # `docker network inspect` per network is the bottleneck — fan out.
+    def _detail(row: tuple) -> dict:
+        nid, name, driver, scope = row
+        n = None
+        rc2, jout, _ = docker("network", "inspect", name, timeout=10)
+        if rc2 == 0:
+            try:
+                n = inspect_object(jout) or {}
+            except _CONTROL_FLOW:
+                raise
+            except BaseException:
+                n = None
+        return _build_row(nid, name, driver, scope, n)
+
+    if len(rows) > 1:
+        rc_b, bout, _ = docker("network", "inspect", *[r[1] for r in rows], timeout=12)
+        if rc_b == 0:
+            try:
+                from hub.util import safe_json_loads
+                parsed = safe_json_loads(bout)
+            except (ValueError, RecursionError):
+                parsed = None
+            if _isinst(parsed, list):
+                by_key: dict[str, dict] = {}
+                for entry in parsed:
+                    if not _isinst(entry, dict):
+                        continue
+                    ename = entry.get("Name")
+                    eid = entry.get("Id")
+                    if _isinst(ename, str) and ename:
+                        by_key[ename] = entry
+                    if _isinst(eid, str) and eid:
+                        by_key[eid[:12]] = entry
+                results: list[dict | None] = [None] * len(rows)
+                missing_idx: list[int] = []
+                for idx, (nid, name, driver, scope) in enumerate(rows):
+                    hit = by_key.get(name) or by_key.get(nid[:12])
+                    if hit is not None:
+                        results[idx] = _build_row(nid, name, driver, scope, hit)
+                    else:
+                        missing_idx.append(idx)
+                if missing_idx:
+                    fallback = fan_out(_detail, [rows[i] for i in missing_idx])
+                    for idx, item in zip(missing_idx, fallback):
+                        results[idx] = item
+                return results  # type: ignore[return-value]
+
+    # Single network or fallback when batch inspect fails/returns partial JSON.
     return fan_out(_detail, rows)
 
 

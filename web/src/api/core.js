@@ -155,7 +155,28 @@ export const jsonBody = (method, body) => ({
 })
 
 export const logoutAuth = () => json('/api/auth/logout', { method: 'POST' })
-export const getStatus = () => json('/api/status')
+let statusInFlight = null
+let statusFetchFn = null
+let statusTimerFn = null
+export const getStatus = () => {
+  const curFetch = globalThis.fetch
+  const curTimer = globalThis.setTimeout
+  if (!statusInFlight || statusFetchFn !== curFetch || statusTimerFn !== curTimer) {
+    statusFetchFn = curFetch
+    statusTimerFn = curTimer
+    const req = json('/api/status')
+    const clear = () => {
+      if (statusInFlight === req) {
+        statusInFlight = null
+        statusFetchFn = null
+        statusTimerFn = null
+      }
+    }
+    req.then(clear, clear)
+    statusInFlight = req
+  }
+  return statusInFlight
+}
 export const putSettings = (body) =>
   json('/api/settings', {
     method: 'PUT',
@@ -164,4 +185,4 @@ export const putSettings = (body) =>
   })
 export const getPhotosHubStatus = () => json('/api/photoshub/status')
 export const getAssistantCatalog = (locale = 'zh-CN') =>
-  json(`/api/assistant/catalog?locale=${asUri(locale)}`)
+  json(`/api/assistant/catalog?locale=${asUri(locale)}`, { priority: 'low' })

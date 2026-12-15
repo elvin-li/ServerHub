@@ -272,36 +272,34 @@ function endDrillBusy(generation) {
 
 async function loadUps() {
   const generation = beginRead('ups')
-  try {
-    const next = asRecord(await getUps())
-    if (!readCurrent('ups', generation)) return
-    upsInfo.value = next
-    upsError.value = ''
-    const settings = asRecord(next.settings)
-    const sd = asRecord(settings.shutdown)
-    upsForm.value = {
-      alerts_enabled: settings.alerts_enabled !== false,
-      low_battery_pct: settings.low_battery_pct ?? 20,
-      shutdown: {
-        enabled: sd.enabled === true,
-        trigger_pct: sd.trigger_pct ?? '',
-        trigger_remaining_min: sd.trigger_remaining_min ?? '',
-        require_both: sd.require_both === true,
-        stacksMode: Array.isArray(sd.stacks) ? 'custom' : 'all',
-        stop_scripts: [...asArray(sd.stop_scripts)],
-      },
-    }
-  } catch (e) {
-    if (!readCurrent('ups', generation)) return
-    upsError.value = finiteText(e.message || String(e), '')
-    toast('❌ ' + finiteText(e.message))
+  const [upsRes, planRes] = await Promise.allSettled([getUps(), getUpsShutdownPlan()])
+  if (!readCurrent('ups', generation)) return
+  if (upsRes.status !== 'fulfilled') {
+    const e = upsRes.reason
+    upsError.value = finiteText(e?.message || String(e), '')
+    toast('❌ ' + finiteText(e?.message || String(e)))
     return
   }
-  // Catalog for the stack/script pickers; enumeration is a docker round-trip,
-  // so a failure degrades to "no pickers" rather than blocking the card.
-  try {
-    const plan = asRecord(await getUpsShutdownPlan())
-    if (!readCurrent('ups', generation)) return
+  const next = asRecord(upsRes.value)
+  upsInfo.value = next
+  upsError.value = ''
+  const settings = asRecord(next.settings)
+  const sd = asRecord(settings.shutdown)
+  upsForm.value = {
+    alerts_enabled: settings.alerts_enabled !== false,
+    low_battery_pct: settings.low_battery_pct ?? 20,
+    shutdown: {
+      enabled: sd.enabled === true,
+      trigger_pct: sd.trigger_pct ?? '',
+      trigger_remaining_min: sd.trigger_remaining_min ?? '',
+      require_both: sd.require_both === true,
+      stacksMode: Array.isArray(sd.stacks) ? 'custom' : 'all',
+      stop_scripts: [...asArray(sd.stop_scripts)],
+    },
+  }
+  // Catalog for the stack/script pickers; failure degrades to no pickers.
+  if (planRes.status === 'fulfilled') {
+    const plan = asRecord(planRes.value)
     upsPlan.value = {
       ...plan,
       catalog: {
@@ -310,11 +308,9 @@ async function loadUps() {
         scripts: asArray(asRecord(plan.catalog).scripts).map((s) => asRecord(s)),
       },
     }
-  } catch {
-    if (!readCurrent('ups', generation)) return
+  } else {
     upsPlan.value = null
   }
-  if (!readCurrent('ups', generation)) return
   buildStackRows()
 }
 

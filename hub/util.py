@@ -762,6 +762,7 @@ _noisy_log_at: dict[tuple[str, tuple[str, ...]], float] = {}
 #: keeps a handful of entries -- one per command that is actually broken --
 #: so passing this means argv is carrying identifiers rather than repeating.
 _NOISY_SWEEP_AT = 256
+_NOISY_LOG_MAX = 512
 
 
 def _cmd_key(cmd) -> tuple[str, ...]:
@@ -783,6 +784,8 @@ def _log_once(kind: str, cmd, message: str) -> None:
             for spent, at in list(_noisy_log_at.items()):
                 if now - at >= _TIMEOUT_LOG_GAP:
                     del _noisy_log_at[spent]
+            while len(_noisy_log_at) >= _NOISY_LOG_MAX:
+                _noisy_log_at.pop(next(iter(_noisy_log_at)), None)
         _noisy_log_at[key] = now
     log.warning(message, cmd)
 
@@ -834,6 +837,7 @@ def _exe_missing(cmd, shell: bool = False) -> bool:
 _PROBE_HOLD_FIRST = 20.0
 _PROBE_HOLD_MAX = 300.0
 _PROBE_HOLD_SWEEP_AT = 256
+_PROBE_HOLD_MAX_ENTRIES = 512
 _probe_clock = time.monotonic
 _probe_lock = threading.Lock()
 _probe_hold: dict[tuple[str, ...], tuple[float, int]] = {}
@@ -892,6 +896,8 @@ def _probe_timed_out(cmd) -> None:
             for spent, (until, _n) in list(_probe_hold.items()):
                 if until <= now - _PROBE_HOLD_MAX:
                     del _probe_hold[spent]
+            while len(_probe_hold) >= _PROBE_HOLD_MAX_ENTRIES:
+                _probe_hold.pop(next(iter(_probe_hold)), None)
         _probe_hold[key] = (now + hold, streak)
 
 
@@ -1189,6 +1195,44 @@ class discard_on_exit:
         return False
 
 
+def kill_process_group(
+    proc: subprocess.Popen,
+    *,
+    term_grace: float = 5.0,
+    kill_grace: float = 2.0,
+    sigkill_only: bool = False,
+) -> None:
+    """Terminate *proc* and its entire process group cleanly."""
+    import signal as _signal
+
+    steps = (
+        ((_signal.SIGKILL, kill_grace),)
+        if sigkill_only
+        else ((_signal.SIGTERM, term_grace), (_signal.SIGKILL, kill_grace))
+    )
+    pid = getattr(proc, "pid", None)
+    for sig, grace in steps:
+        if proc.poll() is not None:
+            return
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            try:
+                os.killpg(pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                return
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                return
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except BaseException:
+            return
+
+
 def _run_pipe_bounded(
     cmd,
     *,
@@ -1213,11 +1257,13 @@ def _run_pipe_bounded(
     stderr_target = subprocess.STDOUT if merge_stderr else subprocess.PIPE
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=stderr_target,
         shell=shell,
         env=env,
         cwd=cwd,
+        start_new_session=True,
     )
     bufs = {"out": bytearray(), "err": bytearray()}
     truncated = False
@@ -1282,14 +1328,7 @@ def _run_pipe_bounded(
             del bufs["out"][:-cap]
         return rc, bytes(bufs["out"]), bytes(bufs["err"]), truncated
     except BaseException:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=1)
-        except BaseException:
-            pass
+        kill_process_group(proc, term_grace=0.5, kill_grace=1.0, sigkill_only=True)
         raise
     finally:
         if sel is not None:
@@ -1414,7 +1453,7 @@ def run_bytes(cmd, timeout=10, cap=_BYTES_CAP, runner=None):
     argv = as_argv(cmd)
     if argv is None:
         return -1, b"", b"invalid argv"
-    if runner is None and subprocess.run is _ORIG_SUBPROCESS_RUN:
+    if (runner is None or runner is _ORIG_SUBPROCESS_RUN) and subprocess.run is _ORIG_SUBPROCESS_RUN:
         if _exe_missing(argv):
             return -1, b"", b"not found"
         if _probe_held(argv):

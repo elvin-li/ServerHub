@@ -229,3 +229,33 @@ describe('override editor vs background re-read', () => {
     w.unmount()
   })
 })
+
+describe('generalized HTTP probe section', () => {
+  it('renders badges, classifies module chips, and toggles via MacSwitch', async () => {
+    const probed = {
+      ...launchdService,
+      probe: {
+        ok: true,
+        degraded: false,
+        latency_ms: 4,
+        badges: [{ label: 'Role', value: 'secondary' }],
+        modules: [
+          { name: 'cloud_ot', state: 'running', enabled: true, uptime_secs: 3720 },
+          { name: 'ha_mqtt', state: 'disabled', enabled: false },
+          { name: 'ble_mesh', state: 'failed', last_error: 'timeout' },
+        ],
+        toggles: { writable: true, values: { ha_mqtt: false } },
+      },
+    }
+    const w = mountDrawer({ service: probed, canManage: true })
+    expect(w.find('.probe-badge strong').text()).toBe('secondary')
+    const chips = w.findAll('.probe-mod-chip')
+    expect(chips[0].classes()).toContain('chip-ok')
+    expect(chips[1].classes()).toContain('chip-muted')
+    expect(chips[2].classes()).toContain('chip-warn')
+    const sw = w.find('.probe-toggle-row button[role="switch"]')
+    await sw.trigger('click')
+    expect(w.emitted('probe-toggle')).toEqual([[{ key: 'ha_mqtt', value: true }]])
+    w.unmount()
+  })
+})

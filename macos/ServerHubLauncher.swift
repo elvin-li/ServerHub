@@ -240,11 +240,12 @@ private var serviceActionLabels: [String: String] {
 }
 
 private func visibleActions(_ service: PanelService) -> [(id: String, title: String)] {
+    let labels = serviceActionLabels
     var actions: [(id: String, title: String)] = []
     for action in service.actions ?? [] {
         if action == "logs" {
             actions.append((id: action, title: localized("📄 查看日志", "📄 View Logs", "📄 ログを見る")))
-        } else if let title = serviceActionLabels[action] {
+        } else if let title = labels[action] {
             actions.append((id: action, title: title))
         }
     }
@@ -346,6 +347,12 @@ private final class ServiceManager: @unchecked Sendable {
     private let tokenLock = NSLock()
     private var cachedLocalToken: String?
     private var cachedTokenMtime: Date?
+    private static let statusBodyLimit = 512 * 1024
+    private static let tokenFileLimit = 4096
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -480,17 +487,30 @@ private final class ServiceManager: @unchecked Sendable {
     ) -> CommandResult {
         let process = Process()
         let pipe = Pipe()
+        defer {
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+        }
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
         do {
             try process.run()
+            try? pipe.fileHandleForWriting.close()
+            let timeoutItem = DispatchWorkItem { [weak process] in
+                if let proc = process, proc.isRunning {
+                    proc.terminate()
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30, execute: timeoutItem)
             // Drain the pipe before waitUntilExit so a child producing more than
             // the kernel pipe buffer (~64 KiB) cannot deadlock waiting to write.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
+            timeoutItem.cancel()
             return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
         } catch {
             return CommandResult(status: 127, output: error.localizedDescription)
@@ -519,10 +539,20 @@ private final class ServiceManager: @unchecked Sendable {
         return run(pythonURL.path, ["-I", "-B", "-c", PythonScripts.bootstrap], environment: runtimeEnvironment)
     }
 
+    private func readLimitedUTF8(from url: URL, maxBytes: Int) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes + 1),
+              data.count <= maxBytes,
+              let text = String(data: data, encoding: .utf8)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return nil }
+        return text
+    }
+
     func setupToken() -> String? {
-        guard let token = try? String(contentsOf: setupTokenURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { return nil }
-        return token
+        readLimitedUTF8(from: setupTokenURL, maxBytes: Self.tokenFileLimit)
     }
 
     func waitUntilHealthy(timeout: TimeInterval = 20) -> Bool {
@@ -532,12 +562,15 @@ private final class ServiceManager: @unchecked Sendable {
             request.timeoutInterval = 1
             let completed = DispatchSemaphore(value: 0)
             let healthy = ResultBox<Bool>()
-            session.dataTask(with: request) { _, response, _ in
+            let task = session.dataTask(with: request) { _, response, _ in
                 healthy.value = (response as? HTTPURLResponse)?.statusCode == 200
                 completed.signal()
-            }.resume()
-            if completed.wait(timeout: .now() + 2) == .success, healthy.value == true {
-                return true
+            }
+            task.resume()
+            if completed.wait(timeout: .now() + 2) == .success {
+                if healthy.value == true { return true }
+            } else {
+                task.cancel()
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
@@ -627,7 +660,8 @@ private final class ServiceManager: @unchecked Sendable {
     }
 
     func startPanel() -> CommandResult {
-        if let existing = loadedPanelLabel(), existing != Labels.panel {
+        let existingLabel = loadedPanelLabel()
+        if let existing = existingLabel, existing != Labels.panel {
             // Another lineage already owns :8086. Writing local.serverhub on
             // top of com.elvin.serverhub is what produced EADDRINUSE loops
             // and the settings.auth wipe.
@@ -635,7 +669,7 @@ private final class ServiceManager: @unchecked Sendable {
         }
         do { try ensurePanelDefinition() } catch { return CommandResult(status: 1, output: error.localizedDescription) }
         _ = run("/bin/launchctl", ["enable", "\(domain)/\(Labels.panel)"])
-        if !isPanelJobLoaded() {
+        if existingLabel == nil {
             let loaded = run("/bin/launchctl", ["bootstrap", domain, panelPlist.path])
             if loaded.status != 0 && !isPanelJobLoaded() { return loaded }
         }
@@ -751,8 +785,7 @@ private final class ServiceManager: @unchecked Sendable {
             return token
         }
         tokenLock.unlock()
-        guard let token = try? String(contentsOf: localTokenURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
+        guard let token = readLimitedUTF8(from: localTokenURL, maxBytes: Self.tokenFileLimit) else {
             tokenLock.lock()
             cachedLocalToken = nil
             cachedTokenMtime = nil
@@ -788,7 +821,9 @@ private final class ServiceManager: @unchecked Sendable {
                 completion(.failure(error))
                 return
             }
-            guard let http = response as? HTTPURLResponse, let data else {
+            guard let http = response as? HTTPURLResponse,
+                  let data,
+                  data.count <= Self.statusBodyLimit else {
                 completion(.failure(APIRequestError.invalidResponse))
                 return
             }
@@ -918,15 +953,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var lastRefreshDate: Date = .distantPast
     private var activeAlerts: [String: NonModalAlertSession] = [:]
     private var menuSignature = ""
+    private static let offlineMenuSignature = "__offline__"
+    private var lastToolTip = ""
     private var refreshInFlight = false
     private var consecutiveFailures = 0
     private var forceRefreshPending = false
     private var serviceActionsInFlight = Set<String>()
+    private var workbenchStore: WorkbenchStore?
+    private var workbenchController: WorkbenchWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setStatusIcon(warning: false)
-        statusItem.button?.toolTip = "ServerHub"
+        setToolTip("ServerHub")
         // AppKit's automatic menu validation can disable every targeted leaf item
         // while an asynchronous service action is running. We manage the only
         // transient disabled state explicitly so links, logs and Quit stay usable.
@@ -997,6 +1036,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let wc = workbenchController, wc.window?.isVisible == true {
+            wc.showWorkbench()
+            return false
+        }
         NSWorkspace.shared.open(manager.panelURL)
         return false
     }
@@ -1035,6 +1078,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard lastWarningState != warning else { return }
         lastWarningState = warning
         statusItem.button?.image = warning ? warningStatusImage : normalStatusImage
+    }
+
+    private func setToolTip(_ value: String) {
+        guard lastToolTip != value else { return }
+        lastToolTip = value
+        statusItem.button?.toolTip = value
     }
 
     private func presentAlert(
@@ -1113,6 +1162,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(statusRow)
         menu.addItem(.separator())
         menu.addItem(item(localized("打开 ServerHub 面板", "Open ServerHub Panel", "ServerHub パネルを開く"), action: #selector(openPanel), key: "o"))
+        menu.addItem(item(localized("打开进程工作台…", "Open Process Workbench…", "プロセスワークベンチを開く…"), action: #selector(openWorkbench), key: "w"))
 
         if let status {
             let problems = status.problems ?? []
@@ -1319,9 +1369,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func showLaunchFailure(_ result: CommandResult) {
         let unavailable = localized("⚠️ ServerHub 启动失败", "⚠️ ServerHub Failed to Start", "⚠️ ServerHub の起動に失敗")
+        menuSignature = Self.offlineMenuSignature
         statusRow.title = unavailable
         setStatusIcon(warning: true)
-        statusItem.button?.toolTip = unavailable
+        setToolTip(unavailable)
         applyMenuUpdate(status: nil, summary: unavailable)
         startPollingTimer()
 
@@ -1394,9 +1445,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                     let summaryText = self.summary(status)
                     self.statusRow.title = summaryText
                     self.setStatusIcon(warning: warning)
-                    self.statusItem.button?.toolTip = warning
+                    self.setToolTip(warning
                         ? localized("ServerHub — 需要处理", "ServerHub — Needs Attention", "ServerHub — 要確認")
-                        : localized("ServerHub — 正常", "ServerHub — Healthy", "ServerHub — 正常")
+                        : localized("ServerHub — 正常", "ServerHub — Healthy", "ServerHub — 正常"))
                     let signature = self.signature(status)
                     if forceMenu || signature != self.menuSignature {
                         self.menuSignature = signature
@@ -1405,15 +1456,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 case .failure:
                     self.consecutiveFailures += 1
                     let unavailable = localized("⚠️ ServerHub 后台无响应", "⚠️ ServerHub Backend Unavailable", "⚠️ ServerHub バックエンドが応答しません")
-                    self.menuSignature = ""
                     self.statusRow.title = unavailable
                     self.setStatusIcon(warning: true)
-                    self.statusItem.button?.toolTip = localized(
+                    self.setToolTip(localized(
                         "ServerHub — 后台无响应",
                         "ServerHub — Backend Unavailable",
                         "ServerHub — バックエンドが応答しません"
-        )
-                    self.applyMenuUpdate(status: nil, summary: unavailable)
+                    ))
+                    if forceMenu || self.menuSignature != Self.offlineMenuSignature {
+                        self.menuSignature = Self.offlineMenuSignature
+                        self.applyMenuUpdate(status: nil, summary: unavailable)
+                    }
                 }
                 let rerunForced = self.forceRefreshPending
                 self.forceRefreshPending = false
@@ -1501,6 +1554,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func openPanel() { NSWorkspace.shared.open(manager.panelURL) }
+    @objc private func openWorkbench() {
+        let store = workbenchStore ?? WorkbenchStore(
+            panelURL: manager.panelURL,
+            stateRoot: manager.stateRoot,
+            homeDir: manager.home
+        )
+        workbenchStore = store
+        let controller = workbenchController ?? WorkbenchWindowController(store: store)
+        workbenchController = controller
+        controller.showWorkbench()
+    }
     @objc private func startPanel() {
         perform(localized("正在启动 ServerHub", "Starting ServerHub", "ServerHub を起動しています")) { self.manager.startPanel() }
     }

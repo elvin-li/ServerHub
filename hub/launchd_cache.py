@@ -171,22 +171,29 @@ def loaded_labels(force: bool = False) -> frozenset[str]:
 
 
 _PLIST_LOADS = plistlib.loads
+_ORIG_READ_BYTES_CAPPED = read_bytes_capped
 _plist_stat_lock = threading.Lock()
 #: path -> (st_mtime_ns, st_size, st_ino, parsed_dict)
 _plist_stat_cache: dict[str, tuple[int, int, int, dict]] = {}
 _PLIST_STAT_CACHE_MAX = 512
 
 
-def read_plist_cached(path: Path | str, max_bytes: int = 256 * 1024) -> dict | None:
+def read_plist_cached(
+    path: Path | str,
+    max_bytes: int = 256 * 1024,
+    *,
+    reader=read_bytes_capped,
+    loader=None,
+) -> dict | None:
     """Parse a LaunchAgent plist, caching by (path, st_mtime_ns, st_size, st_ino).
 
     Returns a fresh shallow copy so callers remain isolated and ``type(pl) is dict``.
-    Bypasses the cache if ``plistlib.loads`` has been monkeypatched.
+    Bypasses the cache if ``plistlib.loads``, *reader*, or *loader* has been monkeypatched.
     """
-    loads = plistlib.loads
-    if loads is not _PLIST_LOADS:
+    loads = loader if loader is not None else plistlib.loads
+    if loads is not _PLIST_LOADS or reader is not _ORIG_READ_BYTES_CAPPED:
         try:
-            pl = loads(read_bytes_capped(path, max_bytes))
+            pl = loads(reader(path, max_bytes))
             return pl if _isinst(pl, dict) else None
         except _CONTROL_FLOW:
             raise
@@ -195,7 +202,7 @@ def read_plist_cached(path: Path | str, max_bytes: int = 256 * 1024) -> dict | N
     try:
         p = Path(path) if not isinstance(path, Path) else path
         key = str(p)
-        st = os.lstat(p)
+        st = os.stat(p)
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -210,7 +217,7 @@ def read_plist_cached(path: Path | str, max_bytes: int = 256 * 1024) -> dict | N
     if hit is not None and hit[:3] == sig:
         return dict(hit[3])
     try:
-        raw = read_bytes_capped(p, max_bytes)
+        raw = reader(p, max_bytes)
         pl = loads(raw)
     except _CONTROL_FLOW:
         raise

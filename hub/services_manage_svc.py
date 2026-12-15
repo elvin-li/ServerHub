@@ -15,6 +15,7 @@ from hub.docker_cli import cli_on_disk, engine_up, looks_cli_vanished, looks_eng
 from hub.errors import api_error
 from hub.group_rules import match_group
 from hub.host_address import host_ip, normalize_local_url, resolve_value, url_host
+from hub.launchd_cache import read_plist_cached
 from hub.paths import AGENTS_DIR, DOCKER, UID, user_home
 from hub.service_signatures import (
     builtin_count,
@@ -124,13 +125,7 @@ _PLIST_CAP = 256 * 1024
 
 
 def _plist_dict(path: Path) -> dict | None:
-    try:
-        data = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return None
-    return data if _isinst(data, dict) else None
+    return read_plist_cached(path, _PLIST_CAP, reader=read_bytes_capped, loader=plistlib.loads)
 
 
 def _plist_label(path: Path) -> str:
@@ -170,6 +165,9 @@ def _load_plist(label: str) -> dict:
     if not p:
         return {}
     return _plist_dict(p) or {}
+
+
+_ORIG_LOAD_PLIST = _load_plist
 
 
 def _tail_file(path: str | Path, lines: int = 150) -> str:
@@ -311,8 +309,12 @@ def service_detail(sid: str) -> dict:
     detail["actions"] = sorted(acts)
 
     if kind == "launchd":
-        pl = _load_plist(sid)
         pp = _plist_path(sid)
+        pl = (
+            ((_plist_dict(pp) or {}) if pp else {})
+            if _load_plist is _ORIG_LOAD_PLIST
+            else _load_plist(sid)
+        )
         detail["plist"] = str(pp) if pp else None
         argv = pl.get("ProgramArguments")
         # malformed RecursionError on ``str(argv-item)`` can otherwise trigger
@@ -506,8 +508,14 @@ def service_logs(sid: str, lines: int = 150) -> dict:
         source = f"docker logs {sid}"
         kind = kind or "container"
 
-    elif kind == "launchd" or _plist_path(sid):
-        pl = _load_plist(sid)
+    elif kind == "launchd" or (pp := _plist_path(sid)):
+        if kind == "launchd":
+            pp = _plist_path(sid)
+        pl = (
+            ((_plist_dict(pp) or {}) if pp else {})
+            if _load_plist is _ORIG_LOAD_PLIST
+            else _load_plist(sid)
+        )
         paths = []
         for key in ("StandardErrorPath", "StandardOutPath"):
             if pl.get(key):

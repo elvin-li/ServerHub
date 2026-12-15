@@ -29,6 +29,7 @@ from hub import __version__, metrics
 from hub import cli_args
 from hub.errors import api_error, soft_fail
 from hub.host_address import host_ip
+from hub.launchd_cache import read_plist_cached
 from hub.libproc_listen import lsof_text
 from hub.service_signatures import unescape_proc_name
 from hub.docker_cli import (
@@ -1731,7 +1732,7 @@ def _check_updates_uncached(*, force: bool = False) -> dict:
     # bypasses the macOS TTL and backoff.
     explicit = bool(force) and not getattr(_warm_ctx, "on", False)
     macos_future = _pool.submit(_macos_snapshot, explicit)
-    github_result = github_update_status(fetch=True, force=force)
+    github_result = github_update_status(fetch=True, force=explicit)
 
     def _result(fut, fallback):
         try:
@@ -2209,8 +2210,6 @@ def _plist_jsonable(value, depth: int = 0):
 
 def launchd_timers() -> list:
     """List StartInterval / calendar agents for Scheduler-like view."""
-    import plistlib
-
     try:
         agents = os.path.expanduser("~/Library/LaunchAgents")
     except (OSError, RuntimeError, ValueError, TypeError):
@@ -2223,16 +2222,7 @@ def launchd_timers() -> list:
         return []
     items = []
     for path in paths:
-        try:
-            pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            continue
-        # Laundered plain-dict copy, then plain reads: a dict-*subclass*
-        # parser answer with a bombing bound ``.get`` can otherwise raise out
-        # of the field reads below and 500 GET /api/system/scheduler.
-        pl = _plist_map(pl)
+        pl = _plist_map(read_plist_cached(path, _PLIST_CAP, reader=read_bytes_capped))
         if pl is None:
             continue
         label = pl.get("Label")
@@ -2257,8 +2247,6 @@ def launchd_timers() -> list:
 
 
 def launchd_agents_summary() -> dict:
-    import plistlib
-
     try:
         agents_dir = Path(os.path.expanduser("~/Library/LaunchAgents"))
     except (OSError, RuntimeError, ValueError, TypeError):
@@ -2275,20 +2263,7 @@ def launchd_agents_summary() -> dict:
     except OSError:
         paths = []
     for path in paths:
-        try:
-            pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
-        except _CONTROL_FLOW:
-            raise
-        except BaseException:
-            items.append({
-                "label": _as_text(path.stem), "path": _as_text(path), "error": "parse",
-            })
-            continue
-        # Laundered plain-dict copy + guarded bools: a dict-subclass parser
-        # answer with a bombing ``.get``, or a ``__bool__``-bomb
-        # RunAtLoad/KeepAlive/Disabled/calendar value, can otherwise raise out
-        # of these reads and 500 GET /api/tools/agents.
-        pl = _plist_map(pl)
+        pl = _plist_map(read_plist_cached(path, _PLIST_CAP, reader=read_bytes_capped))
         if pl is None:
             items.append({
                 "label": _as_text(path.stem), "path": _as_text(path), "error": "parse",

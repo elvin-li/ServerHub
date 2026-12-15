@@ -12,9 +12,6 @@ const api = vi.hoisted(() => ({
   appleAction: vi.fn(),
   appleInventory: vi.fn(),
   appleLogs: vi.fn(),
-  appleXiaomiHubAction: vi.fn(),
-  appleXiaomiHubLogs: vi.fn(),
-  appleXiaomiHubStatus: vi.fn(),
 }))
 vi.mock('../api/client.js', () => api)
 vi.mock('../i18n/index.js', () => ({
@@ -32,7 +29,6 @@ afterEach(() => { vi.clearAllMocks() })
 
 describe('AppleContainers states', () => {
   it('shows a skeleton, not "empty", while the first inventory is in flight', async () => {
-    api.appleXiaomiHubStatus.mockResolvedValue(null)
     api.appleInventory.mockReturnValue(new Promise(() => {}))
     const w = mount(AppleContainers, opts)
     await flushPromises()
@@ -42,7 +38,6 @@ describe('AppleContainers states', () => {
   })
 
   it('says it failed (with a retry that works) instead of claiming empty', async () => {
-    api.appleXiaomiHubStatus.mockResolvedValue(null)
     api.appleInventory.mockRejectedValueOnce(new Error('container system not running'))
     const w = mount(AppleContainers, opts)
     await flushPromises()
@@ -61,7 +56,6 @@ describe('AppleContainers states', () => {
   })
 
   it('says empty only after a successful empty read, and keeps rows when an action fails', async () => {
-    api.appleXiaomiHubStatus.mockResolvedValue(null)
     api.appleInventory.mockResolvedValueOnce({ items: [] })
     const w = mount(AppleContainers, opts)
     await flushPromises()

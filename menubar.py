@@ -3,7 +3,9 @@
 import json
 import gc
 import os
+import stat
 import subprocess
+import threading
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -14,8 +16,18 @@ from rumps.rumps import NSApp
 
 from hub.util import safe_json_loads
 
+
+def _validated_port() -> str:
+    raw = str(os.environ.get("SERVERHUB_PORT", "8086") or "").strip()
+    try:
+        num = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return "8086"
+    return str(num) if 1 <= num <= 65535 else "8086"
+
+
 # Port must match the panel (install.sh writes SERVERHUB_PORT into the plist).
-API = f"http://127.0.0.1:{os.environ.get('SERVERHUB_PORT', '8086')}"
+API = f"http://127.0.0.1:{_validated_port()}"
 #: install.sh writes local.serverhub.panel; older trees used the other two.
 _PANEL_LABELS = (
     "local.serverhub.panel",
@@ -256,16 +268,86 @@ def _as_list(value):
     return value if isinstance(value, list) else []
 
 
-def _local_token() -> str:
-    """Loopback token. multi-MB junk can otherwise OOM every poll."""
+_token_lock = threading.Lock()
+#: (st_mtime_ns, st_size, st_ino, token)
+_token_cache = None
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_no_redirect_opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirect(),
+)
+
+
+def _safe_web_url(url) -> str | None:
     try:
-        with open(LOCAL_TOKEN_FILE, "rb") as fh:
+        text = str(url or "").strip()
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return text
+
+
+def _open_web(url) -> None:
+    safe = _safe_web_url(url)
+    if safe:
+        webbrowser.open(safe)
+
+
+def _local_token() -> str:
+    """Loopback token, cached by stat signature with bounded regular-file read."""
+    global _token_cache
+    try:
+        st = os.stat(LOCAL_TOKEN_FILE)
+    except OSError:
+        return ""
+    if not stat.S_ISREG(st.st_mode) or st.st_size > _TOKEN_CAP:
+        return ""
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    with _token_lock:
+        hit = _token_cache
+    if hit is not None and hit[:3] == sig:
+        return hit[3]
+    try:
+        fd = os.open(LOCAL_TOKEN_FILE, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        if hasattr(os, "set_blocking"):
+            os.set_blocking(fd, True)
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
             raw = fh.read(_TOKEN_CAP + 1)
     except OSError:
         return ""
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     if len(raw) > _TOKEN_CAP:
         return ""
-    return raw.decode("utf-8", "replace").strip()
+    token = raw.decode("utf-8", "replace").strip()
+    with _token_lock:
+        _token_cache = (sig[0], sig[1], sig[2], token)
+    return token
+
+
+def _open_url(req, *, timeout):
+    if urllib.request.urlopen is _ORIG_URLOPEN:
+        return _no_redirect_opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _json(url, method="GET", data=None, timeout=10):
@@ -283,7 +365,7 @@ def _json(url, method="GET", data=None, timeout=10):
             return {"ok": False, "message": str(exc)}
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, method=method, data=body, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open_url(req, timeout=timeout) as r:
         try:
             raw = r.read(_BODY_CAP + 1)
         except OSError:
@@ -308,22 +390,44 @@ def api_action(target, action):
         return {"ok": False, "message": str(e)}
 
 
+_kickstart_lock = threading.Lock()
+_kickstart_in_flight = False
+
+
 def _kickstart_panel():
-    """Start whichever panel launchd label is actually installed."""
-    uid = os.getuid()
-    for label in _PANEL_LABELS:
-        try:
-            result = subprocess.run(
-                ["/bin/launchctl", "kickstart", "-k", f"gui/{uid}/{label}"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
-        except subprocess.TimeoutExpired:
-            continue
-        if result.returncode == 0:
+    """Start whichever panel launchd label is actually installed asynchronously."""
+    global _kickstart_in_flight
+    with _kickstart_lock:
+        if _kickstart_in_flight:
             return
+        _kickstart_in_flight = True
+
+    def _run():
+        global _kickstart_in_flight
+        uid = os.getuid()
+        try:
+            for label in _PANEL_LABELS:
+                try:
+                    result = subprocess.run(
+                        ["/bin/launchctl", "kickstart", "-k", f"gui/{uid}/{label}"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    )
+                except subprocess.TimeoutExpired:
+                    continue
+                if result.returncode == 0:
+                    return
+        finally:
+            with _kickstart_lock:
+                _kickstart_in_flight = False
+
+    threading.Thread(
+        target=_run,
+        name="serverhub-kickstart",
+        daemon=True,
+    ).start()
 
 
 def _menu_signature(status, tasks):
@@ -417,9 +521,26 @@ class ServerHubBar(rumps.App):
         self._skip_ticks = 0
         self._tasks = []
         self._tasks_age = None  # status ticks since /api/maintenance was read
+        self._actions_lock = threading.Lock()
+        self._actions_in_flight = set()
         self.timer = rumps.Timer(self.tick, REFRESH_SECONDS)
         self.timer.start()
         self.tick(None)
+
+    def _run_async_action(self, key, worker):
+        with self._actions_lock:
+            if key in self._actions_in_flight:
+                return
+            self._actions_in_flight.add(key)
+
+        def _entry():
+            try:
+                worker()
+            finally:
+                with self._actions_lock:
+                    self._actions_in_flight.discard(key)
+
+        threading.Thread(target=_entry, name=f"menubar-{key}", daemon=True).start()
 
     def replace_menu(self, menu, state, summary_item=None):
         _forget_callbacks(self.menu)
@@ -431,14 +552,17 @@ class ServerHubBar(rumps.App):
 
     def make_action(self, target, action, name):
         def cb(_):
-            res = api_action(target, action)
             loc = self._locale
-            key = "notify_done" if res.get("ok") else "notify_fail"
-            rumps.notification(
-                "ServerHub", name,
-                _t(loc, key, message=str(res.get("message", ""))[:120]),
-            )
-            self.tick(None)
+
+            def _worker():
+                res = api_action(target, action)
+                key = "notify_done" if res.get("ok") else "notify_fail"
+                rumps.notification(
+                    "ServerHub", name,
+                    _t(loc, key, message=str(res.get("message", ""))[:120]),
+                )
+
+            self._run_async_action(f"svc:{target}:{action}", _worker)
         return cb
 
     def make_maint(self, t):
@@ -455,7 +579,7 @@ class ServerHubBar(rumps.App):
                 _json(f"{API}/api/maintenance/{t['id']}/run", method="POST", timeout=10)
                 self._tasks_age = None  # re-read the task list on the next tick
                 rumps.notification("ServerHub", t["name"], _t(loc, "maint_started"))
-                webbrowser.open(API)
+                _open_web(API)
             except Exception as e:
                 rumps.notification(
                     "ServerHub", t["name"], _t(loc, "maint_start_fail", e=e),
@@ -477,20 +601,23 @@ class ServerHubBar(rumps.App):
                     ok=_t(loc, "alert_ok"), cancel=_t(loc, "alert_cancel"),
                 ) != 1:
                     return
-            try:
-                j = _json(
-                    f"{API}/api/containers/all", method="POST",
-                    data={"action": action}, timeout=180,
-                )
-                rumps.notification(
-                    "ServerHub", "Docker",
-                    f"{labels.get(action, action)} {j.get('done', 0)}/{j.get('total', 0)}",
-                )
-            except Exception as e:
-                rumps.notification(
-                    "ServerHub", "Docker", _t(loc, "docker_error", e=e),
-                )
-            self.tick(None)
+
+            def _worker():
+                try:
+                    j = _json(
+                        f"{API}/api/containers/all", method="POST",
+                        data={"action": action}, timeout=180,
+                    )
+                    rumps.notification(
+                        "ServerHub", "Docker",
+                        f"{labels.get(action, action)} {j.get('done', 0)}/{j.get('total', 0)}",
+                    )
+                except Exception as e:
+                    rumps.notification(
+                        "ServerHub", "Docker", _t(loc, "docker_error", e=e),
+                    )
+
+            self._run_async_action(f"docker_all:{action}", _worker)
         return cb
 
     def svc_item(self, s):
@@ -511,14 +638,14 @@ class ServerHubBar(rumps.App):
             # address can be read off (and typed into a phone) directly.
             item.add(rumps.MenuItem(
                 _t(self._locale, "open_url", url=s["url"]),
-                callback=lambda _, u=s["url"]: webbrowser.open(u),
+                callback=lambda _, u=s["url"]: _open_web(u),
             ))
         for link in _as_list(s.get("links")):
             if not isinstance(link, dict) or not link.get("url"):
                 continue
             item.add(rumps.MenuItem(
                 f"🌐 {_utf8_text(link.get('name') or link.get('url'))}",
-                callback=lambda _, u=link["url"]: webbrowser.open(u),
+                callback=lambda _, u=link["url"]: _open_web(u),
             ))
         for a in _as_list(s.get("actions")):
             if a not in act:
@@ -607,12 +734,12 @@ class ServerHubBar(rumps.App):
             self._summary_item.title = summary_title
             return
 
-        summary_item = rumps.MenuItem(summary_title, callback=lambda _: webbrowser.open(API))
+        summary_item = rumps.MenuItem(summary_title, callback=lambda _: _open_web(API))
         menu = [
             summary_item,
-            rumps.MenuItem(_t(loc, "open_panel"), callback=lambda _: webbrowser.open(API)),
-            rumps.MenuItem(_t(loc, "docker_page"), callback=lambda _: webbrowser.open(API + "/containers")),
-            rumps.MenuItem(_t(loc, "storage_array"), callback=lambda _: webbrowser.open(API + "/main")),
+            rumps.MenuItem(_t(loc, "open_panel"), callback=lambda _: _open_web(API)),
+            rumps.MenuItem(_t(loc, "docker_page"), callback=lambda _: _open_web(API + "/containers")),
+            rumps.MenuItem(_t(loc, "storage_array"), callback=lambda _: _open_web(API + "/main")),
             None,
         ]
 
@@ -674,7 +801,7 @@ class ServerHubBar(rumps.App):
                 continue
             menu.append(rumps.MenuItem(
                 f"🔗 {link.get('name') or link.get('url')}",
-                callback=lambda _, u=link["url"]: webbrowser.open(u),
+                callback=lambda _, u=link["url"]: _open_web(u),
             ))
         menu += [
             None,

@@ -73,7 +73,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { forceAlertCheck, getAlerts, testNotify } from '../api/client'
 import { injectI18n } from '../i18n'
 import { asArray, asRecord, recGet, finiteN, finiteText, fmtTs } from '../lib/finite'
@@ -85,7 +85,7 @@ import LoadFailure from '../components/LoadFailure.vue'
 const toast = inject('toast')
 const { t } = injectI18n()
 const { alertLevel, alertEvent } = enumLabels(t)
-const alerts = ref([])
+const alerts = shallowRef([])
 const busy = ref(false)
 // "No alerts" is the good news on this page, so showing it before the first
 // response lands is the most misleading possible placeholder.

@@ -414,9 +414,14 @@ const testResult = shallowRef(null)
 // 120s server) and ends in a clear error.
 const testElapsed = ref(0)
 let testClock = null
+let onTestVisibility = null
 function stopTestClock() {
   if (testClock) clearInterval(testClock)
   testClock = null
+  if (onTestVisibility && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onTestVisibility)
+  }
+  onTestVisibility = null
 }
 
 const chatModel = ref('')
@@ -493,11 +498,22 @@ function defaultChatModel(j) {
   return recGet(mods[0], 'name') || ''
 }
 
+let chatScrollRaf = 0
 async function scrollChat() {
   await nextTick()
   if (!pageAlive) return
-  const el = chatLog.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (chatScrollRaf) return
+  if (typeof requestAnimationFrame !== 'function') {
+    const el = chatLog.value
+    if (el) el.scrollTop = el.scrollHeight
+    return
+  }
+  chatScrollRaf = requestAnimationFrame(() => {
+    chatScrollRaf = 0
+    if (!pageAlive) return
+    const el = chatLog.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
 }
 
 function finiteN(v) {
@@ -621,7 +637,7 @@ async function refresh(force = false) {
     }
     if (!chatModel.value) chatModel.value = defaultChatModel(j)
     // A pull started elsewhere (or before a navigation) resumes its log tail.
-    if (pageAlive && j?.pull?.running && !pullTimer) startPullPolling()
+    if (pageAlive && j?.pull?.running && !pullPoller) startPullPolling()
     return true
   } catch (e) {
     if (!pageAlive) return false
@@ -855,7 +871,15 @@ async function runTest() {
   testElapsed.value = 0
   stopTestClock()
   const started = Date.now()
-  testClock = setInterval(() => { testElapsed.value = Math.round((Date.now() - started) / 1000) }, 1000)
+  const syncElapsed = () => {
+    if (typeof document !== 'undefined' && document.hidden) return
+    testElapsed.value = Math.round((Date.now() - started) / 1000)
+  }
+  if (typeof document !== 'undefined') {
+    onTestVisibility = syncElapsed
+    document.addEventListener('visibilitychange', syncElapsed)
+  }
+  testClock = setInterval(syncElapsed, 1000)
   try {
     const next = asRecord(await testOllamaModel(testModel.value, testPrompt.value))
     if (generation !== pageEpoch || !pageAlive) return
@@ -891,6 +915,8 @@ onUnmounted(() => {
   loadGeneration += 1
   pageEpoch += 1
   stopTestClock()
+  if (chatScrollRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(chatScrollRaf)
+  chatScrollRaf = 0
   if (typeof statusTimer === 'function') statusTimer()
   statusTimer = null
   if (actionTimer) clearTimeout(actionTimer)

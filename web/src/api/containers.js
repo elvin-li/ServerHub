@@ -17,16 +17,6 @@ export const appleAction = (name, action) =>
     { method: 'POST' },
     action === 'restart' ? 120000 : DEFAULT_TIMEOUT,
   )
-export const appleXiaomiHubStatus = (force = false) =>
-  json(`/api/containers/apple/xiaomihub${force ? '?force=true' : ''}`)
-export const appleXiaomiHubAction = (action) =>
-  json(
-    `/api/containers/apple/xiaomihub/action/${asUri(action)}`,
-    { method: 'POST' },
-    action === 'rebuild' ? 320000 : 120000,
-  )
-export const appleXiaomiHubLogs = (tail = 80) =>
-  json(`/api/containers/apple/xiaomihub/logs?tail=${encodeURIComponent(tail)}`)
 
 export const getContainers = (stats = true) =>
   json(`/api/containers?stats=${stats ? 'true' : 'false'}`)

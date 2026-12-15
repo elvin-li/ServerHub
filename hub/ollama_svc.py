@@ -681,7 +681,7 @@ def _plist_label_if_ollama(path: Path) -> str | None:
     cannot read is not running ollama for us either.
     """
     try:
-        pl = read_plist_cached(path, _PLIST_CAP)
+        pl = read_plist_cached(path, _PLIST_CAP, loader=plistlib.loads)
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -761,12 +761,7 @@ def _agent_origins(label: str | None = None) -> str:
     if not name:
         return ""
     path = Path(AGENTS_DIR) / f"{name}.plist"
-    try:
-        pl = plistlib.loads(read_bytes_capped(path, _PLIST_CAP))
-    except _CONTROL_FLOW:
-        raise
-    except BaseException:
-        return ""
+    pl = read_plist_cached(path, _PLIST_CAP, reader=read_bytes_capped, loader=plistlib.loads)
     if not _isa(pl, dict):
         return ""
     env = pl.get("EnvironmentVariables")
@@ -1493,11 +1488,11 @@ def health_checks() -> list[dict]:
     HTTP GETs.  ``loaded=frozenset()`` keeps discovery off launchctl — for a
     yes/no gate any ollama-referencing plist is claim enough.
     """
-    label = discover_label(loaded=frozenset())
+    candidates = _candidate_labels()
+    label = discover_label(loaded=frozenset(), candidates=candidates)
     if not binary_path() and not label:
         return []
     rows: list[dict] = []
-    candidates = _candidate_labels()
     if len(candidates) > 1:
         rows.append({
             "id": "ollama_duplicate_agents",

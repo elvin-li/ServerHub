@@ -86,11 +86,11 @@
             <tr
               v-for="it in asArray(recGet(listing, 'items'))"
               :key="finiteText(recGet(it, 'path'))"
-              :class="{ selected: asArray(selected).includes(recGet(it, 'path')), dir: recGet(it, 'is_dir') }"
+              :class="{ selected: selectedSet.has(recGet(it, 'path')), dir: recGet(it, 'is_dir') }"
               @dblclick="openItem(it)"
             >
               <td class="col-check" @click.stop>
-                <input type="checkbox" :checked="asArray(selected).includes(recGet(it, 'path'))" @change="toggleSel(recGet(it, 'path'))" :aria-label="t('files.select_item', { name: finiteText(recGet(it, 'name')) })" />
+                <input type="checkbox" :checked="selectedSet.has(recGet(it, 'path'))" @change="toggleSel(recGet(it, 'path'))" :aria-label="t('files.select_item', { name: finiteText(recGet(it, 'name')) })" />
               </td>
               <td class="name-cell" @click="openItem(it)" tabindex="0" role="button" @keydown.enter.prevent="openItem(it)" @keydown.space.prevent="openItem(it)">
                 <span class="name-inner">
@@ -158,9 +158,10 @@ const busy = ref(false)
 const error = ref('')
 const roots = shallowRef([])
 const rootId = ref('')
-const listing = ref(null)
-const selected = ref([])
-const fb = ref({ running: false, url: '', installed: false })
+const listing = shallowRef(null)
+const selected = shallowRef([])
+const selectedSet = computed(() => new Set(asArray(selected.value)))
+const fb = shallowRef({ running: false, url: '', installed: false })
 const currentPath = ref('')
 let listRequest = 0
 // Writes (mkdir, rename, delete, upload) compare panelEpoch, which only
@@ -172,7 +173,8 @@ let pageAlive = true
 
 const allSelected = computed(() => {
   const items = asArray(recGet(listing.value, 'items'))
-  return items.length > 0 && items.every((i) => asArray(selected.value).includes(recGet(i, 'path')))
+  const set = selectedSet.value
+  return items.length > 0 && items.every((i) => set.has(recGet(i, 'path')))
 })
 
 const parentPath = computed(() => {
@@ -295,7 +297,7 @@ function openItem(it) {
 }
 
 function toggleSel(path) {
-  if (asArray(selected.value).includes(path)) {
+  if (selectedSet.value.has(path)) {
     selected.value = asArray(selected.value).filter(p => p !== path)
   } else {
     selected.value = [...asArray(selected.value), path]

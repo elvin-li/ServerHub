@@ -298,3 +298,130 @@ function runPage() {
 
 defineExpose({ send })
 </script>
+
+<style scoped>
+.assist-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 310;
+  background: rgba(0,0,0,.5);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10vh;
+}
+.assist-panel {
+  width: min(640px, 100%);
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.3);
+  overflow: hidden;
+  animation: cmdIn .15s ease;
+}
+.assist-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 8px;
+}
+.assist-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.assist-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+.assist-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 10px;
+}
+.assist-ollama {
+  font-size: 12px;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+.assist-log {
+  flex: 1;
+  min-height: 180px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--line);
+}
+.assist-empty {
+  color: var(--sub);
+  font-size: 13px;
+  text-align: center;
+  padding: 28px 8px;
+}
+.assist-turn {
+  margin: 0 0 12px;
+}
+.assist-turn.user .assist-text {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.assist-who {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .4px;
+  color: var(--sub);
+  margin-bottom: 4px;
+}
+.assist-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bar-track);
+}
+.assist-panels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.assist-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--sub);
+}
+.assist-form {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.assist-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--txt);
+  font-size: 14px;
+}
+.assist-form input:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+@media (max-width: 640px) {
+  .assist-bg { padding-top: 6vh; }
+  .assist-panel { max-height: 88vh; width: 100%; }
+  .assist-form { flex-wrap: nowrap; padding: 8px 12px; }
+  .assist-form input { font-size: 16px; }
+  .assist-form button { min-height: 36px; flex: 0 0 auto; }
+}
+</style>

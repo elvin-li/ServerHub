@@ -1,0 +1,452 @@
+use crate::audit;
+use crate::auth::AuthContext;
+use crate::error::ApiError;
+use crate::native::exec::run_cmd_raw;
+use crate::probe::validate_probe_url;
+use crate::AppState;
+use axum::extract::{Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct OllamaPullState {
+    inner: Mutex<PullJob>,
+}
+
+#[derive(Default, Clone)]
+struct PullJob {
+    running: bool,
+    model: String,
+    ok: Option<bool>,
+    rc: Option<i32>,
+    log: String,
+}
+
+#[derive(Deserialize)]
+pub struct ForceQuery {
+    #[serde(default)]
+    #[allow(dead_code)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ModelBody {
+    model: String,
+}
+
+#[derive(Deserialize)]
+pub struct DeleteBody {
+    model: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+pub struct TestBody {
+    model: String,
+    prompt: String,
+    #[serde(default = "default_predict")]
+    num_predict: u64,
+}
+fn default_predict() -> u64 {
+    64
+}
+
+#[derive(Deserialize)]
+pub struct ChatMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+pub struct ChatBody {
+    model: String,
+    #[serde(default)]
+    messages: Vec<ChatMessage>,
+    #[serde(default = "default_chat_predict")]
+    num_predict: u64,
+}
+fn default_chat_predict() -> u64 {
+    256
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/ollama/status", get(get_status))
+        .route("/api/ollama/pull", post(start_pull))
+        .route("/api/ollama/pull/log", get(pull_log))
+        .route("/api/ollama/models/delete", post(delete_model))
+        .route("/api/ollama/models/unload", post(unload_model))
+        .route("/api/ollama/test", post(quick_test))
+        .route("/api/ollama/chat", post(chat))
+}
+
+pub fn ollama_base_url(state: &AppState) -> String {
+    let raw = state
+        .config
+        .settings()
+        .get("ollama")
+        .and_then(|v| v.get("url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("http://127.0.0.1:11434")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if validate_probe_url(&raw).is_ok() {
+        raw
+    } else {
+        "http://127.0.0.1:11434".to_string()
+    }
+}
+
+fn valid_model_name(name: &str) -> bool {
+    let s = name.trim();
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-' | b'_' | b'/'))
+}
+
+fn ollama_bin() -> &'static str {
+    for p in ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"] {
+        if std::path::Path::new(p).is_file() {
+            return p;
+        }
+    }
+    "ollama"
+}
+
+async fn get_status(
+    State(state): State<AppState>,
+    _auth: AuthContext,
+    Query(_q): Query<ForceQuery>,
+) -> Json<Value> {
+    let base = ollama_base_url(&state);
+    let installed = Path::new(ollama_bin()).is_file()
+        || Path::new("/Applications/Ollama.app").exists();
+    let label = state
+        .config
+        .settings()
+        .get("ollama")
+        .and_then(|v| v.get("label"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let v_req = state
+        .http_client
+        .get(format!("{base}/api/version"))
+        .timeout(Duration::from_secs(2))
+        .send();
+    let t_req = state
+        .http_client
+        .get(format!("{base}/api/tags"))
+        .timeout(Duration::from_secs(3))
+        .send();
+    let p_req = state
+        .http_client
+        .get(format!("{base}/api/ps"))
+        .timeout(Duration::from_secs(2))
+        .send();
+
+    let (v_res, t_res, p_res) = tokio::join!(v_req, t_req, p_req);
+    let mut reachable = false;
+    let mut version = String::new();
+    let mut err_msg: Value = Value::Null;
+    match v_res {
+        Ok(r) if r.status().is_success() => {
+            reachable = true;
+            if let Ok(val) = r.json::<Value>().await {
+                version = val.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            }
+        }
+        Ok(r) => {
+            err_msg = json!(format!("HTTP {}", r.status().as_u16()));
+        }
+        Err(e) => {
+            err_msg = json!(e.to_string());
+        }
+    }
+    let raw_models = match t_res {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("models").and_then(|x| x.as_array()).cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let models: Vec<Value> = raw_models
+        .into_iter()
+        .map(|m| {
+            let details = m.get("details");
+            json!({
+                "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "size": m.get("size").cloned().unwrap_or(json!(0)),
+                "family": details.and_then(|d| d.get("family")).cloned().unwrap_or(Value::Null),
+                "parameter_size": details.and_then(|d| d.get("parameter_size")).cloned().unwrap_or(Value::Null),
+                "quantization": details.and_then(|d| d.get("quantization_level")).cloned().unwrap_or(Value::Null),
+                "capabilities": m.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                "modified": m.get("modified_at").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    let raw_ps = match p_res {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("models").and_then(|x| x.as_array()).cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let resident: Vec<Value> = raw_ps
+        .iter()
+        .map(|m| {
+            let exp = m.get("expires_at").and_then(|v| v.as_str()).unwrap_or("");
+            json!({
+                "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "size": m.get("size").cloned().unwrap_or(json!(0)),
+                "size_vram": m.get("size_vram").cloned().unwrap_or(json!(0)),
+                "context_length": m.get("context_length").cloned().unwrap_or(Value::Null),
+                "expires_at": m.get("expires_at").cloned().unwrap_or(Value::Null),
+                "forever": exp.starts_with("2999") || exp.is_empty(),
+            })
+        })
+        .collect();
+    let pull_running = state
+        .ollama_pull
+        .inner
+        .lock()
+        .map(|g| g.running)
+        .unwrap_or(false);
+
+    Json(json!({
+        "ts": chrono::Utc::now().timestamp(),
+        "installed": installed,
+        "reachable": reachable,
+        "running": reachable,
+        "url": base,
+        "url_rejected": false,
+        "version": version,
+        "error": err_msg,
+        "label": label,
+        "service": {
+            "label": if label.is_empty() { Value::Null } else { json!(label) },
+            "pid": Value::Null,
+            "running": reachable,
+            "candidates": [],
+            "inferred": false,
+        },
+        "models": models,
+        "resident": resident,
+        "loaded": raw_ps,
+        "pull": { "running": pull_running },
+    }))
+}
+
+async fn start_pull(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<ModelBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !valid_model_name(&body.model) {
+        return Err(ApiError::from_code("ollama.bad_model"));
+    }
+    {
+        let mut g = state.ollama_pull.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.running {
+            return Err(ApiError::from_code("ollama.pull_busy"));
+        }
+        *g = PullJob {
+            running: true,
+            model: body.model.clone(),
+            ok: None,
+            rc: None,
+            log: format!("Pulling {}...\n", body.model),
+        };
+    }
+    let st_bg = state.clone();
+    let model = body.model.clone();
+    tokio::spawn(async move {
+        let (rc, out, err) = run_cmd_raw(ollama_bin(), &["pull", &model], 1800).await;
+        let mut g = st_bg.ollama_pull.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.running = false;
+        g.ok = Some(rc == 0);
+        g.rc = Some(rc);
+        g.log.push_str(&format!("{out}{err}"));
+    });
+    audit::record(&state.paths, "ollama_pull", &auth.username, &auth.client_id, &[("model", json!(body.model))]);
+    Ok(Json(json!({ "ok": true, "model": body.model })))
+}
+
+async fn pull_log(State(state): State<AppState>, _auth: AuthContext) -> Json<Value> {
+    let g = state.ollama_pull.inner.lock().unwrap_or_else(|e| e.into_inner());
+    Json(json!({
+        "running": g.running,
+        "model": g.model,
+        "ok": g.ok,
+        "rc": g.rc,
+        "log": g.log,
+    }))
+}
+
+async fn delete_model(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<DeleteBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !body.confirm {
+        return Err(ApiError::from_code("ollama.confirm_required"));
+    }
+    if !valid_model_name(&body.model) {
+        return Err(ApiError::from_code("ollama.bad_model"));
+    }
+    let (rc, out, err) = run_cmd_raw(ollama_bin(), &["rm", body.model.trim()], 20).await;
+    audit::record(&state.paths, "ollama_delete", &auth.username, &auth.client_id, &[("model", json!(body.model))]);
+    Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
+}
+
+async fn unload_model(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<ModelBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !valid_model_name(&body.model) {
+        return Err(ApiError::from_code("ollama.bad_model"));
+    }
+    let base = ollama_base_url(&state);
+    let resp = state
+        .http_client
+        .post(format!("{base}/api/generate"))
+        .timeout(Duration::from_secs(10))
+        .json(&json!({ "model": body.model, "keep_alive": 0 }))
+        .send()
+        .await;
+    let ok = resp.map(|r| r.status().is_success()).unwrap_or(false);
+    Ok(Json(json!({ "ok": ok })))
+}
+
+async fn quick_test(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<TestBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !valid_model_name(&body.model) {
+        return Err(ApiError::from_code("ollama.bad_model"));
+    }
+    if body.prompt.chars().count() > 2000 {
+        return Err(ApiError::with_param("ollama.prompt_too_long", "max", 2000));
+    }
+    let base = ollama_base_url(&state);
+    let started = std::time::Instant::now();
+    let resp = state
+        .http_client
+        .post(format!("{base}/api/generate"))
+        .timeout(Duration::from_secs(60))
+        .json(&json!({
+            "model": body.model,
+            "prompt": body.prompt,
+            "stream": false,
+            "options": { "num_predict": body.num_predict.clamp(8, 512) },
+        }))
+        .send()
+        .await
+        .map_err(|e| ApiError::with_detail("ollama.unavailable", e.to_string()))?;
+    let val = resp.json::<Value>().await.unwrap_or(json!({}));
+    let dur_ms = started.elapsed().as_millis() as u64;
+    let eval_ns = val.get("eval_duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let eval_cnt = val.get("eval_count").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let tok_s = if eval_ns > 0.0 {
+        ((eval_cnt / (eval_ns / 1e9)) * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "model": body.model,
+        "response": val.get("response").and_then(|v| v.as_str()).unwrap_or(""),
+        "thinking": val.get("thinking").cloned().unwrap_or(Value::Null),
+        "duration_s": (dur_ms as f64 / 100.0).round() / 10.0,
+        "duration_ms": dur_ms,
+        "tokens_per_s": tok_s,
+    })))
+}
+
+async fn chat(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<ChatBody>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !valid_model_name(&body.model) {
+        return Err(ApiError::from_code("ollama.bad_model"));
+    }
+    let base = ollama_base_url(&state);
+    let msgs: Vec<Value> = body
+        .messages
+        .into_iter()
+        .take(20)
+        .map(|m| json!({ "role": m.role, "content": m.content }))
+        .collect();
+    let resp = state
+        .http_client
+        .post(format!("{base}/api/chat"))
+        .timeout(Duration::from_secs(90))
+        .json(&json!({
+            "model": body.model,
+            "messages": msgs,
+            "stream": false,
+            "options": { "num_predict": body.num_predict.clamp(16, 1024) },
+        }))
+        .send()
+        .await
+        .map_err(|e| ApiError::with_detail("ollama.unavailable", e.to_string()))?;
+    let val = resp.json::<Value>().await.unwrap_or(json!({}));
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let thinking = val
+        .get("message")
+        .and_then(|m| m.get("thinking"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let _ = HashMap::<String, Value>::new();
+    let chunk = json!({
+        "model": body.model,
+        "message": {
+            "role": "assistant",
+            "content": content,
+            "thinking": thinking,
+        },
+        "done": true,
+    });
+    let ndjson = format!("{}\n", serde_json::to_string(&chunk).unwrap_or_default());
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+        ndjson,
+    ))
+}

@@ -428,6 +428,7 @@ async function loadJobs(manual = false) {
 // loop the Scheduler page uses for the same jobs.  An idle page arms no timer,
 // and a hidden tab keeps the loop armed without asking the host for status.
 let jobsPollTimer = null
+let jobsPollPausedForHidden = false
 // With the panel dead mid-backup, the stale `running` flag keeps this loop
 // alive forever — back it off like lib/poll.js (1.5^n, capped at 6x) instead
 // of asking a host that is not answering every 7 seconds.
@@ -436,14 +437,24 @@ const JOBS_POLL_MS = 7000
 function jobsPollDelay() {
   return Math.min(JOBS_POLL_MS * Math.pow(1.5, jobsPollFailures), JOBS_POLL_MS * 6)
 }
+function onJobsVisibility() {
+  if (!pageAlive || !jobsPollPausedForHidden) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  jobsPollPausedForHidden = false
+  void loadJobs()
+}
 function scheduleJobsPoll() {
   if (!pageAlive || jobsPollTimer) return
   if (!asArray(jobs.value).some((j) => recGet(j, 'running'))) return
   jobsPollTimer = setTimeout(() => {
     jobsPollTimer = null
     if (!pageAlive) return
-    if (typeof document !== 'undefined' && document.hidden) scheduleJobsPoll()
-    else void loadJobs()
+    if (typeof document !== 'undefined' && document.hidden) {
+      jobsPollPausedForHidden = true
+      return
+    }
+    jobsPollPausedForHidden = false
+    void loadJobs()
   }, jobsPollDelay())
 }
 
@@ -593,6 +604,9 @@ async function doCfg() {
 
 onMounted(() => {
   pageAlive = true
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onJobsVisibility)
+  }
   // The first load counts as user-initiated: nothing is on screen yet, so a
   // failure toasts as well as raising the LoadFailure banner.
   refresh(true)
@@ -604,6 +618,10 @@ onUnmounted(() => {
   pageAlive = false
   backupsGeneration += 1
   jobsGeneration += 1
+  jobsPollPausedForHidden = false
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onJobsVisibility)
+  }
   if (jobsPollTimer) clearTimeout(jobsPollTimer)
   jobsPollTimer = null
 })

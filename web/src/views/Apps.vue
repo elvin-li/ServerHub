@@ -434,8 +434,6 @@ import {
   getManagedAppDetail,
   getManagedAppLogs,
   getManagedApps,
-  getStackJob,
-  getStacks,
   installCatalog,
   manageApp,
   pollCloudflareLogin,
@@ -475,14 +473,12 @@ const toast = inject('toast')
 const { t } = injectI18n()
 
 const tab = ref('managed')
-const stacks = shallowRef([])
-const jobs = shallowRef([])
 const catalog = shallowRef([])
 const overview = shallowRef({})
-const categories = ref([{ id: 'all', label: t('common.all') }])
+const categories = shallowRef([{ id: 'all', label: t('common.all') }])
 const router = useRouter()
-const managed = ref({ items: [], counts: null })
-const autostart = ref({ items: [], counts: null, groups: [] })
+const managed = shallowRef({ items: [], counts: null })
+const autostart = shallowRef({ items: [], counts: null, groups: [] })
 const autostartLoaded = ref(false)
 const autostartError = ref('')
 const detail = shallowRef(null)
@@ -501,7 +497,6 @@ const logOpen = ref(false)
 const logPanel = ref(null)
 const logTitle = ref('')
 const logText = ref('')
-const curJob = ref(null)
 const installTpl = ref(null)
 const installVars = ref({})
 const installLog = ref('')
@@ -527,7 +522,7 @@ const remoteUrl = ref('')
 const remoteBusy = ref(false)
 const remoteResult = shallowRef(null)
 // Cloudflare Tunnel panel state
-const cfStatus = ref({ logged_in: false, running: false, tunnels: [] })
+const cfStatus = shallowRef({ logged_in: false, running: false, tunnels: [] })
 const cfSelectedTunnel = ref('')
 const cfNewName = ref('')
 const cfToken = ref('')
@@ -536,7 +531,6 @@ const cfMsg = ref('')
 const cfBusy = ref(false)
 let timer = null
 let jobPoller = null
-let jobPollGeneration = 0
 const refreshTimers = new Set()
 
 function later(fn, ms) {
@@ -550,7 +544,6 @@ function later(fn, ms) {
 }
 
 function stopJobPolling() {
-  jobPollGeneration += 1
   jobPoller?.stop()
   jobPoller = null
 }
@@ -1006,11 +999,11 @@ async function openDetail(it) {
     d.autostart = it.autostart
     d.autostart_id = it.autostart_id
     detail.value = d
-    await loadCredential(d, generation)
-    if (generation !== detailGeneration) return
+    const tasks = [loadCredential(d, generation)]
     if (d.source_id === 'native-cloudflared' || d.cloudflared) {
-      await cfRefresh()
+      tasks.push(cfRefresh())
     }
+    await Promise.all(tasks)
   } catch (e) {
     if (generation !== detailGeneration) return
     toast('❌ ' + finiteText(e.message))
@@ -1359,7 +1352,6 @@ let managedLogGeneration = 0
 
 async function openManagedLogs(it) {
   stopJobPolling()
-  curJob.value = null
   const generation = ++managedLogGeneration
   logOpen.value = true
   logTitle.value = (finiteText(recGet(it, 'name'), '') || finiteText(recGet(it, 'id'))) + ' · logs'
@@ -1494,25 +1486,6 @@ function countLabel(id) {
   }
   const n = finiteN(recGet(recGet(overview.value, 'counts'), id), null)
   return n ? ` (${n})` : ''
-}
-
-async function refresh(manual = false) {
-  const generation = appsDataGeneration
-  loading.value = true
-  try {
-    const d = asRecord(await getStacks())
-    if (generation !== appsDataGeneration) return
-    stacks.value = asArray(recGet(d, 'stacks'))
-    jobs.value = asArray(recGet(d, 'jobs'))
-  } catch (e) {
-    if (generation !== appsDataGeneration) return
-    // The job-completion poll calls this in the background (the server, not
-    // the user, decides when a stack job ends); a failure there must not
-    // toast over whatever the operator is doing. User-initiated reloads pass
-    // `manual` and keep their feedback.
-    if (manual) toast('❌ ' + finiteText(e.message))
-  }
-  if (generation === appsDataGeneration) loading.value = false
 }
 
 async function loadCatalog() {
@@ -1676,9 +1649,7 @@ async function doInstall() {
     // in installLog; a five-line toast just hides the rest of the page.
     toast(recGet(r, 'ok') ? `✅ ${finiteText(recGet(installTpl.value, 'name'))}` : '❌ ' + firstLine(msgText(r)))
     if (recGet(r, 'ok')) {
-      // Three independent re-reads after a successful install: catalog, managed
-      // list and stacks. refresh() was already fire-and-forget here.
-      await Promise.all([loadCatalog(), loadManaged(true), refresh(true)])
+      await Promise.all([loadCatalog(), loadManaged(true)])
     }
   } catch (e) {
     if (!stillOnApps(generation)) return
@@ -1714,10 +1685,7 @@ async function doUninstall(tpl) {
     if (r.message && !r.ok) {
       // show detail in console-friendly toast only; full msg may be long
     }
-    // loadManaged too: uninstalling from the catalog left the app still listed
-    // under Managed until something else happened to refresh it, so the two
-    // uninstall paths disagreed -- doManagedUninstall() already reloads it.
-    await Promise.all([loadCatalog(), refresh(true), loadManaged(true)])
+    await Promise.all([loadCatalog(), loadManaged(true)])
   } catch (e) {
     if (!stillOnApps(generation)) return
     toast('❌ ' + finiteText(e.message))
@@ -1725,38 +1693,8 @@ async function doUninstall(tpl) {
   if (stillOnApps(generation)) busy.value = false
 }
 
-function openJob(jobId, title) {
-  stopJobPolling()
-  managedLogGeneration += 1
-  curJob.value = jobId
-  logTitle.value = finiteText(title, '') || finiteText(jobId)
-  logOpen.value = true
-  logText.value = t('common.loading')
-  const generation = jobPollGeneration
-  jobPoller = createJobPoller({
-    intervalMs: 1500,
-    poll: async () => {
-      if (!curJob.value) return false
-      const j = asRecord(await getStackJob(curJob.value))
-      if (generation !== jobPollGeneration) return false
-      logText.value = finiteText(recGet(j, 'log'), '') + (recGet(j, 'running') ? '\n⏳…' : '')
-      if (!recGet(j, 'running')) {
-        stopJobPolling()
-        refresh()
-        return false
-      }
-      return true
-    },
-    onError: (e, failures) => {
-      if (generation !== jobPollGeneration) return
-      if (failures === 1) logText.value = asTrimmed(`${logText.value === t('common.loading') ? '' : logText.value || ''}\n⚠ ${finiteText(e.message || e)}`)
-    },
-  })
-}
-
 function closeJobLog() {
   logOpen.value = false
-  curJob.value = null
   managedLogGeneration += 1
   stopJobPolling()
 }
@@ -1765,7 +1703,7 @@ function onPtrRefresh() {
   if (tab.value === 'managed') void loadManaged(true)
   else if (tab.value === 'autostart') void loadAutostart(true)
   else if (tab.value === 'catalog') void loadCatalog()
-  else void refresh(true)
+  else void loadManaged(true)
 }
 
 onMounted(() => {
@@ -1773,9 +1711,6 @@ onMounted(() => {
   window.addEventListener('ptr-refresh', onPtrRefresh)
   loadManaged()
   loadCatalog()
-  // The first load counts as user-initiated: with no stacks fetched yet there
-  // is no stale-but-usable list on screen, so the failure must say something.
-  refresh(true)
   // startVisibleInterval also refreshes the moment the tab becomes visible
   // again, so returning to the page does not show up-to-15s-stale data.
   timer = startVisibleInterval(() => {
@@ -1930,12 +1865,12 @@ provide('appsDrawer', {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   transform: translateY(-1px);
 }
-.app-grid > .app-card:nth-child(n+10) {
+:global(html:not([data-theme="glass"])) .app-grid > .app-card:nth-child(n+10) {
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 160px;
 }
 @supports not (content-visibility: auto) {
-  .app-grid > .app-card:nth-child(n+10) {
+  :global(html:not([data-theme="glass"])) .app-grid > .app-card:nth-child(n+10) {
     contain: layout style paint;
   }
 }

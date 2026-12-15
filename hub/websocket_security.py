@@ -1,16 +1,22 @@
 """Shared browser-session and same-origin checks for privileged WebSockets."""
 from __future__ import annotations
 
+import asyncio
 from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
+from hub import auth as _auth_mod
 from hub.auth import COOKIE_NAME, is_admin, session_username, setup_required, verify_session
 from hub import _safe
 
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 _isinst = _safe.safe_isinstance
+_ORIG_SETUP_REQUIRED = setup_required
+_ORIG_VERIFY_SESSION = verify_session
+_ORIG_SESSION_USERNAME = session_username
+_ORIG_IS_ADMIN = is_admin
 
 
 
@@ -61,6 +67,23 @@ async def reject_websocket(websocket: WebSocket, close_code: int, error: str) ->
             pass
 
 
+def _evaluate_ws_auth(token: str | None) -> tuple[bool, bool, str, bool]:
+    """Return ``(setup_required, valid_session, username, is_admin)``."""
+    if (
+        setup_required is _ORIG_SETUP_REQUIRED
+        and verify_session is _ORIG_VERIFY_SESSION
+        and session_username is _ORIG_SESSION_USERNAME
+        and is_admin is _ORIG_IS_ADMIN
+    ):
+        return _auth_mod.verify_ws_session(token)
+    if setup_required() or not verify_session(token):
+        return True, False, "", False
+    user = session_username(token)
+    if not user:
+        return False, False, "", False
+    return False, True, user, bool(is_admin(user))
+
+
 def session_still_valid(token: str | None, user: str) -> bool:
     """Re-check, mid-session, what :func:`authenticate_websocket` checked at connect.
 
@@ -70,9 +93,8 @@ def session_still_valid(token: str | None, user: str) -> bool:
     must stop honouring it too.  Fail-closed: any error reads as revoked.
     """
     try:
-        if setup_required() or not verify_session(token):
-            return False
-        return session_username(token) == user and bool(is_admin(user))
+        setup_req, valid, token_user, admin = _evaluate_ws_auth(token)
+        return not setup_req and valid and token_user == user and admin
     except _CONTROL_FLOW:
         raise
     except BaseException:
@@ -87,14 +109,11 @@ async def authenticate_websocket(websocket: WebSocket) -> tuple[str, str] | None
         await reject_websocket(websocket, 4403, "auth.cross_site_denied")
         return None
     token = websocket.cookies.get(COOKIE_NAME)
-    if setup_required() or not verify_session(token):
+    setup_req, valid, user, admin = await asyncio.to_thread(_evaluate_ws_auth, token)
+    if setup_req or not valid or not user:
         await reject_websocket(websocket, 4401, "auth.login_required")
         return None
-    user = session_username(token)
-    if not user:
-        await reject_websocket(websocket, 4401, "auth.login_required")
-        return None
-    if not is_admin(user):
+    if not admin:
         await reject_websocket(websocket, 4403, "auth.admin_required")
         return None
     return str(token), user

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,9 @@ MAX_LINES = 5000
 # typical line is ~150 B; 192 B/line starts checking before a fat-line
 # trail can run far past MAX_LINES.
 _TRIM_SOFT_BYTES = MAX_LINES * 192
+_TRIM_SLACK_BYTES = 64 * 1024
+_trim_post_size: dict[tuple[str, int], int] = {}
+_ORIG_RECENT = None  # populated after recent() definition
 
 #: Serialises append + trim.  The O_APPEND write alone is atomic, but _trim is
 #: a read-tail-then-replace: a record() on another request thread that lands
@@ -273,6 +277,9 @@ _PUBLIC_EXCEPTIONS = (
     "publickey",
 )
 
+_SECRET_HINTS_RE = re.compile("|".join(re.escape(h) for h in _SECRET_HINTS))
+_PUBLIC_EXCEPTIONS_RE = re.compile("|".join(re.escape(p) for p in _PUBLIC_EXCEPTIONS))
+
 #: Longest string one field may contribute to a trail line.  Unbounded: a
 #: caller auditing a whole payload (a 300 KB shell-job command was the found
 #: case) wrote a line wider than any tail window.  _trim reads the last
@@ -344,9 +351,9 @@ def _is_secret_key(key: str) -> bool:
         raise
     except BaseException:
         return False
-    if any(allowed in lowered for allowed in _PUBLIC_EXCEPTIONS):
+    if _PUBLIC_EXCEPTIONS_RE.search(lowered):
         return False
-    return any(hint in lowered for hint in _SECRET_HINTS)
+    return bool(_SECRET_HINTS_RE.search(lowered))
 
 
 def redact(value: Any, _depth: int = 0) -> Any:
@@ -434,8 +441,16 @@ def _trim(path: Path) -> None:
     process died mid-rewrite.
     """
     try:
-        if path.stat().st_size <= _TRIM_SOFT_BYTES:
-            return
+        st = path.stat()
+        soft = _TRIM_SOFT_BYTES
+        if soft <= 0:
+            if st.st_size <= soft:
+                return
+        else:
+            key = (str(path), st.st_ino)
+            floor = max(soft, _trim_post_size.get(key, 0))
+            if st.st_size <= floor:
+                return
         lines = tail_file_lines(path, MAX_LINES, max_bytes=MAX_LINES * 1024)
     except OSError:
         return
@@ -445,6 +460,15 @@ def _trim(path: Path) -> None:
         secure_io.replace_secret_text(path, "\n".join(lines) + "\n")
     except OSError:
         pass
+    else:
+        if _TRIM_SOFT_BYTES > 0:
+            try:
+                post_st = path.stat()
+                if len(_trim_post_size) > 32:
+                    _trim_post_size.clear()
+                _trim_post_size[(str(path), post_st.st_ino)] = post_st.st_size + _TRIM_SLACK_BYTES
+            except OSError:
+                pass
 
 
 def record(event: str, /, **fields: Any) -> dict:
@@ -594,3 +618,6 @@ def recent(limit: int = 100) -> list[dict]:
         if _isa(parsed, dict):
             out.append(_jsonable(parsed))
     return out
+
+
+_ORIG_RECENT = recent

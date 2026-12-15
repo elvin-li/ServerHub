@@ -109,11 +109,22 @@ function resolveRouteLoader(pathname) {
   return Dashboard
 }
 
+let authStatusPrefetch = null
+
 export function warmLandingChunk(pathname = window.location.pathname) {
   const load = resolveRouteLoader(pathname)
   try {
     void load()?.catch?.(() => {})
   } catch {}
+  if (!authStatusPrefetch && typeof fetch === 'function') {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(4000)
+      : undefined
+    authStatusPrefetch = fetch(
+      '/api/auth/status',
+      signal ? { cache: 'no-store', signal } : { cache: 'no-store' },
+    ).catch(() => null)
+  }
 }
 
 const router = createRouter({
@@ -178,10 +189,15 @@ router.onError((error) => {
 router.beforeEach(async (to, from) => {
   if (isIntraPageQueryNav(to, from)) return true
   let state
+  const prefetched = authStatusPrefetch
+  authStatusPrefetch = null
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 5000)
   try {
-    const r = await fetch('/api/auth/status', { cache: 'no-store', signal: ctrl.signal })
+    let r = prefetched ? await prefetched : null
+    if (!r) {
+      r = await fetch('/api/auth/status', { cache: 'no-store', signal: ctrl.signal })
+    }
     state = await r.json()
   } catch {
     return true

@@ -462,9 +462,11 @@ def status(settings: dict | None = None) -> dict[str, Any]:
     aligned = (not running) or (
         live_listen == desired_listen and live_restrict == desired_restrict
     )
-    addresses = local_ipv4s()
     stable = restrict_is_stable(restrict_to)
-    stale = restrict_is_stale(restrict_to, addresses)
+    stale = False
+    if not stable and restrict_to:
+        addresses = local_ipv4s()
+        stale = restrict_is_stale(restrict_to, addresses)
     # Default listen is always filled by settings(); it does not mean the
     # operator turned this on.
     configured = bool(

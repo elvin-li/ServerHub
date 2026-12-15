@@ -638,6 +638,14 @@ def channel_secrets(cid: str) -> dict:
         return _secret_map(_load_secrets(), cid)
 
 
+_ORIG_CHANNEL_SECRETS = channel_secrets
+
+
+def all_channel_secrets() -> dict[str, dict]:
+    with _secrets_lock:
+        return _load_secrets()
+
+
 def _has_control_chars(text: str) -> bool:
     # Same rule as rsync_svc._has_control_chars: C0 controls and DEL.
     return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
@@ -757,7 +765,7 @@ def _write_secrets(data: dict) -> None:
         pass
 
 
-def public_channel(ch: dict) -> dict:
+def public_channel(ch: dict, *, _all_secrets: dict[str, dict] | None = None) -> dict:
     """API-safe view: config fields verbatim, secrets as has_* booleans only."""
     # Plain-dict copy first: a dict-subclass row's own ``.get`` bomb must
     # never run; _id_text (not bare str()) for the type, since an int-subclass
@@ -767,7 +775,10 @@ def public_channel(ch: dict) -> dict:
     ch = _plain_row(ch) or {}
     spec = CHANNEL_TYPES.get(_id_text(ch.get("type"))) or {"fields": (), "secrets": ()}
     raw_id = _id_text(ch.get("id"))
-    stored = channel_secrets(raw_id)
+    if _all_secrets is not None and channel_secrets is _ORIG_CHANNEL_SECRETS:
+        stored = _secret_map(_all_secrets, raw_id)
+    else:
+        stored = channel_secrets(raw_id)
     cid = _json_safe(raw_id if raw_id else ch.get("id"))
     name = _json_safe(ch.get("name"))
     if not (_isa(name, str) and name.strip()):
@@ -793,6 +804,9 @@ def public_channel(ch: dict) -> dict:
         if value is not None:
             out["config"][field] = value
     return out
+
+
+_ORIG_PUBLIC_CHANNEL = public_channel
 
 
 # ── senders ───────────────────────────────────────────────────────────────────
@@ -1248,12 +1262,20 @@ def dispatch(title: str, message: str, *, level=None, event=None, channel_id: st
     legacy = _legacy_target(raw)
     if legacy:
         targets.append(legacy)
-    for ch in channels(raw):
+    chs = channels(raw)
+    all_secrets = (
+        all_channel_secrets()
+        if chs and channel_secrets is _ORIG_CHANNEL_SECRETS
+        else None
+    )
+    for ch in chs:
         # channels() already coerced ids via the str() probe; _id_text here
         # keeps the never-raises contract even for a caller that hands
         # dispatch a raw over-cap hex id (str() alone was the digit-cap
         # ValueError that killed the alert thread's sweep).
-        targets.append((ch, channel_secrets(_id_text(ch.get("id")))))
+        cid = _id_text(ch.get("id"))
+        secrets = _secret_map(all_secrets, cid) if all_secrets is not None else channel_secrets(cid)
+        targets.append((ch, secrets))
 
     wanted: list[tuple] = []
     for ch, secrets in targets:

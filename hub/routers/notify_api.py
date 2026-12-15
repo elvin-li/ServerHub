@@ -174,8 +174,23 @@ def _audit_fields(record: dict) -> dict:
 
 @router.get("/api/alerts/channels")
 def list_channels():
+    chs = notify_channels.channels()
+    all_secrets = (
+        notify_channels.all_channel_secrets()
+        if (
+            chs
+            and notify_channels.channel_secrets is notify_channels._ORIG_CHANNEL_SECRETS
+            and notify_channels.public_channel is notify_channels._ORIG_PUBLIC_CHANNEL
+        )
+        else None
+    )
     return {
-        "channels": [notify_channels.public_channel(c) for c in notify_channels.channels()],
+        "channels": [
+            notify_channels.public_channel(c, _all_secrets=all_secrets)
+            if all_secrets is not None
+            else notify_channels.public_channel(c)
+            for c in chs
+        ],
         "types": {
             t: {"fields": list(s["fields"]), "secrets": list(s["secrets"]),
                 "required": list(s["required"]), "secret_required": list(s["secret_required"])}

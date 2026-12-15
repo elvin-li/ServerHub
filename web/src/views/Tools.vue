@@ -899,17 +899,13 @@ async function doPrune(what) {
 async function loadSched() {
   const generation = reloadGeneration
   try {
-    let j
-    try {
-      j = await getScheduler()
-    } catch (e) {
+    const fetchTimers = () => getScheduler().catch((e) => {
       if (e.status !== 404) throw e
-      j = await getSystemScheduler()
-    }
+      return getSystemScheduler()
+    })
+    const [j, nextAgents] = await Promise.all([fetchTimers(), getToolsAgents()])
     if (generation !== reloadGeneration || !pageAlive) return
     timers.value = asArray(j.timers)
-    const nextAgents = await getToolsAgents()
-    if (generation !== reloadGeneration || !pageAlive) return
     agents.value = nextAgents
   } catch (e) {
     if (generation !== reloadGeneration || !pageAlive) return
@@ -1253,6 +1249,15 @@ onUnmounted(() => {
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(0,0,0,.06);
 }
+:global(html:not([data-theme="glass"])) .tool-grid > .tool-tile:nth-child(n+13) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 130px;
+}
+@supports not (content-visibility: auto) {
+  :global(html:not([data-theme="glass"])) .tool-grid > .tool-tile:nth-child(n+13) {
+    contain: layout style paint;
+  }
+}
 
 .tile-label {
   font-weight: 700;
@@ -1293,6 +1298,7 @@ onUnmounted(() => {
   line-height: 1.45;
   color: var(--txt);
   word-break: break-word;
+  contain: layout style paint;
 }
 
 .hw-pre {
@@ -1304,6 +1310,7 @@ onUnmounted(() => {
   margin: 0;
   line-height: 1.4;
   color: var(--txt);
+  contain: layout style paint;
 }
 
 .update-list {

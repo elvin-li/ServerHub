@@ -484,7 +484,8 @@ describe('pull log tail', () => {
     expect(getOllamaPullLog).toHaveBeenCalledTimes(2)
 
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
-    await vi.advanceTimersByTimeAsync(1500)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
     expect(getOllamaPullLog).toHaveBeenCalledTimes(3) // fails -> next in 2250
     await vi.advanceTimersByTimeAsync(2249)
     expect(getOllamaPullLog).toHaveBeenCalledTimes(3)
@@ -493,6 +494,21 @@ describe('pull log tail', () => {
     expect(wrapper.html().split('⚠ down').length - 1).toBe(1)
 
     delete document.hidden
+    wrapper.unmount()
+  })
+
+  it('starts pull tailing when refresh observes an active pull without throwing', async () => {
+    getOllamaStatus
+      .mockResolvedValueOnce({
+        ...STATUS,
+        pull: { running: true, model: 'llama3' },
+      })
+      .mockResolvedValue(STATUS)
+    getOllamaPullLog.mockResolvedValue({ running: false, rc: 0, model: 'llama3', log: 'done' })
+
+    const wrapper = mountPage()
+    await flush()
+    expect(getOllamaPullLog).toHaveBeenCalled()
     wrapper.unmount()
   })
 

@@ -98,7 +98,7 @@
           <span class="pill warn" v-if="finiteN(recGet(counts, 'warn'), 0)"><b>{{ finiteN(recGet(counts, 'warn')) }}</b></span>
           <span class="pill" v-if="finiteN(recGet(counts, 'stopped'), 0)" style="opacity:.75"><b>{{ finiteN(recGet(counts, 'stopped')) }}</b></span>
           <span class="pill down" v-if="finiteN(recGet(counts, 'down'), 0)"><b>{{ finiteN(recGet(counts, 'down')) }}</b></span>
-          <span class="pill" v-if="status?.system">{{ fmtLoad(status.system.load1) }}</span>
+          <span class="pill" v-if="topLoadText">{{ topLoadText }}</span>
           <router-link v-if="counts.down || counts.warn" class="pill down" to="/services" :aria-label="t('common.issues')">!</router-link>
           <router-link
             v-if="authState.canManage && status?.panel_update?.update_available"
@@ -287,6 +287,7 @@ function focusMain(event) {
 function fmtLoad(v) {
   return finiteN(v, '')
 }
+const topLoadText = computed(() => fmtLoad(status.value?.system?.load1 ?? status.value?.system?.load_1))
 
 function syncNarrow() {
   isNarrow.value = Boolean(narrowMq?.matches)
@@ -310,9 +311,13 @@ watch(() => route.path, () => {
 // density) so .layout's padding-top matches. Skip 0-height (jsdom).
 watch(topchromeEl, (el, _was, onCleanup) => {
   if (!el || typeof ResizeObserver !== 'function') return
+  let lastH = 0
   const apply = () => {
     const h = Math.ceil(el.getBoundingClientRect().height)
-    if (h > 0) document.documentElement.style.setProperty('--topchrome-h', `${h}px`)
+    if (h > 0 && h !== lastH) {
+      lastH = h
+      document.documentElement.style.setProperty('--topchrome-h', `${h}px`)
+    }
   }
   const ro = new ResizeObserver(apply)
   ro.observe(el)
@@ -716,8 +721,18 @@ function stopPoll() {
 // nothing remounts it to restart the poll.  Drive it off the route instead:
 // stop while the login page is showing, resume once a real page is active.
 watch(canAssist, (ok) => {
-  if (ok) loadAssistCatalog()
-  else assistCatalog.value = []
+  if (!ok) {
+    assistCatalogLocale = ''
+    assistCatalog.value = []
+  } else if (cmdOpen.value) {
+    ensureAssistCatalog()
+  }
+})
+watch(cmdOpen, (open) => {
+  if (open) ensureAssistCatalog()
+})
+watch(locale, () => {
+  if (cmdOpen.value && authState.canManage) ensureAssistCatalog()
 })
 watch(
   () => recGet(status.value, 'resource_mode'),
@@ -778,7 +793,6 @@ onMounted(() => {
   // Errors nothing else caught (Vue errorHandler / unhandledrejection).
   window.addEventListener(APP_ERROR_EVENT, onAppError)
   window.addEventListener(ASSISTANT_EVENT, onAssistEvent)
-  loadAssistCatalog()
 })
 onUnmounted(() => {
   invalidateShellLoads()
@@ -975,19 +989,32 @@ function onAssistEvent(event) {
   const action = finiteText(detail.action, '')
   openAssistant(finiteText(detail.query, ''), action)
 }
+let assistCatalogLocale = ''
+
+function ensureAssistCatalog() {
+  if (!authState.canManage || !cmdOpen.value) return
+  const targetLocale = locale.value || 'zh-CN'
+  if (assistCatalogLocale === targetLocale) return
+  loadAssistCatalog()
+}
+
 function loadAssistCatalog() {
   if (!authState.canManage) {
+    assistCatalogLocale = ''
     assistCatalog.value = []
     return
   }
   const generation = loadGeneration
-  getAssistantCatalog(locale.value)
+  const targetLocale = locale.value || 'zh-CN'
+  assistCatalogLocale = targetLocale
+  getAssistantCatalog(targetLocale)
     .then((body) => {
       if (!stillOnShell(generation) || !authState.canManage) return
       assistCatalog.value = asArray(recGet(body, 'panels'))
     })
     .catch(() => {
       if (!stillOnShell(generation)) return
+      assistCatalogLocale = ''
       assistCatalog.value = []
     })
 }

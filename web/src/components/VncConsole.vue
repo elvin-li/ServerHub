@@ -109,14 +109,21 @@ function sameOriginWebSocketUrl(rawUrl) {
 
 async function connect() {
   try {
-    // Loading noVNC here keeps it out of the initial page chunk. This component
-    // is only mounted while the console modal is open.
+    // Loading noVNC here keeps it out of the initial page chunk; start the
+    // console-session POST alongside the dynamic import to save a round-trip.
     status.value = 'loading'
+    const sessionPromise = createVmConsoleSession(recGet(props.vm, 'console_id')).then(
+      (value) => ({ ok: true, value }),
+      (error) => ({ ok: false, error }),
+    )
     const { default: RFB } = await import('@novnc/novnc')
     if (disposed) return
 
     status.value = 'requesting'
-    const session = asRecord(await createVmConsoleSession(recGet(props.vm, 'console_id')))
+    const sessionResult = await sessionPromise
+    if (disposed) return
+    if (!sessionResult.ok) throw sessionResult.error
+    const session = asRecord(sessionResult.value)
     if (disposed) return
     sessionInfo.value = session
     sessionViewOnly.value = Boolean(recGet(session, 'view_only'))

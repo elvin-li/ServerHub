@@ -10,6 +10,7 @@ from hub import _safe
 _CONTROL_FLOW = (KeyboardInterrupt, SystemExit)
 
 import base64
+import copy
 import json
 import os
 import plistlib
@@ -282,6 +283,12 @@ def _edge_workaround_args() -> list[str]:
 def _ensure_dirs() -> None:
     for path in (CF_HOME, STATE_DIR):
         try:
+            st = os.stat(path)
+            if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o777) == 0o700:
+                continue
+        except OSError:
+            pass
+        try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError:
             # A file occupying ~/.cloudflared can otherwise FileExistsError
@@ -336,20 +343,46 @@ def _json_int(digits: str) -> int | None:
         return None
 
 
+_state_cache_lock = threading.Lock()
+_state_cache: tuple[str, int, int, int, dict] | None = None
+_ORIG_READ_TEXT_CAPPED = read_text_capped
+_ORIG_SAFE_JSON_LOADS = safe_json_loads
+
+
 def _load_state() -> dict:
-    _ensure_dirs()
-    if _path_is_file(STATE_FILE):
+    global _state_cache
+    use_cache = (
+        read_text_capped is _ORIG_READ_TEXT_CAPPED
+        and safe_json_loads is _ORIG_SAFE_JSON_LOADS
+    )
+    if use_cache:
         try:
-            data = safe_json_loads(
-                read_text_capped(STATE_FILE, _STATE_CAP) or "{}",
-                parse_int=_json_int,
-            )
-        except (OSError, ValueError, RecursionError):
-            # RecursionError: deeply-nested tunnel state is not ValueError.
+            st = os.stat(STATE_FILE)
+        except OSError:
             return {}
-        data = _jsonable_state(data)
-        return data if _safe_isinstance(data, dict) else {}
-    return {}
+        if not stat.S_ISREG(st.st_mode):
+            return {}
+        sig = (str(STATE_FILE), st.st_mtime_ns, st.st_size, st.st_ino)
+        with _state_cache_lock:
+            cached = _state_cache
+        if cached is not None and cached[:4] == sig:
+            return copy.deepcopy(cached[4])
+    elif not _path_is_file(STATE_FILE):
+        return {}
+    try:
+        data = safe_json_loads(
+            read_text_capped(STATE_FILE, _STATE_CAP) or "{}",
+            parse_int=_json_int,
+        )
+    except (OSError, ValueError, RecursionError):
+        # RecursionError: deeply-nested tunnel state is not ValueError.
+        return {}
+    data = _jsonable_state(data)
+    clean = data if _safe_isinstance(data, dict) else {}
+    if use_cache:
+        with _state_cache_lock:
+            _state_cache = (*sig, copy.deepcopy(clean))
+    return clean
 
 
 def _save_state(data: dict) -> None:
@@ -611,6 +644,22 @@ def _launchd_job_info(label: str = LABEL) -> dict:
     return parsed
 
 
+def _liveness_with_info() -> tuple[bool, dict | None]:
+    if _process_running():
+        return True, None
+    info = _launchd_job_info()
+    if info.get("running"):
+        return True, info
+    if info.get("answered"):
+        return False, info
+    try:
+        return (LABEL in launchd_listing().running), info
+    except _CONTROL_FLOW:
+        raise
+    except BaseException:
+        return False, info
+
+
 def _launchd_running() -> bool:
     # Only the token LaunchAgent.
     info = _launchd_job_info()
@@ -632,6 +681,10 @@ def _launchd_running() -> bool:
 
 def _is_running() -> bool:
     return _process_running() or _launchd_running()
+
+
+_ORIG_IS_RUNNING = _is_running
+_ORIG_LAUNCHD_RUNNING = _launchd_running
 
 
 #: Cached tunnel list.
@@ -1077,9 +1130,15 @@ def status() -> dict:
     # `_launchd_running` tries its second label only when the first misses.
     # Fanning those out would add a spawn to the healthy path to save one on
     # the broken path.
-    running, (tunnels, tunnels_err) = fan_out(
-        lambda probe: probe(), [_is_running, _tunnels], max_workers=2
+    liveness_fn = (
+        _liveness_with_info
+        if (_is_running is _ORIG_IS_RUNNING and _launchd_running is _ORIG_LAUNCHD_RUNNING)
+        else (lambda: (_is_running(), None))
     )
+    liveness_res, (tunnels, tunnels_err) = fan_out(
+        lambda probe: probe(), [liveness_fn, _tunnels], max_workers=2
+    )
+    running, cached_job_info = liveness_res
 
     # Never a plain open()+read(): a FIFO planted at login.url can otherwise
     # park this poll endpoint forever (see _read_login_url).
@@ -1100,7 +1159,7 @@ def status() -> dict:
     last_exit = None
     status_text = "Running" if running else "Stopped"
     if not running and _path_is_file(PLIST):
-        info = _launchd_job_info()
+        info = cached_job_info if cached_job_info is not None else _launchd_job_info()
         last_exit = info.get("last_exit")
         if info.get("loaded") and last_exit not in (None, 0):
             crash_loop = True

@@ -9,9 +9,6 @@ const api = vi.hoisted(() => ({
   appleAction: vi.fn(),
   appleInventory: vi.fn(),
   appleLogs: vi.fn(),
-  appleXiaomiHubAction: vi.fn(),
-  appleXiaomiHubLogs: vi.fn(),
-  appleXiaomiHubStatus: vi.fn(),
 }))
 vi.mock('../api/client.js', () => api)
 vi.mock('../i18n/index.js', () => ({ injectI18n: () => ({ t: (key) => key }) }))
@@ -33,7 +30,6 @@ afterEach(() => { vi.clearAllMocks() })
 describe('AppleContainers leave guard', () => {
   it('drops a late inventory reply after unmount', async () => {
     const inv = deferred()
-    api.appleXiaomiHubStatus.mockResolvedValue({ state: 'ok' })
     api.appleInventory.mockReturnValue(inv.promise)
     const w = mount(AppleContainers, opts)
     await flushPromises()
@@ -43,12 +39,10 @@ describe('AppleContainers leave guard', () => {
     await flushPromises()
     expect(w.vm.rows).toEqual([])
     expect(w.vm.loaded).toBe(false)
-    expect(w.vm.xiaomihub).toBe(null)
   })
 
   it('drops a late failure after unmount', async () => {
     const inv = deferred()
-    api.appleXiaomiHubStatus.mockResolvedValue(null)
     api.appleInventory.mockReturnValue(inv.promise)
     const w = mount(AppleContainers, opts)
     await flushPromises()
@@ -60,7 +54,6 @@ describe('AppleContainers leave guard', () => {
 
   it('drops a late log reply after unmount', async () => {
     const logs = deferred()
-    api.appleXiaomiHubStatus.mockResolvedValue(null)
     api.appleInventory.mockResolvedValue({ items: [{ name: 'xh', image: 'img', state: 'running' }] })
     api.appleLogs.mockReturnValue(logs.promise)
     const w = mount(AppleContainers, opts)

@@ -6,7 +6,6 @@ const CACHE_NAME = 'serverhub-__SERVERHUB_CACHE_FINGERPRINT__'
 const PRECACHE_ASSETS = __SERVERHUB_PRECACHE_ASSETS__
 const SHELL_ASSETS = [
   '/',
-  '/index.html',
   '/logo.svg',
   '/favicon.svg',
   '/site.webmanifest',
@@ -68,7 +67,7 @@ self.addEventListener('fetch', (event) => {
       try {
         const response = await fetch(request, { signal: controller.signal })
         if (response && response.ok) {
-          cacheIfOk(request, response)
+          cacheIfOk('/', response)
           return response
         }
         // A gateway that is up while the panel behind it is restarting answers
@@ -76,11 +75,9 @@ self.addEventListener('fetch', (event) => {
         // below never sees it. Returning it showed the operator raw nginx
         // output during the restarts the panel performs on itself. The cached
         // shell boots instead and the SPA shows its own reconnect state.
-        const stale = (await caches.match(request)) || (await caches.match('/'))
-        return (stale && stale.ok) ? stale : response
+        const shell = await caches.match('/')
+        return (shell && shell.ok) ? shell : response
       } catch {
-        const cached = await caches.match(request)
-        if (cached && cached.ok) return cached
         const shell = await caches.match('/')
         return (shell && shell.ok) ? shell : undefined
       } finally {

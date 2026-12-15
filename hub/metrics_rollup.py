@@ -43,6 +43,7 @@ Semantics that are deliberate (and pinned by tests/test_metrics_rollup.py):
 """
 from __future__ import annotations
 
+import bisect
 import errno
 import json
 import os
@@ -201,6 +202,11 @@ _utf8_text = _safe.as_text
 
 
 _jsonable = _safe.jsonable
+_ORIG_JSONABLE = _jsonable
+_ORIG_SAFE_JSON_LOADS = safe_json_loads
+_tier_cache_lock = threading.Lock()
+#: path_str -> (mtime_ns, size, ino, sorted_ts_or_None, rows)
+_tier_cache: dict[str, tuple[int, int, int, list[int] | None, list[dict]]] = {}
 
 
 def _open_journal_rb(path):
@@ -297,7 +303,7 @@ def _rows_since(path, since_ts: int) -> list[dict]:
         lines = data.decode(errors="replace").splitlines()
         if offset > 0 and lines:
             lines = lines[1:]  # first line of a mid-file chunk may be partial
-        rows: list[dict] = []
+        rows_raw: list[tuple[int, dict]] = []
         covered = offset == 0
         for ln in lines:
             if _row_older_than(ln, since_ts):
@@ -319,14 +325,23 @@ def _rows_since(path, since_ts: int) -> list[dict]:
                 # reaches far enough back, and is dropped.
                 covered = True
                 continue
-            o = _jsonable(o) if _isinst(o, dict) else None
             if not _isinst(o, dict):
                 continue
-            o["t"] = t
-            rows.append(o)
+            rows_raw.append((t, o))
         if covered or offset == 0 or chunk >= _ROWS_CAP:
-            return rows
+            out: list[dict] = []
+            for t, raw_obj in rows_raw:
+                cleaned = _jsonable(raw_obj)
+                if not _isinst(cleaned, dict):
+                    continue
+                cleaned["t"] = t
+                out.append(cleaned)
+            return out
         chunk = min(chunk * 4, _ROWS_CAP)
+
+
+_ORIG_ROWS_SINCE = _rows_since
+_ORIG_OPEN_JOURNAL_RB = _open_journal_rb
 
 
 def _atomic_write(path, payload: str) -> None:
@@ -650,18 +665,51 @@ def parse_range(text: str) -> int:
     return min(n * mult, RETAIN_1H)
 
 
-def _covers(path, since: int) -> bool:
-    oldest = _first_row_ts(path)
-    return oldest is not None and oldest <= since
-
-
-def _reaches_further(path_a, path_b) -> bool:
-    """True when *path_a*'s history starts strictly earlier than *path_b*'s."""
-    oa = _first_row_ts(path_a)
-    if oa is None:
-        return False
-    ob = _first_row_ts(path_b)
-    return ob is None or oa < ob
+def _tier_rows_cached(path, since: int, until: int) -> list[dict]:
+    can_cache = (
+        _jsonable is _ORIG_JSONABLE
+        and safe_json_loads is _ORIG_SAFE_JSON_LOADS
+        and _open_journal_rb is _ORIG_OPEN_JOURNAL_RB
+        and _rows_since is _ORIG_ROWS_SINCE
+    )
+    if not can_cache:
+        return [
+            o for o in _rows_since(path, since)
+            if _sample_ts(o.get("t")) is not None and o["t"] <= until
+        ]
+    path_s = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    with _tier_cache_lock:
+        entry = _tier_cache.get(path_s)
+    if entry is None or entry[:3] != sig:
+        loaded = _rows_since(path, 0)
+        ts_list: list[int] = []
+        monotonic_ts = True
+        prev = -1
+        for row in loaded:
+            rt = row.get("t", -1)
+            if rt < prev:
+                monotonic_ts = False
+                break
+            ts_list.append(rt)
+            prev = rt
+        cached_entry = (*sig, ts_list if monotonic_ts else None, loaded)
+        with _tier_cache_lock:
+            if len(_tier_cache) > 2:
+                _tier_cache.clear()
+            _tier_cache[path_s] = cached_entry
+    else:
+        cached_entry = entry
+    _, _, _, ts_index, loaded_rows = cached_entry
+    if ts_index is not None:
+        lo = bisect.bisect_left(ts_index, since)
+        hi = bisect.bisect_right(ts_index, until, lo=lo)
+        return [dict(r) for r in loaded_rows[lo:hi]]
+    return [dict(r) for r in loaded_rows if since <= r["t"] <= until]
 
 
 def _pick_tier(since: int, until: int) -> str:
@@ -677,14 +725,18 @@ def _pick_tier(since: int, until: int) -> str:
 
     span = until - since
     if span <= RAW_QUERY_SPAN:
-        if not _covers(metrics.METRICS_FILE, since) and _reaches_further(
-            FILE_5M, metrics.METRICS_FILE
-        ):
-            return "5m"
+        raw_oldest = _first_row_ts(metrics.METRICS_FILE)
+        if raw_oldest is None or raw_oldest > since:
+            m5_oldest = _first_row_ts(FILE_5M)
+            if m5_oldest is not None and (raw_oldest is None or m5_oldest < raw_oldest):
+                return "5m"
         return "raw"
     if span <= RETAIN_5M + 86400:
-        if not _covers(FILE_5M, since) and _reaches_further(FILE_1H, FILE_5M):
-            return "1h"
+        m5_oldest = _first_row_ts(FILE_5M)
+        if m5_oldest is None or m5_oldest > since:
+            h1_oldest = _first_row_ts(FILE_1H)
+            if h1_oldest is not None and (m5_oldest is None or h1_oldest < m5_oldest):
+                return "1h"
         return "5m"
     return "1h"
 
@@ -749,9 +801,6 @@ def query_range(since: int, until: int, max_points: int = MAX_QUERY_POINTS) -> d
         ]
     else:
         path = FILE_5M if tier == "5m" else FILE_1H
-        rows = [
-            o for o in _rows_since(path, since)
-            if _sample_ts(o.get("t")) is not None and o["t"] <= until
-        ]
+        rows = _tier_rows_cached(path, since, until)
     rows.sort(key=lambda o: _sample_ts(o.get("t")) or 0)
     return {"points": _decimate(rows, since, until, max_points), "tier": tier}

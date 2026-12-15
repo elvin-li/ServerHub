@@ -39,6 +39,8 @@ export const adoptService = (id, body = {}) =>
   json(`/api/services/${asUri(id)}/adopt`, jsonBody('POST', body))
 export const updateServiceScript = (id, body) =>
   json(`/api/services/${asUri(id)}/script`, jsonBody('PUT', body))
+export const serviceProbeAction = (id, body) =>
+  json(`/api/services/${asUri(id)}/probe-action`, jsonBody('POST', body))
 export const forgetServiceScript = (id) =>
   json(`/api/services/${asUri(id)}/script`, { method: 'DELETE' })
 export const getServiceSignatures = () => json('/api/services/signatures')

@@ -43,14 +43,14 @@
                 {{ finiteText(recGet(e, 'event')) }}
                 <div class="show-m sub">{{ fmt(recGet(e, 'ts')) }}</div>
                 <div v-if="finiteText(recGet(e, 'client'), '')" class="show-m sub">{{ finiteText(recGet(e, 'client')) }}</div>
-                <div v-if="detail(e)" class="show-m sub">{{ detail(e) }}</div>
+                <div v-if="metaFor(e).detailText" class="show-m sub">{{ metaFor(e).detailText }}</div>
               </td>
               <td><strong>{{ finiteText(recGet(e, 'username')) }}</strong></td>
               <td class="mono col-hide-m">{{ finiteText(recGet(e, 'client')) }}</td>
               <td>
                 <span class="badge" :class="badgeClass(recGet(e, 'outcome'))">{{ auditOutcome(recGet(e, 'outcome')) }}</span>
               </td>
-              <td class="col-hide-m" style="max-width:320px;font-size:11px">{{ detail(e) }}</td>
+              <td class="col-hide-m" style="max-width:320px;font-size:11px">{{ metaFor(e).detailText }}</td>
             </tr>
             <!-- This row only renders on a filter miss: the table itself is
                  gated on entries.length, so an empty log never reaches here
@@ -72,7 +72,7 @@
 import { computed, inject, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { getAuthAudit } from '../api/client'
 import { injectI18n } from '../i18n'
-import { asArray, asRecord, asTrimmed, finiteN, finiteText, jsonText, recGet } from '../lib/finite'
+import { asArray, asRecord, asTrimmed, finiteN, finiteText, fmtLocalDate, jsonText, recGet } from '../lib/finite'
 import { startVisibleInterval } from '../lib/poll'
 import { enumLabels } from '../lib/enumLabels'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
@@ -120,6 +120,18 @@ function fieldText(value) {
   }
 }
 
+const rowMeta = new WeakMap()
+function metaFor(e) {
+  let meta = rowMeta.get(e)
+  if (meta) return meta
+  const row = asRecord(e)
+  const detailText = detail(row)
+  const hay = `${fieldText(recGet(row, 'event'))} ${fieldText(recGet(row, 'username'))} ${fieldText(recGet(row, 'client'))} ${fieldText(recGet(row, 'outcome'))} ${auditOutcome(recGet(row, 'outcome'))} ${detailText}`.toLowerCase()
+  meta = { detailText, hay }
+  rowMeta.set(e, meta)
+  return meta
+}
+
 const filteredRows = computed(() => {
   try {
     const list = asArray(rows.value)
@@ -127,9 +139,7 @@ const filteredRows = computed(() => {
     if (!needle) return list
     return list.filter((e) => {
       try {
-        const row = asRecord(e)
-        const hay = `${fieldText(recGet(row, 'event'))} ${fieldText(recGet(row, 'username'))} ${fieldText(recGet(row, 'client'))} ${fieldText(recGet(row, 'outcome'))} ${auditOutcome(recGet(row, 'outcome'))} ${detail(e)}`
-        return hay.toLowerCase().includes(needle)
+        return metaFor(e).hay.includes(needle)
       } catch {
         return false
       }
@@ -148,7 +158,7 @@ function fmt(ts) {
     const d = new Date(text)
     // Reject non-finite or unparseable timestamps cleanly instead of printing
     // invalid date strings.
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString()
+    return Number.isNaN(d.getTime()) ? '' : fmtLocalDate(d)
   } catch {
     return ''
   }

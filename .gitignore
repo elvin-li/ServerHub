@@ -9,6 +9,8 @@ node_modules/
 web/dist/
 .build/
 .perf-audit-dist/
+rust/target/
+*.rs.bk
 
 # ---- Everything the running panel writes under data/ ----
 #
