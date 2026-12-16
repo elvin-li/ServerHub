@@ -1,11 +1,7 @@
 use crate::paths::ServerHubPaths;
+use crate::store::StateStore;
 use chrono::Utc;
 use serde_json::{Map, Value};
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::sync::Mutex;
-
-static AUDIT_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn is_secret_key(k: &str) -> bool {
     let lower = k.to_ascii_lowercase();
@@ -20,20 +16,15 @@ pub fn is_secret_key(k: &str) -> bool {
 }
 
 pub fn record(paths: &ServerHubPaths, event: &str, username: &str, client: &str, extra: &[(&str, Value)]) {
+    let ts = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let user_clean: String = username.chars().take(64).collect();
+    let client_clean: String = client.chars().take(64).collect();
+
     let mut row = Map::new();
-    row.insert(
-        "ts".to_string(),
-        Value::String(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-    );
+    row.insert("ts".to_string(), Value::String(ts.clone()));
     row.insert("event".to_string(), Value::String(event.to_string()));
-    row.insert(
-        "username".to_string(),
-        Value::String(username.chars().take(64).collect()),
-    );
-    row.insert(
-        "client".to_string(),
-        Value::String(client.chars().take(64).collect()),
-    );
+    row.insert("username".to_string(), Value::String(user_clean.clone()));
+    row.insert("client".to_string(), Value::String(client_clean.clone()));
     row.insert("outcome".to_string(), Value::String("success".to_string()));
     for (k, v) in extra {
         if is_secret_key(k) {
@@ -42,19 +33,11 @@ pub fn record(paths: &ServerHubPaths, event: &str, username: &str, client: &str,
         row.insert((*k).to_string(), v.clone());
     }
 
-    let Ok(line) = serde_json::to_string(&Value::Object(row)) else {
-        return;
-    };
-
-    let _guard = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = paths.ensure_state_dirs();
-    let log_path = paths.audit_log_file();
-    if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(&log_path) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
-        }
-        let _ = writeln!(fh, "{line}");
-    }
+    StateStore::for_paths(paths).record_auth_audit(
+        &ts,
+        event,
+        &user_clean,
+        &client_clean,
+        &Value::Object(row),
+    );
 }

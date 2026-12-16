@@ -1,4 +1,4 @@
-# ServerHub v4.2.0
+# ServerHub v4.3.0
 
 [English](README.md) | **简体中文**
 
@@ -57,17 +57,15 @@
 
 macOS 家庭服务器通常配备不可更换的板载焊死 NVMe SSD。ServerHub 在全链路专门针对常驻内存、空闲 CPU 与磁盘写入放大进行了深度克制：
 
-- **零临时文件子进程采集：** 通过内存管道与 `selectors` 有界读取外部命令输出（`hub/util.py`），彻底消除传统轮询每次创建 `/tmp` 临时文件带来的高频落盘。
-- **遥测批量刷盘与内容去重写保护：** 采样点先驻留内存，每 30 分钟批量刷盘与聚合（非关键遥测关闭强制 `fsync`）；缓存与状态文件（`brew_cache`、`alerts`、`metrics_rollup`）在字节未变化时直接跳过写盘。
-- **1 Hz 静默事件循环与进程内系统调用：** 定制 `quiet_server.py` 将空闲事件循环唤醒降至 1 秒一次，配合 `libproc` / `sysctl` 进程内读取，后台轮询无需频繁派生 `top` / `ps`。
-- **按需构建虚拟机自动回收：** 纯内存（`psutil`）检测 Apple Container 的 `buildkit` 虚拟机，构建空闲满 3 分钟且无活跃 `container build` 进程时自动 `stop`（释放 2 GiB 内存，同时保留磁盘层缓存免重复解压）。
+- **原生 Rust 单二进制后端（`rust/` → `serverhub-rs`）：** 基于 Axum + Tokio + 内置 SQLite WAL（`data/serverhub.db`）构建，配合 `libproc` / `sysctl` 进程内采集，无需外部运行时。
+- **零临时文件管道与分层聚合：** 子进程输出通过有界内存管道读取；90s / 5m / 1h 指标、告警、审计日志与进程运行策略统一持久化在 `data/serverhub.db`，静态清单与动态状态解耦，显著减少 SSD 写入放大。
 - **首屏 JS 严格控制在 90 KiB 以内：** 所有路由页面（含首页与登录页）、终端组件、二维码库与多语言词典（`English` / `简体中文` / `日本語`）全部按需分包；若首屏入口包超过 **150 KiB**，`vite build` 直接构建失败拦截。
 
 ---
 
 ## 快速开始
 
-环境要求：**macOS 13+** 与 **Python 3.10+**（仓库 `static/` 已内置预构建前端产物；仅修改 `web/` 源码时才需要 Node.js 20/22+）。
+环境要求：**macOS 13+** 与 **Rust 工具链**（仓库 `static/` 已内置预构建前端产物；仅修改 `web/` 源码时才需要 Node.js 20/22+）。
 
 ```bash
 git clone https://github.com/elvin-li/ServerHub.git
@@ -76,7 +74,7 @@ cd ServerHub
 open http://localhost:8086
 ```
 
-1. `./install.sh` 会创建本地虚拟环境，保留已有的 `services.yaml` 与 `data/`，注册并启动 `local.serverhub.panel` 与看门狗 `local.serverhub.watchdog`，同时生成权限为 `0600` 的一次性 `data/.setup-token`。
+1. `./install.sh` 会构建原生 `serverhub-rs`，保留已有的 `services.yaml` 与 `data/`，注册并启动面板 LaunchAgent 与看门狗 `local.serverhub.watchdog`，同时生成权限为 `0600` 的一次性 `data/.setup-token`。
 2. 在本机浏览器打开 `http://localhost:8086` 时会自动填入初始化令牌，直接设置管理员账号密码即可；若经由反向代理或 Cloudflare Tunnel 首次访问，请手动粘贴 `data/.setup-token` 内容。
 3. 卸载命令：`./uninstall.sh`（附加 `--purge` 可一并清除本地 `services.yaml` 与 `data/` 数据）。
 
@@ -94,7 +92,7 @@ open http://localhost:8086
 
 ## 原生 macOS 菜单栏应用（`ServerHub.app`）
 
-基于纯原生 Swift / AppKit 编写（`macos/ServerHubLauncher.swift`），采用无磁盘缓存的 `URLSessionConfiguration.ephemeral`、非模态确认会话与休眠自动暂停机制，长时间运行 **0 KiB 磁盘写入**：
+基于纯原生 Swift / AppKit 编写（`macos/Sources/`），采用无磁盘缓存的 `URLSessionConfiguration.ephemeral`、非模态确认会话与休眠自动暂停机制，长时间运行 **0 KiB 磁盘写入**：
 
 ```bash
 mkdir -p "$HOME/Applications"
@@ -112,17 +110,14 @@ open "$HOME/Applications/ServerHub.app"
 详细升级与版本回滚流程请参见 **[docs/upgrade.md](docs/upgrade.md)**。在仓库根目录执行开发校验：
 
 ```bash
-# 后端测试套件（必须带 -t .，由 tests/__init__.py 将状态重定向至临时目录，避免污染本机配置）
-.venv/bin/python -m unittest discover -s tests -t . -q
+# Rust 编译期静态检查与集成 / 契约测试
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path rust/Cargo.toml
 
 # 前端测试（含无障碍、对比度、三语词典一致性）、死代码检查与生产构建
 npm --prefix web test
 npm --prefix web run check:dead-code
 npm --prefix web run build
-
-# Python 未使用代码静态检查
-.venv/bin/python -m pyflakes hub tests app.py menubar.py
-.venv/bin/python -m vulture hub tests app.py menubar.py --min-confidence 100
 ```
 
 重启当前机器已加载的面板 LaunchAgent：

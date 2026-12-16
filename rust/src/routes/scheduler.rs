@@ -353,15 +353,12 @@ async fn all_runs(
 }
 
 async fn rsync_binary(_auth: AuthContext) -> Json<Value> {
-    let bin = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/usr/bin/rsync"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("/usr/bin/rsync");
-    let (rc, ver, _) = run_cmd_raw(bin, &["--version"], 4).await;
+    let bin = crate::native::bins::rsync_bin().unwrap_or_else(|| "/usr/bin/rsync".to_string());
+    let (rc, ver, _) = run_cmd_raw(&bin, &["--version"], 4).await;
     let first = ver.lines().next().unwrap_or("").trim().to_string();
     let variant = if first.to_ascii_lowercase().contains("openrsync") {
         "openrsync"
-    } else if bin.starts_with("/opt/homebrew") {
+    } else if bin.starts_with("/opt/homebrew") || bin.starts_with("/usr/local") {
         "homebrew-rsync"
     } else {
         "rsync"
@@ -382,10 +379,7 @@ async fn rsync_preview(
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let bin = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/usr/bin/rsync"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("/usr/bin/rsync");
+    let bin = crate::native::bins::rsync_bin().unwrap_or_else(|| "/usr/bin/rsync".to_string());
     let mut args = vec!["-avhn", "--itemize-changes"];
     if body.delete {
         args.push("--delete");
@@ -397,8 +391,8 @@ async fn rsync_preview(
     args.push(body.src.trim());
     args.push(body.dest.trim());
     let ((rc, out, err), (_, ver_out, _)) = tokio::join!(
-        run_cmd_raw(bin, &args, 30),
-        run_cmd_raw(bin, &["--version"], 4),
+        run_cmd_raw(&bin, &args, 30),
+        run_cmd_raw(&bin, &["--version"], 4),
     );
     let mut creates = 0usize;
     let mut updates = 0usize;

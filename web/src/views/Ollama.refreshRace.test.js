@@ -59,7 +59,7 @@ describe('Ollama forced read vs cached poll', () => {
     api.getSettings.mockResolvedValue({ ollama: {} })
     api.getOllamaPullLog.mockResolvedValue({ running: false })
     api.getOllamaStatus.mockResolvedValueOnce(status(['old:1b', 'keep:1b']))
-    const wrapper = mount(Ollama, { global: { provide: { toast: vi.fn() } } })
+    const wrapper = mount(Ollama, { global: { stubs: { 'router-link': true }, provide: { toast: vi.fn() } } })
     await flushPromises()
     expect(wrapper.text()).toContain('old:1b')
 
@@ -83,7 +83,7 @@ describe('Ollama forced read vs cached poll', () => {
     api.getSettings.mockResolvedValue({ ollama: {} })
     api.getOllamaPullLog.mockResolvedValue({ running: false })
     api.getOllamaStatus.mockResolvedValueOnce(status(['a:1b']))
-    const wrapper = mount(Ollama, { global: { provide: { toast: vi.fn() } } })
+    const wrapper = mount(Ollama, { global: { stubs: { 'router-link': true }, provide: { toast: vi.fn() } } })
     await flushPromises()
     const forced = deferred()
     api.getOllamaStatus.mockReturnValueOnce(forced.promise).mockResolvedValueOnce(status(['a:1b']))

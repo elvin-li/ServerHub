@@ -70,14 +70,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/vms/{console_id}/console/ws", get(vm_console_ws))
 }
 
-fn utmctl_bin() -> Option<&'static str> {
-    [
-        "/Applications/UTM.app/Contents/MacOS/utmctl",
-        "/usr/local/bin/utmctl",
-        "/opt/homebrew/bin/utmctl",
-    ]
-    .into_iter()
-    .find(|p| std::path::Path::new(p).is_file())
+fn utmctl_bin() -> Option<String> {
+    crate::native::bins::utmctl_bin()
 }
 
 fn map_vm_state(raw: &str) -> &'static str {
@@ -97,7 +91,7 @@ async fn list_utm_vms() -> Vec<Value> {
     let Some(bin) = utmctl_bin() else {
         return Vec::new();
     };
-    let (rc, out, _) = run_cmd_raw(bin, &["list"], 8).await;
+    let (rc, out, _) = run_cmd_raw(&bin, &["list"], 8).await;
     if rc != 0 {
         return Vec::new();
     }
@@ -137,11 +131,10 @@ async fn list_utm_vms() -> Vec<Value> {
 }
 
 async fn list_orb_vms() -> Vec<Value> {
-    let orb = "/opt/homebrew/bin/orb";
-    if !std::path::Path::new(orb).is_file() {
+    let Some(orb) = crate::native::bins::orb_bin() else {
         return Vec::new();
-    }
-    let (rc, out, _) = run_cmd_raw(orb, &["list", "-f", "json"], 8).await;
+    };
+    let (rc, out, _) = run_cmd_raw(&orb, &["list", "-f", "json"], 8).await;
     if rc != 0 {
         return Vec::new();
     }
@@ -187,7 +180,7 @@ async fn list_orb_vms() -> Vec<Value> {
 async fn list_vms(State(state): State<AppState>, _auth: AuthContext) -> Json<Value> {
     let (utm, orb) = tokio::join!(list_utm_vms(), list_orb_vms());
     let utm_avail = utmctl_bin().is_some();
-    let orb_avail = std::path::Path::new("/opt/homebrew/bin/orb").is_file();
+    let orb_avail = crate::native::bins::orb_bin().is_some();
     let mut all = utm.clone();
     all.extend(orb.clone());
     Json(json!({
@@ -211,10 +204,9 @@ async fn vm_create(
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let orb = "/opt/homebrew/bin/orb";
-    if !std::path::Path::new(orb).is_file() {
+    let Some(orb) = crate::native::bins::orb_bin() else {
         return Err(ApiError::from_code("vms.orb_not_installed"));
-    }
+    };
     let vm_name = body
         .name
         .as_deref()
@@ -231,7 +223,7 @@ async fn vm_create(
             args.push(&arch_s);
         }
     }
-    let (rc, out, err) = run_cmd_raw(orb, &args, 60).await;
+    let (rc, out, err) = run_cmd_raw(&orb, &args, 60).await;
     audit::record(&state.paths, "vm_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(vm_name))]);
     Ok(Json(json!({ "ok": rc == 0, "name": vm_name, "message": format!("{out}{err}").trim() })))
 }
@@ -246,10 +238,9 @@ async fn vm_action(
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let (rc, out, err) = if let Some(orb_name) = vm_id.strip_prefix("orb:") {
-        let orb = "/opt/homebrew/bin/orb";
-        if !std::path::Path::new(orb).is_file() {
+        let Some(orb) = crate::native::bins::orb_bin() else {
             return Err(ApiError::from_code("vms.orb_not_installed"));
-        }
+        };
         let args: Vec<&str> = match body.action.as_str() {
             "start" => vec!["start", orb_name],
             "stop" => vec!["stop", orb_name],
@@ -257,7 +248,7 @@ async fn vm_action(
             "delete" => vec!["delete", "-f", orb_name],
             other => return Err(ApiError::with_param("vms.bad_action", "action", other)),
         };
-        run_cmd_raw(orb, &args, 45).await
+        run_cmd_raw(&orb, &args, 45).await
     } else {
         let Some(bin) = utmctl_bin() else {
             return Err(ApiError::from_code("vms.utm_not_installed"));
@@ -277,9 +268,9 @@ async fn vm_action(
             };
             vec![act, raw_id]
         };
-        let res = run_cmd_raw(bin, &args, 30).await;
+        let res = run_cmd_raw(&bin, &args, 30).await;
         if body.action == "restart" && res.0 == 0 {
-            run_cmd_raw(bin, &["start", raw_id], 30).await
+            run_cmd_raw(&bin, &["start", raw_id], 30).await
         } else {
             res
         }

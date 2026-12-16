@@ -311,16 +311,10 @@ async fn host_info(State(state): State<AppState>, _auth: AuthContext, Query(_q):
         list_ifconfig_addresses(),
     );
     let hip = state.config.host_ip();
-    let orbstack = std::path::Path::new("/usr/local/bin/orb").is_file()
-        || std::path::Path::new("/opt/homebrew/bin/orb").is_file();
-    let docker_cli = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("");
-    let orb_cli = ["/opt/homebrew/bin/orb", "/usr/local/bin/orb"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("");
+    let orb_cli_opt = crate::native::bins::orb_bin();
+    let orbstack = orb_cli_opt.is_some();
+    let docker_cli = crate::native::bins::docker_bin().unwrap_or_default();
+    let orb_cli = orb_cli_opt.unwrap_or_default();
     Json(json!({
         "hostname": sys.hostname,
         "platform": format!("macOS {} ({})", sys.os_version, sys.arch),

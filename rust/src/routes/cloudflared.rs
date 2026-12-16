@@ -59,10 +59,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/cloudflared/uninstall-service", post(cf_uninstall_service))
 }
 
-fn cf_bin() -> Option<&'static str> {
-    ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
+fn cf_bin() -> Option<String> {
+    crate::native::bins::cloudflared_bin()
 }
 
 fn cf_dir() -> PathBuf {
@@ -77,7 +75,7 @@ async fn cf_status_val(state: &AppState) -> Value {
     let plist = state.paths.agents_dir.join(format!("{TUNNEL_LABEL}.plist"));
     let (_, pgrep, _) = run_cmd_raw("/usr/bin/pgrep", &["-x", "cloudflared"], 3).await;
     let running = !pgrep.trim().is_empty();
-    let ver = if let Some(b) = bin {
+    let ver = if let Some(ref b) = bin {
         let (_, v, _) = run_cmd_raw(b, &["--version"], 4).await;
         v.trim().to_string()
     } else {
@@ -85,7 +83,7 @@ async fn cf_status_val(state: &AppState) -> Value {
     };
     json!({
         "installed": bin.is_some(),
-        "binary": bin.unwrap_or(""),
+        "binary": bin.unwrap_or_default(),
         "version": ver,
         "logged_in": cert.is_file(),
         "cert_path": cert.to_string_lossy(),
@@ -152,7 +150,7 @@ async fn cf_create(
     let Some(b) = cf_bin() else {
         return Err(ApiError::from_code("cloudflared.not_installed"));
     };
-    let (rc, out, err) = run_cmd_raw(b, &["tunnel", "create", body.name.trim()], 15).await;
+    let (rc, out, err) = run_cmd_raw(&b, &["tunnel", "create", body.name.trim()], 15).await;
     audit::record(&state.paths, "tunnel_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("tunnel", json!(body.name))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
@@ -201,7 +199,7 @@ async fn cf_start_tunnel(
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let b = cf_bin().ok_or_else(|| ApiError::from_code("cloudflared.not_installed"))?;
-    let res = install_cf_plist(&state, b, vec!["tunnel".into(), "run".into(), body.tunnel.clone()]).await?;
+    let res = install_cf_plist(&state, &b, vec!["tunnel".into(), "run".into(), body.tunnel.clone()]).await?;
     audit::record(&state.paths, "tunnel_changed", &auth.username, &auth.client_id, &[("action", json!("start")), ("tunnel", json!(body.tunnel))]);
     Ok(Json(res))
 }
@@ -215,7 +213,7 @@ async fn cf_start_token(
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let b = cf_bin().ok_or_else(|| ApiError::from_code("cloudflared.not_installed"))?;
-    let res = install_cf_plist(&state, b, vec!["tunnel".into(), "run".into(), "--token".into(), body.token.clone()]).await?;
+    let res = install_cf_plist(&state, &b, vec!["tunnel".into(), "run".into(), "--token".into(), body.token.clone()]).await?;
     audit::record(&state.paths, "tunnel_changed", &auth.username, &auth.client_id, &[("action", json!("start_token")), ("label", json!(body.label.unwrap_or_default()))]);
     Ok(Json(res))
 }
@@ -251,7 +249,7 @@ async fn cf_route(
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let b = cf_bin().ok_or_else(|| ApiError::from_code("cloudflared.not_installed"))?;
-    let (rc, out, err) = run_cmd_raw(b, &["tunnel", "route", "dns", &body.tunnel, &body.hostname], 15).await;
+    let (rc, out, err) = run_cmd_raw(&b, &["tunnel", "route", "dns", &body.tunnel, &body.hostname], 15).await;
     audit::record(&state.paths, "tunnel_changed", &auth.username, &auth.client_id, &[("action", json!("route_dns")), ("hostname", json!(body.hostname))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }

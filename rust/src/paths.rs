@@ -8,7 +8,6 @@ pub struct ServerHubPaths {
     pub data_dir: PathBuf,
     pub config_file: PathBuf,
     pub static_dir: PathBuf,
-    pub legacy_index: PathBuf,
     pub agents_dir: PathBuf,
     pub pinned_bin_dir: PathBuf,
 }
@@ -21,7 +20,7 @@ impl ServerHubPaths {
             .map(|s| expand_path(&s))
             .unwrap_or_else(|| {
                 let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                if cwd.join("static").is_dir() || cwd.join("hub").is_dir() {
+                if cwd.join("static").is_dir() || cwd.join("rust").is_dir() {
                     cwd
                 } else {
                     cwd.parent().map(Path::to_path_buf).unwrap_or(cwd)
@@ -41,7 +40,6 @@ impl ServerHubPaths {
         let data_dir = state_root.join("data");
         let config_file = state_root.join("services.yaml");
         let static_dir = runtime_root.join("static");
-        let legacy_index = runtime_root.join("index.html");
         let home = user_home().unwrap_or_else(|| PathBuf::from("/var/empty"));
         let agents_dir = home.join("Library").join("LaunchAgents");
         let pinned_bin_dir = PathBuf::from("/usr/local/libexec/serverhub");
@@ -52,7 +50,6 @@ impl ServerHubPaths {
             data_dir,
             config_file,
             static_dir,
-            legacy_index,
             agents_dir,
             pinned_bin_dir,
         }
@@ -65,12 +62,15 @@ impl ServerHubPaths {
             data_dir: root.join("data"),
             config_file: root.join("services.yaml"),
             static_dir: root.join("static"),
-            legacy_index: root.join("index.html"),
             agents_dir: home.join("Library").join("LaunchAgents"),
             pinned_bin_dir: PathBuf::from("/usr/local/libexec/serverhub"),
             runtime_root: root.clone(),
             state_root: root,
         }
+    }
+
+    pub fn db_file(&self) -> PathBuf {
+        self.data_dir.join("serverhub.db")
     }
 
     pub fn ensure_state_dirs(&self) -> std::io::Result<()> {
@@ -173,13 +173,7 @@ impl ServerHubPaths {
     }
 
     pub fn container_bin(&self) -> Option<PathBuf> {
-        for candidate in ["/opt/homebrew/bin/container", "/usr/local/bin/container"] {
-            let p = Path::new(candidate);
-            if p.is_file() {
-                return Some(p.to_path_buf());
-            }
-        }
-        None
+        crate::native::bins::container_bin().map(PathBuf::from)
     }
 }
 

@@ -83,8 +83,8 @@ async fn list_modules(_auth: AuthContext) -> Json<Value> {
         json!({ "id": "workloads", "name": "Workloads", "description": "launchd, containers & scripts", "category": "core", "ui_routes": ["/services"], "enabled": true }),
         json!({ "id": "storage", "name": "Storage & SMART", "description": "Volumes, disks, SMART & pool", "category": "storage", "ui_routes": ["/array", "/pool", "/shares"], "enabled": true }),
         json!({ "id": "network", "name": "Network", "description": "Interfaces, DNS, failover & aliases", "category": "network", "ui_routes": ["/network", "/gateway"], "enabled": true }),
-        json!({ "id": "wireguard", "name": "WireGuard VPN", "description": "Tunnel & peer management", "category": "network", "ui_routes": ["/wireguard"], "enabled": std::path::Path::new("/opt/homebrew/bin/wg").is_file() }),
-        json!({ "id": "cloudflared", "name": "Cloudflare Tunnel", "description": "Zero-trust tunnel agent", "category": "network", "ui_routes": ["/gateway"], "enabled": std::path::Path::new("/opt/homebrew/bin/cloudflared").is_file() }),
+        json!({ "id": "wireguard", "name": "WireGuard VPN", "description": "Tunnel & peer management", "category": "network", "ui_routes": ["/wireguard"], "enabled": crate::native::bins::wg_bin().is_some() }),
+        json!({ "id": "cloudflared", "name": "Cloudflare Tunnel", "description": "Zero-trust tunnel agent", "category": "network", "ui_routes": ["/gateway"], "enabled": crate::native::bins::cloudflared_bin().is_some() }),
         json!({ "id": "containers", "name": "Containers", "description": "Apple Container & Docker runtimes", "category": "compute", "ui_routes": ["/containers", "/compose"], "enabled": true }),
     ];
     let mut by_cat = serde_json::Map::new();
@@ -95,16 +95,13 @@ async fn list_modules(_auth: AuthContext) -> Json<Value> {
     Json(json!({ "modules": mods, "by_category": by_cat }))
 }
 
-fn brew_bin() -> &'static str {
-    if std::path::Path::new("/opt/homebrew/bin/brew").is_file() {
-        "/opt/homebrew/bin/brew"
-    } else {
-        "/usr/local/bin/brew"
-    }
+fn brew_bin() -> String {
+    crate::native::bins::brew_bin().unwrap_or_else(|| "brew".to_string())
 }
 
 async fn brew_services(_auth: AuthContext) -> Json<Value> {
-    let (rc, out, _) = run_cmd_raw(brew_bin(), &["services", "list", "--json"], 10).await;
+    let brew = brew_bin();
+    let (rc, out, _) = run_cmd_raw(&brew, &["services", "list", "--json"], 10).await;
     if rc == 0 {
         if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&out) {
             let mapped: Vec<Value> = items
@@ -152,7 +149,8 @@ async fn brew_action(
     if !matches!(body.action.as_str(), "start" | "stop" | "restart") {
         return Err(ApiError::with_param("brew.bad_action", "action", body.action));
     }
-    let (rc, out, err) = run_cmd_raw(brew_bin(), &["services", &body.action, &name], 20).await;
+    let brew = brew_bin();
+    let (rc, out, err) = run_cmd_raw(&brew, &["services", &body.action, &name], 20).await;
     audit::record(&state.paths, "brew_action", &auth.username, &auth.client_id, &[("service", json!(name)), ("action", json!(body.action))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
@@ -477,27 +475,19 @@ async fn sensors(_auth: AuthContext, Query(q): Query<SensorsQuery>) -> Json<Valu
     }))
 }
 
-fn nginx_bin() -> &'static str {
-    for p in ["/opt/homebrew/bin/nginx", "/usr/local/bin/nginx", "/usr/sbin/nginx"] {
-        if std::path::Path::new(p).is_file() {
-            return p;
-        }
-    }
-    "/opt/homebrew/bin/nginx"
+fn nginx_bin() -> String {
+    crate::native::bins::nginx_bin().unwrap_or_else(|| "nginx".to_string())
 }
 
 async fn nginx_overview(_auth: AuthContext) -> Json<Value> {
     let bin = nginx_bin();
-    let installed = std::path::Path::new(bin).is_file();
+    let installed = crate::native::bins::nginx_bin().is_some();
     let (_, pgrep, _) = run_cmd_raw("/usr/bin/pgrep", &["-x", "nginx"], 3).await;
     let pid = pgrep.lines().next().and_then(|s| s.trim().parse::<u64>().ok());
     let running = pid.is_some();
-    let conf = ["/opt/homebrew/etc/nginx/nginx.conf", "/usr/local/etc/nginx/nginx.conf", "/etc/nginx/nginx.conf"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("/opt/homebrew/etc/nginx/nginx.conf");
+    let conf = crate::native::bins::nginx_conf_path();
     let mut sites = Vec::new();
-    for dir in ["/opt/homebrew/etc/nginx/servers", "/usr/local/etc/nginx/servers", "/etc/nginx/sites-enabled"] {
+    for dir in crate::native::bins::nginx_servers_dirs() {
         if let Ok(ents) = std::fs::read_dir(dir) {
             for ent in ents.flatten() {
                 let p = ent.path();
@@ -542,14 +532,16 @@ async fn nginx_overview(_auth: AuthContext) -> Json<Value> {
 
 async fn nginx_test(auth: AuthContext) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
-    let (rc, out, err) = run_cmd_raw(nginx_bin(), &["-t"], 8).await;
+    let bin = nginx_bin();
+    let (rc, out, err) = run_cmd_raw(&bin, &["-t"], 8).await;
     let msg = format!("{out}{err}").trim().to_string();
     Ok(Json(json!({ "ok": rc == 0, "message": msg, "output": msg })))
 }
 
 async fn nginx_reload(State(state): State<AppState>, auth: AuthContext) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
-    let (rc, out, err) = run_cmd_raw(nginx_bin(), &["-s", "reload"], 8).await;
+    let bin = nginx_bin();
+    let (rc, out, err) = run_cmd_raw(&bin, &["-s", "reload"], 8).await;
     let msg = format!("{out}{err}").trim().to_string();
     audit::record(
         &state.paths,

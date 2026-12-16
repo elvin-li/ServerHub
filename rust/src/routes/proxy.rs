@@ -32,10 +32,6 @@ pub async fn spa_fallback(State(state): State<AppState>, req: Request<Body>) -> 
         if let Some(resp) = serve_file(&index_file).await {
             return resp;
         }
-    } else if state.paths.legacy_index.is_file() {
-        if let Some(resp) = serve_file(&state.paths.legacy_index).await {
-            return resp;
-        }
     }
 
     Html("Not Found".to_string()).into_response_with(StatusCode::NOT_FOUND)

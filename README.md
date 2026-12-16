@@ -1,4 +1,4 @@
-# ServerHub v4.2.0
+# ServerHub v4.3.0
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -57,26 +57,24 @@ A low-overhead, SSD-friendly home-server management panel built specifically for
 
 Home servers on Apple Silicon run 24/7 on soldered internal NVMe storage. ServerHub is explicitly architected to keep idle CPU, RAM, and NAND write amplification near zero:
 
-- **Zero-Tempfile Subprocess Capture:** Bounded pipe + `selectors` capture (`hub/util.py`) reads CLI output in memory without creating `/tmp` files on every poll.
-- **Batched Telemetry & Write Guards:** Metrics buffer in RAM and flush/roll up on a 30-minute cadence (`fsync=False` on non-critical telemetry); state caches (`brew_cache`, `alerts`, `metrics_rollup`) skip disk rewrites when bytes are unchanged.
-- **1 Hz Quiet Event Loop & In-Process `libproc`:** Custom uvicorn tick (`hub/quiet_server.py`) + direct macOS `libproc` / `sysctl` reads avoid spawning `ps` or `top` during background ticks.
-- **Auto-Reaped Ephemeral VMs:** Idle Apple Container `buildkit` VMs are detected in-memory via `psutil` and automatically stopped once builds complete, reclaiming 2 GiB RAM without deleting cached image layers.
+- **Native Rust Backend (`rust/` → `serverhub-rs`):** Built with Axum, Tokio, and bundled SQLite WAL (`data/serverhub.db`), reading host telemetry via native `libproc`/`sysctl` calls with zero Python runtime overhead.
+- **Zero-Tempfile Subprocess Capture & Batched Telemetry:** Bounded in-memory pipe capture avoids `/tmp` writes on every poll; metrics (90s / 5m / 1h rollups), alerts, audits, and per-service runtime policies persist cleanly in `data/serverhub.db`.
 - **Sub-90 KiB First-Paint SPA:** Every route (including `/` and `/login`), `xterm.js`, QR generator, and locale dictionary (`en` / `zh-CN` / `ja`) is code-split; `vite build` hard-fails if the entry bundle ever exceeds **150 KiB**.
 
 ---
 
 ## Architecture & Tech Stack
 
-- **Backend:** Python 3.10+ / **FastAPI** (`hub/`, entry `app.py`), standard-library TOTP, scrypt password hashing, API-key hashing, cron matcher, and notification senders (no heavy auth/ORM/crypto bloat).
+- **Backend:** Pure **Rust** (`rust/`, binary `serverhub-rs`) powered by Axum, Tokio, `rusqlite` (SQLite WAL), scrypt, HMAC-SHA256, and TOTP without external runtime dependencies.
 - **Frontend:** **Vue 3.5** + **Vite 6** (`web/` → prebuilt `static/`), zero Options API runtime, 3 themes (`macOS`, `Unraid`, `Docker` in Light/Dark/System) and 3 locales (`English`, `简体中文`, `日本語`).
 - **Container Engines:** First-class support for both **Apple `container`** (`container_engine: apple`) and **OrbStack / Docker** (`container_engine: docker`), selectable in `services.yaml` or Settings.
-- **Native macOS Menu Bar App:** Pure AppKit Swift launcher (`macos/ServerHubLauncher.swift` → `ServerHub.app`) using ephemeral zero-disk-cache `URLSession`, non-modal alert sessions, sleep/wake pause, and automatic backoff.
+- **Native macOS Workbench (`ServerHub.app`):** Native AppKit + SwiftUI workbench (`macos/` → `ServerHub.app`) using ephemeral zero-disk-cache `URLSession`, non-modal alert sessions, sleep/wake pause, and automatic backoff.
 
 ---
 
 ## Quick Start
 
-Requires **macOS 13+** and **Python 3.10+**. (Prebuilt SPA assets ship in `static/`; Node.js 20/22+ is only needed when editing `web/`.)
+Requires **macOS 13+** and **Rust** (prebuilt SPA assets ship in `static/`; Node.js 20/22+ is only needed when editing `web/`).
 
 ```bash
 git clone https://github.com/elvin-li/ServerHub.git
@@ -85,7 +83,7 @@ cd ServerHub
 open http://localhost:8086
 ```
 
-1. `./install.sh` creates `.venv`, preserves any existing `services.yaml` and `data/`, installs and bootstraps `local.serverhub.panel` + `local.serverhub.watchdog`, and generates a one-time `data/.setup-token` (`0600`).
+1. `./install.sh` builds `serverhub-rs`, preserves any existing `services.yaml` and `data/`, installs and bootstraps the panel LaunchAgent + `local.serverhub.watchdog`, and generates a one-time `data/.setup-token` (`0600`).
 2. Visiting `http://localhost:8086` from the same Mac auto-supplies the setup token so you can create the administrator account immediately. When connecting through a reverse proxy or Cloudflare Tunnel, paste the token from `data/.setup-token`.
 3. To uninstall: `./uninstall.sh` (append `--purge` to also delete local `services.yaml` and `data/`).
 
@@ -157,17 +155,14 @@ Built-in and remote templates never hardcode host-specific paths or addresses. S
 Run from the repository root:
 
 ```bash
-# Backend test suite (-t . isolates mutable state into a temp directory via tests/__init__.py)
-.venv/bin/python -m unittest discover -s tests -t . -q
+# Rust lint + unit/integration/contract tests
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path rust/Cargo.toml
 
 # Frontend unit/a11y/i18n/contrast tests, Knip dead-code check, and production build (<150 KiB entry gate)
 npm --prefix web test
 npm --prefix web run check:dead-code
 npm --prefix web run build
-
-# Static unused-code checks
-.venv/bin/python -m pyflakes hub tests app.py menubar.py
-.venv/bin/python -m vulture hub tests app.py menubar.py --min-confidence 100
 ```
 
 Restarting whichever LaunchAgent label manages your checkout:

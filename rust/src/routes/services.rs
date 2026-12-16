@@ -1,9 +1,12 @@
 use crate::audit;
 use crate::auth::{AuthContext, AuthKind};
 use crate::config::valid_service_id;
+use crate::dto::ServicePolicyResponse;
 use crate::error::ApiError;
 use crate::native::launchd::{is_self_panel_label, redact_secrets};
-use crate::native::workloads::{effective_monitor_paused, effective_run_policy};
+use crate::native::workloads::{
+    effective_monitor_paused, effective_override_with_runtime, effective_run_policy,
+};
 use crate::probe::execute_probe_action;
 use crate::routes::status::filter_status_for_member;
 use crate::AppState;
@@ -484,7 +487,7 @@ async fn services_policy(
     auth: AuthContext,
     Path(sid): Path<String>,
     Json(body): Json<PolicyBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ServicePolicyResponse>, ApiError> {
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
@@ -553,58 +556,70 @@ async fn services_policy(
     }
 
     let sid_owned = sid.clone();
-    let policy_for_cfg = resolved_policy.clone();
+    let policy_for_rt = resolved_policy.clone();
     let paused_flag = body.monitor_paused;
     let pause_mins = body.pause_minutes;
     let note_in = body.monitor_note.clone();
     let now_ts = chrono::Utc::now().timestamp();
 
-    state
-        .config
-        .mutate(move |doc| {
-            let root = doc.as_object_mut().expect("root");
-            let ovs = root
-                .entry("overrides")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .expect("overrides");
-            let entry = ovs
-                .entry(sid_owned.clone())
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .expect("entry");
-            if let Some(ref rp) = policy_for_cfg {
-                entry.insert("run_policy".to_string(), Value::String(rp.clone()));
+    let mut next_rt = state.store.get_service_runtime_state(&sid).unwrap_or_default();
+    if let Some(rp) = policy_for_rt {
+        next_rt.run_policy = Some(rp);
+    }
+    if let Some(paused) = paused_flag {
+        if paused {
+            next_rt.monitor_paused = Some(true);
+            if let Some(mins) = pause_mins.filter(|m| *m > 0) {
+                next_rt.monitor_paused_until = Some(now_ts + mins.clamp(1, 43_200) * 60);
+            } else {
+                next_rt.monitor_paused_until = None;
             }
-            if let Some(paused) = paused_flag {
-                if paused {
-                    entry.insert("monitor_paused".to_string(), Value::Bool(true));
-                    if let Some(mins) = pause_mins.filter(|m| *m > 0) {
-                        let until = now_ts + mins.clamp(1, 43_200) * 60;
-                        entry.insert("monitor_paused_until".to_string(), json!(until));
-                    } else {
-                        entry.remove("monitor_paused_until");
-                    }
-                    if let Some(ref note) = note_in {
-                        let clean = note.trim();
-                        if clean.is_empty() {
-                            entry.remove("monitor_note");
-                        } else {
-                            entry.insert("monitor_note".to_string(), Value::String(clean.to_string()));
+            if let Some(ref note) = note_in {
+                let clean = note.trim();
+                next_rt.monitor_note = if clean.is_empty() {
+                    None
+                } else {
+                    Some(clean.to_string())
+                };
+            }
+        } else {
+            next_rt.monitor_paused = Some(false);
+            next_rt.monitor_paused_until = None;
+            next_rt.monitor_note = None;
+        }
+    }
+    state.store.upsert_service_runtime_state(&sid, &next_rt);
+
+    let has_legacy_rt_keys = state
+        .config
+        .overrides_map()
+        .get(&sid)
+        .and_then(|v| v.as_object())
+        .map(|entry| {
+            ["run_policy", "monitor_paused", "monitor_paused_until", "monitor_note"]
+                .iter()
+                .any(|k| entry.contains_key(*k))
+        })
+        .unwrap_or(false);
+    if has_legacy_rt_keys {
+        state
+            .config
+            .mutate(move |doc| {
+                let root = doc.as_object_mut().expect("root");
+                if let Some(ovs) = root.get_mut("overrides").and_then(|v| v.as_object_mut()) {
+                    if let Some(entry) = ovs.get_mut(&sid_owned).and_then(|v| v.as_object_mut()) {
+                        for k in ["run_policy", "monitor_paused", "monitor_paused_until", "monitor_note"] {
+                            entry.remove(k);
+                        }
+                        if entry.is_empty() {
+                            ovs.remove(&sid_owned);
                         }
                     }
-                } else {
-                    entry.remove("monitor_paused");
-                    entry.remove("monitor_paused_until");
-                    entry.remove("monitor_note");
                 }
-            }
-            if entry.is_empty() {
-                ovs.remove(&sid_owned);
-            }
-            Ok(())
-        })
-        .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
+                Ok(())
+            })
+            .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
+    }
 
     state.workloads.invalidate();
 
@@ -629,7 +644,10 @@ async fn services_policy(
         }
     }
 
-    let ov_after = state.workloads.config.override_for(&sid);
+    let ov_after = effective_override_with_runtime(
+        state.workloads.config.override_for(&sid),
+        state.store.get_service_runtime_state(&sid).as_ref(),
+    );
     let jobs_after = state.workloads.launchd.list_jobs(has_plist).await;
     let final_policy = effective_run_policy(&ov_after, jobs_after.get(&sid)).to_string();
     let (paused_after, paused_until_after) = effective_monitor_paused(&ov_after, chrono::Utc::now().timestamp());
@@ -647,17 +665,23 @@ async fn services_policy(
         ],
     );
 
-    Ok(Json(json!({
-        "ok": true,
-        "id": sid,
-        "run_policy": final_policy,
-        "monitor_paused": paused_after,
-        "monitor_paused_until": paused_until_after,
-        "keep_alive": plist_flags.map(|f| f.0).or_else(|| jobs_after.get(&sid).map(|j| j.keep_alive)),
-        "run_at_load": plist_flags.map(|f| f.1).or_else(|| jobs_after.get(&sid).map(|j| j.run_at_load)),
-        "disabled": plist_flags.map(|f| f.2).or_else(|| jobs_after.get(&sid).map(|j| j.disabled)),
-        "runtime_warning": runtime_warning,
-    })))
+    Ok(Json(ServicePolicyResponse {
+        ok: true,
+        id: sid.clone(),
+        run_policy: final_policy,
+        monitor_paused: paused_after,
+        monitor_paused_until: paused_until_after,
+        keep_alive: plist_flags
+            .map(|f| f.0)
+            .or_else(|| jobs_after.get(&sid).map(|j| j.keep_alive)),
+        run_at_load: plist_flags
+            .map(|f| f.1)
+            .or_else(|| jobs_after.get(&sid).map(|j| j.run_at_load)),
+        disabled: plist_flags
+            .map(|f| f.2)
+            .or_else(|| jobs_after.get(&sid).map(|j| j.disabled)),
+        runtime_warning,
+    }))
 }
 
 async fn services_hide(
@@ -1192,6 +1216,7 @@ async fn services_uninstall(
         }
         Ok(())
     });
+    state.store.delete_service_runtime_state(&label);
     state.workloads.invalidate();
 
     audit::record(

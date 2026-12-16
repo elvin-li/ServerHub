@@ -1,7 +1,9 @@
 use crate::audit;
 use crate::auth::AuthContext;
+use crate::dto::{AlertsResponse, MetricsResponse};
 use crate::error::ApiError;
-use crate::native::exec::{atomic_write_secret, read_json_capped, run_cmd_raw, tail_lines_file};
+use crate::native::bins;
+use crate::native::exec::run_cmd_raw;
 use crate::native::macos::collect_system_stats;
 use crate::AppState;
 use axum::extract::{Query, State};
@@ -10,10 +12,7 @@ use axum::{Json, Router};
 use chrono::Local;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Deserialize)]
@@ -143,8 +142,8 @@ pub fn build_public_settings(state: &AppState) -> Value {
             "label": ollama.get("label").and_then(|v| v.as_str()).unwrap_or(""),
         },
         "paths": {
-            "docker": "/opt/homebrew/bin/docker",
-            "orb": "/opt/homebrew/bin/orb",
+            "docker": bins::docker_bin().unwrap_or_else(|| "docker".to_string()),
+            "orb": bins::orb_bin().unwrap_or_else(|| "orb".to_string()),
         },
         "stacks": data.get("stacks").cloned().unwrap_or_else(|| json!([])),
         "log_sources": data.get("log_sources").cloned().unwrap_or_else(|| json!([])),
@@ -258,7 +257,7 @@ async fn put_settings(
     Ok(Json(json!({ "ok": true, "settings": build_public_settings(&state) })))
 }
 
-// ── Metrics JSONL + Tiered Rollup Query ───────────────────────────────────────
+// ── Metrics SQLite Tiered Rollup Query ───────────────────────────────────────
 
 fn parse_range_secs(raw: &str) -> Option<i64> {
     let s = raw.trim().to_ascii_lowercase();
@@ -275,27 +274,6 @@ fn parse_range_secs(raw: &str) -> Option<i64> {
         return (n > 0).then_some(n * 365 * 86400);
     }
     None
-}
-
-fn read_jsonl_window(path: &std::path::Path, since: i64, until: i64) -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    for ln in text.lines() {
-        let t = ln.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(t) {
-            if let Some(ts) = val.get("t").and_then(|v| v.as_i64()) {
-                if ts >= since && ts <= until {
-                    rows.push(val);
-                }
-            }
-        }
-    }
-    rows
 }
 
 fn decimate_points(rows: Vec<Value>, max_pts: usize) -> Vec<Value> {
@@ -317,14 +295,20 @@ async fn get_metrics(
     State(state): State<AppState>,
     _auth: AuthContext,
     Query(q): Query<MetricsQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<MetricsResponse>, ApiError> {
     let now = chrono::Utc::now().timestamp();
     if q.range_.is_none() && q.since.is_none() {
         let mins = q.minutes.clamp(5, 48 * 60);
         let since = now - mins * 60;
-        let pts = read_jsonl_window(&state.paths.metrics_file(), since, now);
+        let pts = state.store.query_metrics("raw", since, now);
         let latest = pts.last().cloned().unwrap_or(Value::Null);
-        return Ok(Json(json!({ "points": pts, "latest": latest })));
+        return Ok(Json(MetricsResponse {
+            points: pts,
+            latest,
+            tier: None,
+            since: None,
+            until: None,
+        }));
     }
     let (start, end) = if let Some(s) = q.since {
         let e = q.until.unwrap_or(now);
@@ -341,27 +325,26 @@ async fn get_metrics(
         (now - span, now)
     };
     let span = end - start;
-    let (tier, path) = if span <= 6 * 3600 {
-        ("raw", state.paths.metrics_file())
+    let tier = if span <= 6 * 3600 {
+        "raw"
     } else if span <= 30 * 86400 {
-        ("5m", state.paths.metrics_5m_file())
+        "5m"
     } else {
-        ("1h", state.paths.metrics_1h_file())
+        "1h"
     };
-    let mut pts = read_jsonl_window(&path, start, end);
+    let mut pts = state.store.query_metrics(tier, start, end);
     if pts.is_empty() && tier != "raw" {
-        pts = read_jsonl_window(&state.paths.metrics_file(), start, end);
+        pts = state.store.query_metrics("raw", start, end);
     }
-    pts.sort_by_key(|v| v.get("t").and_then(|x| x.as_i64()).unwrap_or(0));
     let decimated = decimate_points(pts, q.points.clamp(50, 5000));
     let latest = decimated.last().cloned().unwrap_or(Value::Null);
-    Ok(Json(json!({
-        "points": decimated,
-        "latest": latest,
-        "tier": tier,
-        "since": start,
-        "until": end,
-    })))
+    Ok(Json(MetricsResponse {
+        points: decimated,
+        latest,
+        tier: Some(tier.to_string()),
+        since: Some(start),
+        until: Some(end),
+    }))
 }
 
 // ── Alerts & Backups & Export ─────────────────────────────────────────────────
@@ -370,23 +353,13 @@ async fn get_alerts(
     State(state): State<AppState>,
     auth: AuthContext,
     Query(q): Query<AlertsQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AlertsResponse>, ApiError> {
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let n = q.limit.clamp(1, 500);
-    let lines = tail_lines_file(&state.paths.alerts_file(), n, 512 * 1024);
-    let mut out = Vec::new();
-    for ln in lines.into_iter().rev() {
-        let t = ln.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(t) {
-            out.push(val);
-        }
-    }
-    Ok(Json(json!({ "alerts": out })))
+    let out = state.store.list_alerts(n);
+    Ok(Json(AlertsResponse { alerts: out }))
 }
 
 async fn test_alert(_state: State<AppState>, auth: AuthContext) -> Result<Json<Value>, ApiError> {
@@ -401,9 +374,7 @@ async fn test_alert(_state: State<AppState>, auth: AuthContext) -> Result<Json<V
 
 pub async fn evaluate_alerts_once(state: &AppState) -> Vec<Value> {
     let status = state.workloads.full_status(false).await;
-    let prev: Map<String, Value> = read_json_capped(&state.paths.alert_state_file(), 256 * 1024)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let prev = state.store.load_alert_state();
     let mut next_state = Map::new();
     let mut emitted = Vec::new();
     let now = chrono::Utc::now().timestamp();
@@ -439,29 +410,15 @@ pub async fn evaluate_alerts_once(state: &AppState) -> Vec<Value> {
                             "detail": detail,
                             "message": format!("{name} changed to {st}: {detail}"),
                         });
-                        append_alert_row(state, &row);
+                        state.store.append_alert(&row);
                         emitted.push(row);
                     }
                 }
             }
         }
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&Value::Object(next_state)) {
-        let _ = atomic_write_secret(&state.paths.alert_state_file(), &bytes);
-    }
+    state.store.save_alert_state(&next_state);
     emitted
-}
-
-fn append_alert_row(state: &AppState, row: &Value) {
-    if let Ok(mut fh) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.paths.alerts_file())
-    {
-        if let Ok(line) = serde_json::to_string(row) {
-            let _ = writeln!(fh, "{line}");
-        }
-    }
 }
 
 async fn force_check(State(state): State<AppState>, auth: AuthContext) -> Result<Json<Value>, ApiError> {
@@ -530,10 +487,11 @@ async fn export_services_yaml(
 }
 
 fn collect_backup_items(state: &AppState) -> Vec<Value> {
-    let mut roots = vec![
-        PathBuf::from("/Volumes/PhotoVault/backups"),
-        state.paths.data_dir.clone(),
-    ];
+    let primary_root = bins::backup_root(&state.config, &state.paths.data_dir);
+    let mut roots = vec![primary_root];
+    if !roots.contains(&state.paths.data_dir) {
+        roots.push(state.paths.data_dir.clone());
+    }
     if let Some(home) = crate::paths::user_home() {
         roots.push(home.join("Services").join("teslamate").join("backups"));
     }
@@ -596,13 +554,15 @@ async fn get_backups(State(state): State<AppState>, auth: AuthContext) -> Result
         return Err(ApiError::from_code("auth.admin_required"));
     }
     let items = collect_backup_items(&state);
+    let root_path = bins::backup_root(&state.config, &state.paths.data_dir);
+    let immich_dir = bins::immich_root(&state.config);
     Ok(Json(json!({
         "backups": items,
         "count": items.len(),
         "total": items.len(),
-        "root": "/Volumes/PhotoVault/backups",
+        "root": root_path.to_string_lossy(),
         "postgres_targets": [],
-        "immich": { "available": PathBuf::from("/Volumes/PhotoVault/immich").is_dir() },
+        "immich": { "available": immich_dir.is_dir() },
     })))
 }
 
@@ -615,15 +575,12 @@ async fn do_pg_backup(State(state): State<AppState>, auth: AuthContext) -> Resul
     let stamp = Local::now().format("%Y%m%d-%H%M%S");
     let target = backup_dir.join(format!("postgres-{stamp}.sql"));
     let mut dumped = false;
-    for bin in ["/opt/homebrew/opt/postgresql@18/bin/pg_dumpall", "/opt/homebrew/opt/postgresql@17/bin/pg_dumpall", "/opt/homebrew/bin/pg_dumpall"] {
-        if std::path::Path::new(bin).is_file() {
-            let (rc, out, _) = run_cmd_raw(bin, &["-f", &target.to_string_lossy()], 60).await;
-            if rc == 0 {
-                dumped = true;
-                break;
-            }
-            let _ = out;
+    if let Some(bin) = bins::pg_dumpall_bin() {
+        let (rc, out, _) = run_cmd_raw(&bin, &["-f", &target.to_string_lossy()], 60).await;
+        if rc == 0 {
+            dumped = true;
         }
+        let _ = out;
     }
     Ok(Json(json!({
         "ok": dumped,
@@ -661,28 +618,6 @@ async fn do_cfg_backup(State(state): State<AppState>, auth: AuthContext) -> Resu
 }
 
 // ── Background Metrics Sampler + Alerter ──────────────────────────────────────
-
-fn compact_metrics_jsonl(path: &std::path::Path, max_bytes: u64, keep_lines: usize) {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    if meta.len() <= max_bytes {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail_start = lines.len().saturating_sub(keep_lines);
-    let mut compacted = lines[tail_start..].join("\n");
-    if !compacted.is_empty() {
-        compacted.push('\n');
-    }
-    let tmp = path.with_extension("jsonl.tmp");
-    if std::fs::write(&tmp, compacted.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
-}
 
 pub fn spawn_background_tasks(state: AppState) {
     let metrics_state = state.clone();
@@ -739,17 +674,7 @@ pub fn spawn_background_tasks(state: AppState) {
                 "net_tx_bps": tx_bps.map(|v| json!(v)).unwrap_or(Value::Null),
                 "gpu_util_pct": Value::Null,
             });
-            let metrics_path = metrics_state.paths.metrics_file();
-            compact_metrics_jsonl(&metrics_path, 4 * 1024 * 1024, 2000);
-            if let Ok(mut fh) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&metrics_path)
-            {
-                if let Ok(ln) = serde_json::to_string(&sample) {
-                    let _ = writeln!(fh, "{ln}");
-                }
-            }
+            metrics_state.store.insert_metric_raw(now, &sample);
         }
     });
 

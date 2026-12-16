@@ -1,6 +1,6 @@
 [package]
 name = "serverhub-rs"
-version = "4.2.0"
+version = "4.3.0"
 edition = "2021"
 description = "ServerHub 1:1 native Rust backend with generalized declarative service probing"
 
@@ -30,6 +30,7 @@ scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 subtle = "2.6"
 tokio = { version = "1", features = ["full"] }

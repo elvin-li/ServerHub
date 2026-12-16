@@ -1,6 +1,8 @@
 use crate::auth::{extract_cookie, verify_session_token, AuthContext, AuthKind, COOKIE_NAME};
+use crate::dto::TerminalHistoryResponse;
 use crate::error::ApiError;
-use crate::native::exec::{run_cmd_raw, tail_lines_file};
+use crate::native::bins;
+use crate::native::exec::run_cmd_raw;
 use crate::native::launchd::redact_secrets;
 use crate::AppState;
 use axum::extract::ws::{Message, WebSocket};
@@ -12,8 +14,6 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::path::Path;
 use std::process::Stdio;
@@ -94,15 +94,7 @@ fn host_terminal_enabled(state: &AppState) -> bool {
 }
 
 fn append_terminal_audit(state: &AppState, row: &Value) {
-    if let Ok(mut fh) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.paths.terminal_audit_file())
-    {
-        if let Ok(s) = serde_json::to_string(row) {
-            let _ = writeln!(fh, "{s}");
-        }
-    }
+    state.store.record_terminal_audit(row);
 }
 
 async fn terminal_status(State(state): State<AppState>, auth: AuthContext) -> Result<Json<Value>, ApiError> {
@@ -175,7 +167,9 @@ async fn terminal_run(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ApiError::from_code("terminal.no_container"))?;
-        run_cmd_raw("/opt/homebrew/bin/docker", &["exec", ct, "/bin/sh", "-c", cmd_str], t_secs).await
+        let bin = bins::docker_bin()
+            .ok_or_else(|| ApiError::from_code("docker.unavailable"))?;
+        run_cmd_raw(&bin, &["exec", ct, "/bin/sh", "-c", cmd_str], t_secs).await
     } else {
         return Err(ApiError::with_param("terminal.bad_target", "target", body.target));
     };
@@ -210,16 +204,13 @@ async fn terminal_history(
     State(state): State<AppState>,
     auth: AuthContext,
     Query(q): Query<HistoryQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<TerminalHistoryResponse>, ApiError> {
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let lines = tail_lines_file(&state.paths.terminal_audit_file(), q.limit.clamp(1, 500), 512 * 1024);
-    let entries: Vec<Value> = lines
-        .into_iter()
-        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .collect();
-    Ok(Json(json!({ "entries": entries, "count": entries.len() })))
+    let entries = state.store.list_terminal_audit(q.limit.clamp(1, 500));
+    let count = entries.len();
+    Ok(Json(TerminalHistoryResponse { entries, count }))
 }
 
 async fn terminal_ws(
@@ -315,11 +306,18 @@ async fn run_pty_session(state: AppState, user: String, q: WsQuery, socket: WebS
                     rows.iter()
                         .any(|r| r.get("name").and_then(|v| v.as_str()) == Some(ct.as_str()))
                 });
-            if is_apple && Path::new("/opt/homebrew/bin/container").is_file() {
-                cmd = std::process::Command::new("/opt/homebrew/bin/container");
-                cmd.args(["exec", "-it", ct, ct_shell]);
+            if is_apple {
+                if let Some(cbin) = bins::container_bin() {
+                    cmd = std::process::Command::new(cbin);
+                    cmd.args(["exec", "-it", ct, ct_shell]);
+                } else {
+                    let dbin = bins::docker_bin().unwrap_or_else(|| "docker".to_string());
+                    cmd = std::process::Command::new(dbin);
+                    cmd.args(["exec", "-it", ct, ct_shell]);
+                }
             } else {
-                cmd = std::process::Command::new("/opt/homebrew/bin/docker");
+                let dbin = bins::docker_bin().unwrap_or_else(|| "docker".to_string());
+                cmd = std::process::Command::new(dbin);
                 cmd.args(["exec", "-it", ct, ct_shell]);
             }
         }

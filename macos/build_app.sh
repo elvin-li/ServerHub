@@ -169,10 +169,7 @@ else
   "$SWIFTC" -target "$SWIFT_TARGET" \
     -parse-as-library -warnings-as-errors -O \
     -framework AppKit -framework Foundation -framework SwiftUI \
-    "$ROOT/macos/ServerHubLauncher.swift" \
-    "$ROOT/macos/WorkbenchModels.swift" \
-    "$ROOT/macos/WorkbenchStore.swift" \
-    "$ROOT/macos/WorkbenchView.swift" \
+    "$ROOT/macos/Sources/"*.swift \
     -o "$MACOS/ServerHub"
 
   cat > "$CONTENTS/Info.plist" <<'PLIST'
@@ -186,8 +183,8 @@ else
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>ServerHub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>4.2.0</string>
-  <key>CFBundleVersion</key><string>4.2.0</string>
+  <key>CFBundleShortVersionString</key><string>4.3.0</string>
+  <key>CFBundleVersion</key><string>4.3.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

@@ -280,7 +280,7 @@ async fn api_docker_info(State(state): State<AppState>, auth: AuthContext) -> Re
     let sys = collect_system_stats();
     Ok(Json(json!({
         "engine_up": inv.is_some(),
-        "docker_cli": "/opt/homebrew/bin/container",
+        "docker_cli": crate::native::bins::container_bin().unwrap_or_default(),
         "orb_cli": "",
         "orb_version": "Apple container",
         "info": {
@@ -540,7 +540,7 @@ async fn collect_diag_bundle(state: &AppState) -> Value {
         "management": pub_s,
         "other": pub_s,
         "vms": { "vms": [] },
-        "metrics_latest": {},
+        "metrics_latest": state.store.latest_metric().unwrap_or_else(|| json!({})),
         "health": { "ok": true, "engine_up": engine_up },
         "settings": pub_s,
     })

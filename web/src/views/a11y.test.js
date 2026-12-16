@@ -4157,11 +4157,6 @@ describe('leftover Infinity interpolations', () => {
   })
 
   it('leftover document.title and hostname interpolations reject Infinity', () => {
-    const indexHtml = readFileSync(resolve(SRC, '../../index.html'), 'utf8')
-    expect(indexHtml).not.toMatch(/document\.title=\(c\.down\?`🔴\$\{c\.down\}/)
-    expect(indexHtml).toMatch(/document\.title=\(num\(c\.down,0\)>0\?`🔴\$\{num\(c\.down/)
-    expect(indexHtml).not.toMatch(/\$\{c\.ok\} 正常/)
-    expect(indexHtml).toMatch(/num\(c\.ok,"\?"\)/)
     const vms = readFileSync(resolve(SRC, 'views/VMs.vue'), 'utf8')
     const apps = readApps()
     const dash = readFileSync(resolve(SRC, 'views/Dashboard.vue'), 'utf8')

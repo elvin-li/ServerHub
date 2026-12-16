@@ -578,11 +578,9 @@ async fn apps_autostart_docker_policy(
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let bin = "/opt/homebrew/bin/docker";
-    if !std::path::Path::new(bin).is_file() {
-        return Err(ApiError::from_code("docker.unavailable"));
-    }
-    let (rc, out, err) = run_cmd_raw(bin, &["update", "--restart", &body.policy, &body.name], 15).await;
+    let bin = crate::native::bins::docker_bin()
+        .ok_or_else(|| ApiError::from_code("docker.unavailable"))?;
+    let (rc, out, err) = run_cmd_raw(&bin, &["update", "--restart", &body.policy, &body.name], 15).await;
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 

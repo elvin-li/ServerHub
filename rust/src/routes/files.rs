@@ -196,7 +196,7 @@ async fn fb_status_value(state: &AppState) -> Value {
     let running = !pgrep_out.trim().is_empty();
     let host = state.config.host_ip();
     json!({
-        "installed": std::path::Path::new("/opt/homebrew/bin/filebrowser").is_file(),
+        "installed": crate::native::bins::filebrowser_bin().is_some(),
         "running": running,
         "port": 8125,
         "url": format!("http://{host}:8125"),
@@ -489,7 +489,8 @@ async fn fb_ensure(State(state): State<AppState>, auth: AuthContext) -> Result<J
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let (rc, out, err) = run_cmd_raw("/opt/homebrew/bin/brew", &["services", "start", "filebrowser"], 10).await;
+    let brew = crate::native::bins::brew_bin().unwrap_or_else(|| "brew".to_string());
+    let (rc, out, err) = run_cmd_raw(&brew, &["services", "start", "filebrowser"], 10).await;
     let st = fb_status_value(&state).await;
     let mut flat = st.as_object().cloned().unwrap_or_default();
     flat.insert("ok".to_string(), json!(rc == 0));
@@ -503,7 +504,8 @@ async fn fb_stop(State(state): State<AppState>, auth: AuthContext) -> Result<Jso
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
-    let (rc, out, err) = run_cmd_raw("/opt/homebrew/bin/brew", &["services", "stop", "filebrowser"], 10).await;
+    let brew = crate::native::bins::brew_bin().unwrap_or_else(|| "brew".to_string());
+    let (rc, out, err) = run_cmd_raw(&brew, &["services", "stop", "filebrowser"], 10).await;
     let st = fb_status_value(&state).await;
     let mut flat = st.as_object().cloned().unwrap_or_default();
     flat.insert("ok".to_string(), json!(rc == 0));

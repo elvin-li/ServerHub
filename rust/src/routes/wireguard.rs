@@ -10,7 +10,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::path::Path;
 
 #[derive(Deserialize)]
 pub struct ForceQuery {
@@ -145,13 +144,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn find_bin(name: &str) -> Option<String> {
-    for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = format!("{prefix}/{name}");
-        if Path::new(&p).is_file() {
-            return Some(p);
-        }
-    }
-    None
+    crate::native::bins::resolve_bin(name, &[])
 }
 
 fn wg_settings(state: &AppState) -> Value {
@@ -177,11 +170,7 @@ fn wg_settings(state: &AppState) -> Value {
 }
 
 fn conf_path(iface: &str) -> String {
-    let p1 = format!("/opt/homebrew/etc/wireguard/{iface}.conf");
-    if Path::new(&p1).is_file() {
-        return p1;
-    }
-    format!("/usr/local/etc/wireguard/{iface}.conf")
+    crate::native::bins::wireguard_conf_path(iface)
 }
 
 fn load_peers(state: &AppState) -> Vec<Value> {

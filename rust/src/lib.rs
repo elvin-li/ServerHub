@@ -1,12 +1,14 @@
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod dto;
 pub mod error;
 pub mod middleware;
 pub mod native;
 pub mod paths;
 pub mod probe;
 pub mod routes;
+pub mod store;
 
 use auth::AuthLimiter;
 use config::ConfigStore;
@@ -29,6 +31,7 @@ use tower_http::services::ServeDir;
 pub struct AppState {
     pub paths: ServerHubPaths,
     pub config: Arc<ConfigStore>,
+    pub store: Arc<store::StateStore>,
     pub limiter: Arc<AuthLimiter>,
     pub workloads: Arc<WorkloadsEngine>,
     pub maintenance: Arc<MaintenanceRunner>,
@@ -41,6 +44,8 @@ pub struct AppState {
 impl AppState {
     pub fn new(paths: ServerHubPaths) -> Self {
         let config = Arc::new(ConfigStore::new(paths.clone()));
+        let store = store::StateStore::for_paths(&paths);
+        store.migrate_service_policies_from_config(&config);
         let launchd = Arc::new(LaunchdManager::new(paths.clone()));
         let apple = Arc::new(AppleContainerClient::new(paths.clone()));
         let ports = Arc::new(PortScanner::new());
@@ -50,6 +55,7 @@ impl AppState {
             .unwrap_or_else(|_| Client::new());
         let workloads = Arc::new(WorkloadsEngine::new(
             Arc::clone(&config),
+            Arc::clone(&store),
             launchd,
             apple,
             ports,
@@ -58,6 +64,7 @@ impl AppState {
         Self {
             paths,
             config,
+            store,
             limiter: Arc::new(AuthLimiter::default()),
             workloads,
             maintenance: Arc::new(MaintenanceRunner::default()),

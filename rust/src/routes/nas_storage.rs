@@ -642,8 +642,8 @@ async fn api_smart(
     Query(_q): Query<ForceQuery>,
 ) -> Json<Value> {
     let bin = smartctl_bin();
-    let smartctl_installed = Path::new(bin).is_file();
-    let sudo_args = ["-n", bin, "-V"];
+    let smartctl_installed = Path::new(&bin).is_file();
+    let sudo_args = ["-n", bin.as_str(), "-V"];
     let (disks, sudo_probe) = tokio::join!(
         collect_physical_disks(),
         run_cmd_raw("/usr/bin/sudo", &sudo_args, 4),
@@ -655,7 +655,7 @@ async fn api_smart(
         let has_smart = d.get("smart").map(|v| !v.is_null()).unwrap_or(false);
         let err_msg = d.get("error").and_then(|v| v.as_str()).unwrap_or("");
         let (rc, out, _) = if smartctl_installed {
-            run_cmd_raw(bin, &["-c", "-j", dev], 6).await
+            run_cmd_raw(&bin, &["-c", "-j", dev], 6).await
         } else {
             (127, String::new(), String::new())
         };
@@ -756,7 +756,7 @@ async fn api_smart_test(
     } else {
         "short"
     };
-    let (rc, out, err) = run_cmd_raw(bin, &["-t", kind, &body.device], 15).await;
+    let (rc, out, err) = run_cmd_raw(&bin, &["-t", kind, &body.device], 15).await;
     audit::record(
         &state.paths,
         "smart_test_started",
@@ -773,7 +773,7 @@ async fn api_smart_abort(
 ) -> Result<Json<Value>, ApiError> {
     _auth.require_admin_browser("auth.admin_required")?;
     let bin = smartctl_bin();
-    let (rc, out, err) = run_cmd_raw(bin, &["-X", &body.device], 15).await;
+    let (rc, out, err) = run_cmd_raw(&bin, &["-X", &body.device], 15).await;
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 

@@ -159,14 +159,8 @@ async fn system_diagnostics(State(state): State<AppState>, _auth: AuthContext) -
     let root_vol = vols.iter().find(|v| v.get("mount").and_then(|x| x.as_str()) == Some("/"));
     let root_pct = root_vol.and_then(|v| v.get("pct").cloned()).unwrap_or(json!(0));
     let root_free_gb = root_vol.and_then(|v| v.get("avail_gb").cloned()).unwrap_or(json!(0));
-    let orb_cli = ["/opt/homebrew/bin/orb", "/usr/local/bin/orb"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("");
-    let docker_cli = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .unwrap_or("");
+    let orb_cli = crate::native::bins::orb_bin().unwrap_or_default();
+    let docker_cli = crate::native::bins::docker_bin().unwrap_or_default();
     Json(json!({
         "hostname": host.trim(),
         "cpu": brand.trim(),
@@ -182,7 +176,7 @@ async fn system_diagnostics(State(state): State<AppState>, _auth: AuthContext) -
         "orb_cli": orb_cli,
         "python": Value::Null,
         "host_ip": state.config.host_ip(),
-        "metrics_points": 0,
+        "metrics_points": state.store.metrics_count(),
         "ts": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         "version": env!("CARGO_PKG_VERSION"),
         "system": sys,
@@ -504,10 +498,8 @@ pub fn cached_github_update() -> Value {
     json!({})
 }
 
-fn find_brew_bin() -> Option<&'static str> {
-    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
+fn find_brew_bin() -> Option<String> {
+    crate::native::bins::brew_bin()
 }
 
 async fn collect_brew_outdated(force: bool) -> Value {
@@ -524,7 +516,7 @@ async fn collect_brew_outdated(force: bool) -> Value {
     let Some(brew) = find_brew_bin() else {
         return json!({ "ok": false, "outdated": [], "count": 0, "raw": "" });
     };
-    let (rc, out, err) = run_cmd_raw(brew, &["outdated", "--verbose"], 30).await;
+    let (rc, out, err) = run_cmd_raw(&brew, &["outdated", "--verbose"], 30).await;
     let all_lines: Vec<String> = out
         .lines()
         .map(str::trim)
@@ -771,7 +763,7 @@ async fn tools_brew_upgrade(
     let Some(brew) = find_brew_bin() else {
         return Err(ApiError::from_code("tools.brew_busy"));
     };
-    let cmd = format!("{} upgrade --quiet", shell_quote(brew));
+    let cmd = format!("{} upgrade --quiet", shell_quote(&brew));
     MaintenanceRunner::spawn_job(
         Arc::clone(&state.maintenance),
         "brew-upgrade".to_string(),
@@ -914,11 +906,9 @@ async fn tools_docker_prune(
         "networks" => vec!["network", "prune", "-f"],
         _ => vec!["system", "prune", "-f"],
     };
-    let bin = ["/opt/homebrew/bin/docker", "/usr/local/bin/docker"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file());
+    let bin = crate::native::bins::docker_bin();
     let (rc, msg) = if let Some(b) = bin {
-        let (rc, out, err) = run_cmd_raw(b, &sub, 60).await;
+        let (rc, out, err) = run_cmd_raw(&b, &sub, 60).await;
         (rc, format!("{out}{err}").trim().to_string())
     } else {
         (0, "No Docker binary found".to_string())

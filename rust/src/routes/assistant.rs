@@ -49,9 +49,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/assistant/ask", post(ask))
 }
 
-fn load_hub_json(state: &AppState, name: &str) -> Value {
-    read_json_capped(&state.paths.runtime_root.join("hub").join(name), 256 * 1024)
-        .unwrap_or(Value::Null)
+const DEFAULT_PANELS_JSON: &str = include_str!("../../assets/assistant_panels.json");
+const DEFAULT_BLURBS_JSON: &str = include_str!("../../assets/assistant_blurbs.json");
+const DEFAULT_INTENTS_JSON: &str = include_str!("../../assets/assistant_intents.json");
+
+fn load_assistant_json(state: &AppState, name: &str, embedded: &str) -> Value {
+    read_json_capped(&state.paths.runtime_root.join("assets").join(name), 256 * 1024)
+        .unwrap_or_else(|| serde_json::from_str::<Value>(embedded).unwrap_or(Value::Null))
 }
 
 async fn get_catalog(
@@ -59,9 +63,9 @@ async fn get_catalog(
     _auth: AuthContext,
     Query(q): Query<CatalogQuery>,
 ) -> Json<Value> {
-    let panels = load_hub_json(&state, "assistant_panels.json");
-    let blurbs = load_hub_json(&state, "assistant_blurbs.json");
-    let intents = load_hub_json(&state, "assistant_intents.json");
+    let panels = load_assistant_json(&state, "assistant_panels.json", DEFAULT_PANELS_JSON);
+    let blurbs = load_assistant_json(&state, "assistant_blurbs.json", DEFAULT_BLURBS_JSON);
+    let intents = load_assistant_json(&state, "assistant_intents.json", DEFAULT_INTENTS_JSON);
     Json(json!({
         "locale": q.locale,
         "panels": panels,
@@ -132,8 +136,8 @@ async fn ask(
     }
 
     let locale = if body.locale.trim().is_empty() { "zh-CN" } else { body.locale.trim() };
-    let all_panels = load_hub_json(&state, "assistant_panels.json");
-    let blurbs = load_hub_json(&state, "assistant_blurbs.json");
+    let all_panels = load_assistant_json(&state, "assistant_panels.json", DEFAULT_PANELS_JSON);
+    let blurbs = load_assistant_json(&state, "assistant_blurbs.json", DEFAULT_BLURBS_JSON);
 
     if act == "page" {
         let req_path = if body.path.trim().is_empty() { "/" } else { body.path.trim() };

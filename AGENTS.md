@@ -1,57 +1,47 @@
 # AGENTS.md
 
-## Cursor Cloud specific instructions
-
-ServerHub is a **macOS**-targeted home-server panel, but its FastAPI backend
-(`hub/`, entry `app.py`) and Vue 3 frontend (`web/` → `static/`) run and test
-fine on the Linux cloud VM. CI (`.github/workflows/ci.yml`) is the source of
-truth for the supported toolchain (Python 3.12, Node 22).
+ServerHub is a **macOS**-targeted home-server management panel with a pure
+**Rust** backend (`rust/`, `serverhub-rs`), a **Vue 3** SPA (`web/` → `static/`),
+and a native **SwiftUI / AppKit** workbench (`macos/` → `ServerHub.app`).
+CI (`.github/workflows/ci.yml`) is the source of truth for the toolchain
+(Rust stable, Node 22).
 
 ### Services
 
-Single web service: FastAPI + uvicorn, SPA served from the repo-root `static/`
-directory. There is no database or external service to start.
+Single web service: `serverhub-rs` (Axum + Tokio + bundled SQLite WAL in
+`data/serverhub.db`), serving the SPA from the repo-root `static/` directory.
 
 ### Non-obvious caveats
 
-- **macOS-only Python deps must be excluded on Linux.** `requirements.txt`
-  pins `rumps` and `pyobjc*` (the menu-bar app); they fail to install on Linux
-  and are not needed by the panel or its tests. The update script and CI both
-  install with `grep -vE '^(rumps|pyobjc)' requirements.txt`.
-- **`command not found` WARNINGs during the backend tests are expected, not
-  failures.** Most host features shell out to macOS-only tools (launchctl,
-  diskutil, smartctl, brew, orb/OrbStack, utmctl, pmset, wg, pfctl). On Linux
-  these are absent; the code tolerates it and tests stub/skip. Only the final
-  `OK` / `FAILED` line matters.
-- **Build the frontend before relying on the SPA.** `create_app()` serves the
-  SPA only when `static/index.html` exists; otherwise it falls back to the
-  legacy `index.html`. `static/` is committed, so a fresh checkout already has
-  a usable SPA, but rerun `npm --prefix web run build` after editing `web/`.
+- **`command not found` WARNINGs during Rust tests on Linux CI are expected.**
+  Host features invoke macOS-only tools (`launchctl`, `diskutil`, `smartctl`,
+  `brew`, `container`, `utmctl`, `pmset`, `wg`, `pfctl`). The backend tolerates
+  their absence cleanly; only the final test pass/fail result matters.
+- **Build the frontend before relying on the SPA.** `serverhub-rs` serves
+  `static/`; commit updated `static/` artifacts after editing `web/` by running
+  `npm --prefix web run build`.
 - **First-paint JS budget.** `npm --prefix web run build` hard-fails if the
   entry chunk exceeds 150 KiB. Split a route/dependency rather than raising it.
+- **macOS CLT `swiftc` constraints.** `macos/build_app.sh` compiles with
+  `-target arm64-apple-macosx13.0 -parse-as-library -warnings-as-errors -O`.
+  Avoid `@State` macros or macOS 14-only APIs unless gated with `@available`.
 
 ### Run / test / build
 
-Run these from the repo root. Standard commands are documented in `README.md`
-(the "Development" section); the panel-run command below is the dev-server form.
+Run these from the repo root (or `rust/` for Cargo):
 
-- Run (dev): `.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8086 --reload`
-  (binds loopback:8086). `SERVERHUB_HOST=0.0.0.0` opens it to the VM's network.
-- Backend tests: `.venv/bin/python -m unittest discover -s tests -t . -q`
-  (`-t .` imports the `tests` package so its `__init__.py` can redirect
-  mutable panel state to a temp dir; without it the suite writes
-  `services.yaml` and `data/` into the checkout)
+- Run (dev): `cargo run --manifest-path rust/Cargo.toml` (binds `127.0.0.1:8086`;
+  set `SERVERHUB_HOST=0.0.0.0` for LAN access).
+- Rust lint + tests: `cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path rust/Cargo.toml`
 - Frontend tests: `npm --prefix web test`
 - Frontend build: `npm --prefix web run build`
 - Dead-code check: `npm --prefix web run check:dead-code`
-- Python unused-code checks (`pyflakes`/`vulture`) are dev-only and not in the
-  update script; `.venv/bin/pip install pyflakes vulture` on demand.
+- macOS Workbench build: `./macos/build_app.sh /Applications/ServerHub.app`
+- Quality gates wrapper: `scripts/gates.sh`
 
-### First-run auth
+### First-run auth & state
 
-Sign-in is mandatory. On first launch the panel needs administrator setup. On a
-loopback client the setup token is auto-supplied — `GET /api/auth/setup-token`
-returns it and the setup form pre-fills it — so you can create the admin account
-directly in the UI (or `POST /api/auth/setup` with a `password`). All auth state
-lives under the gitignored `data/` directory; delete `data/.setup-token` and the
-`data/services.yaml*` auth block to re-trigger first-run setup.
+Sign-in is mandatory. On first launch `serverhub-rs` initializes
+`data/.setup-token`, `data/.local-client-token`, and `data/serverhub.db`
+(SQLite WAL for metrics, alerts, audit logs, and per-service runtime state).
+Static configuration lives in `services.yaml`.

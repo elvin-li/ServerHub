@@ -22,7 +22,6 @@ fn temp_state(name: &str) -> (std::path::PathBuf, AppState) {
     ));
     fs::create_dir_all(dir.join("data")).unwrap();
     fs::create_dir_all(dir.join("static")).unwrap();
-    fs::create_dir_all(dir.join("hub")).unwrap();
     let paths = ServerHubPaths::from_root(&dir);
     let state = AppState::new(paths);
     (dir, state)
@@ -249,13 +248,14 @@ async fn core_dashboard_storage_sensors_and_status_contracts() {
 #[tokio::test]
 async fn parity_alerts_channels_modules_scheduler_assistant_contracts() {
     let (dir, state) = temp_state("parity");
+    fs::create_dir_all(dir.join("assets")).unwrap();
     fs::write(
-        dir.join("hub").join("assistant_panels.json"),
+        dir.join("assets").join("assistant_panels.json"),
         r#"[{"id":"dashboard","path":"/","title":{"zh-CN":"仪表盘","en":"Dashboard"}}]"#,
     )
     .unwrap();
     fs::write(
-        dir.join("hub").join("assistant_blurbs.json"),
+        dir.join("assets").join("assistant_blurbs.json"),
         r#"{"dashboard":{"zh-CN":"整机总览","en":"Host overview"}}"#,
     )
     .unwrap();
