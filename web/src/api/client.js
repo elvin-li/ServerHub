@@ -8,6 +8,7 @@ export {
   getStatus,
   putSettings,
   getPhotosHubStatus,
+  getDashboardBootstrap,
   getAssistantCatalog,
 } from './core.js'
 

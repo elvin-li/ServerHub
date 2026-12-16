@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-VERSION="4.3.1"
+VERSION="4.3.2"
 ARCH="arm64"
 DMG_NAME="ServerHub-${VERSION}-arm64-test.dmg"
 OUTPUT_DIR="${1:-$ROOT/.build/distribution}"
@@ -92,7 +92,7 @@ find "$RUNTIME" -name '.DS_Store' -delete
 
 INSTALL_TEXT="$WORK/INSTALL.txt"
 cat > "$INSTALL_TEXT" <<'TXT'
-ServerHub 4.3.1 Apple Silicon 测试版 / Test Build
+ServerHub 4.3.2 Apple Silicon 测试版 / Test Build
 
 要求 / Requirements: Apple Silicon Mac, macOS 13 or newer.
 安装 / Install: 将 ServerHub.app 拖入 Applications，然后启动。

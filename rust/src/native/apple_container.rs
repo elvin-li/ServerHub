@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 const INVENTORY_TTL: Duration = Duration::from_secs(15);
+const EMPTY_INVENTORY_TTL: Duration = Duration::from_secs(60);
+const UNAVAILABLE_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppleContainerSummary {
@@ -29,6 +31,7 @@ pub struct AppleContainerClient {
     paths: ServerHubPaths,
     cache: Mutex<HashMap<String, CacheEntry>>,
     stats_cache: Mutex<Option<(Instant, Vec<Value>)>>,
+    unavailable_until: Mutex<Option<Instant>>,
 }
 
 impl AppleContainerClient {
@@ -37,6 +40,7 @@ impl AppleContainerClient {
             paths,
             cache: Mutex::new(HashMap::new()),
             stats_cache: Mutex::new(None),
+            unavailable_until: Mutex::new(None),
         }
     }
 
@@ -45,6 +49,9 @@ impl AppleContainerClient {
             guard.clear();
         }
         if let Ok(mut guard) = self.stats_cache.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.unavailable_until.lock() {
             *guard = None;
         }
     }
@@ -174,8 +181,20 @@ impl AppleContainerClient {
         if !force {
             if let Ok(guard) = self.cache.lock() {
                 if let Some(hit) = guard.get(kind) {
-                    if hit.at.elapsed() < INVENTORY_TTL {
+                    let ttl = if hit.rows.is_empty() {
+                        EMPTY_INVENTORY_TTL
+                    } else {
+                        INVENTORY_TTL
+                    };
+                    if hit.at.elapsed() < ttl {
                         return Some(hit.rows.clone());
+                    }
+                }
+            }
+            if let Ok(guard) = self.unavailable_until.lock() {
+                if let Some(until) = *guard {
+                    if Instant::now() < until {
+                        return None;
                     }
                 }
             }
@@ -187,7 +206,21 @@ impl AppleContainerClient {
             "network" => &["network", "ls"],
             _ => return None,
         };
-        let rows = self.read_json(args, 10).await?.as_array()?.clone();
+        let raw_val = match self.read_json(args, 10).await {
+            Some(v) => {
+                if let Ok(mut guard) = self.unavailable_until.lock() {
+                    *guard = None;
+                }
+                v
+            }
+            None => {
+                if let Ok(mut guard) = self.unavailable_until.lock() {
+                    *guard = Some(Instant::now() + UNAVAILABLE_TTL);
+                }
+                return None;
+            }
+        };
+        let rows = raw_val.as_array()?.clone();
         let mut parsed = Vec::with_capacity(rows.len());
         let mut has_running = false;
         for row in rows {

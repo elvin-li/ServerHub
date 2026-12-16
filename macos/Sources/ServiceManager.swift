@@ -37,24 +37,13 @@ final class ServiceManager: @unchecked Sendable {
     let binaryURL: URL
     let isBundledRuntime: Bool
     let port: String
-    private let session: URLSession
     private let tokenLock = NSLock()
     private var cachedLocalToken: String?
     private var cachedTokenMtime: Date?
     private static let statusBodyLimit = 512 * 1024
     private static let tokenFileLimit = 4096
 
-    deinit {
-        session.finishTasksAndInvalidate()
-    }
-
     init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: config)
-
         let resources = Bundle.main.resourceURL
         let packagedRoot = resources?.appendingPathComponent("ServerHubRuntime", isDirectory: true)
         let packagedBin = packagedRoot?.appendingPathComponent("serverhub-rs")
@@ -250,19 +239,9 @@ final class ServiceManager: @unchecked Sendable {
     func waitUntilHealthy(timeout: TimeInterval = 20) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            var request = localRequest(path: "api/health")
-            request.timeoutInterval = 1
-            let completed = DispatchSemaphore(value: 0)
-            let healthy = ResultBox<Bool>()
-            let task = session.dataTask(with: request) { _, response, _ in
-                healthy.value = (response as? HTTPURLResponse)?.statusCode == 200
-                completed.signal()
-            }
-            task.resume()
-            if completed.wait(timeout: .now() + 2) == .success {
-                if healthy.value == true { return true }
-            } else {
-                task.cancel()
+            if case let .success(res) = localHTTPRequest(path: "api/health", timeoutSec: 1),
+               res.status == 200 {
+                return true
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
@@ -478,78 +457,238 @@ final class ServiceManager: @unchecked Sendable {
         return token
     }
 
-    private func localRequest(path: String, method: String = "GET", body: Data? = nil) -> URLRequest {
-        var request = URLRequest(url: panelURL.appendingPathComponent(path))
-        request.httpMethod = method
-        request.httpBody = body
-        request.timeoutInterval = method == "GET" ? 6 : 120
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    private func localHTTPRequest(
+        path: String,
+        method: String = "GET",
+        body: Data? = nil,
+        timeoutSec: Int = 6,
+        maxBytes: Int = statusBodyLimit
+    ) -> Result<(status: Int, body: Data), Error> {
+        guard let portNum = UInt16(port), portNum > 0 else {
+            return .failure(APIRequestError.invalidResponse)
         }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
+        }
+        defer { Darwin.close(fd) }
+
+        var noSigPipe: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: timeoutSec, tv_usec: 0)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = portNum.bigEndian
+        guard "127.0.0.1".withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else {
+            return .failure(APIRequestError.invalidResponse)
+        }
+
+        let connRC = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connRC == 0 else {
+            return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
+        }
+
+        let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var reqText = "\(method) /\(normalizedPath) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\nAccept: application/json\r\n"
         if let token = loadLocalToken() {
-            request.setValue(token, forHTTPHeaderField: "X-ServerHub-Local-Token")
+            reqText += "X-ServerHub-Local-Token: \(token)\r\n"
         }
-        return request
+        if let body {
+            reqText += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+        }
+        reqText += "\r\n"
+
+        var reqBytes = Data(reqText.utf8)
+        if let body { reqBytes.append(body) }
+
+        let sendErr: Error? = reqBytes.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return nil }
+            var sent = 0
+            while sent < rawBuf.count {
+                let n = Darwin.send(fd, base.advanced(by: sent), rawBuf.count - sent, 0)
+                if n > 0 {
+                    sent += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return NSError(domain: NSPOSIXErrorDomain, code: Int(errno == 0 ? EPIPE : errno))
+                }
+            }
+            return nil
+        }
+        if let sendErr {
+            return .failure(sendErr)
+        }
+
+        let headerHeadroom = 16 * 1024
+        let cap = maxBytes + headerHeadroom
+        var rawResponse = Data()
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let n = chunk.withUnsafeMutableBytes { buf in
+                Darwin.recv(fd, buf.baseAddress, buf.count, 0)
+            }
+            if n > 0 {
+                if rawResponse.count + n > cap {
+                    return .failure(APIRequestError.invalidResponse)
+                }
+                rawResponse.append(chunk, count: n)
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return .failure(NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
+            }
+        }
+
+        let separator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        guard let sepRange = rawResponse.range(of: separator),
+              let headerText = String(data: rawResponse.subdata(in: 0..<sepRange.lowerBound), encoding: .utf8)
+        else {
+            return .failure(APIRequestError.invalidResponse)
+        }
+        let headerLines = headerText.components(separatedBy: "\r\n")
+        guard let statusLine = headerLines.first else {
+            return .failure(APIRequestError.invalidResponse)
+        }
+        let statusParts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard statusParts.count >= 2, let statusCode = Int(statusParts[1]) else {
+            return .failure(APIRequestError.invalidResponse)
+        }
+
+        let isChunked = headerLines.dropFirst().contains { line in
+            let low = line.lowercased()
+            return low.hasPrefix("transfer-encoding:") && low.contains("chunked")
+        }
+        let rawBody = rawResponse.subdata(in: sepRange.upperBound..<rawResponse.count)
+        let decodedBody: Data
+        if isChunked {
+            guard let unchunked = Self.decodeChunkedBody(rawBody, maxBytes: maxBytes) else {
+                return .failure(APIRequestError.invalidResponse)
+            }
+            decodedBody = unchunked
+        } else {
+            guard rawBody.count <= maxBytes else {
+                return .failure(APIRequestError.invalidResponse)
+            }
+            decodedBody = rawBody
+        }
+        return .success((statusCode, decodedBody))
+    }
+
+    private static func decodeChunkedBody(_ data: Data, maxBytes: Int) -> Data? {
+        var out = Data()
+        var idx = data.startIndex
+        let crlf = Data([0x0D, 0x0A])
+        while idx < data.endIndex {
+            guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex),
+                  let sizeLine = String(data: data.subdata(in: idx..<lineEnd.lowerBound), encoding: .ascii)
+            else {
+                return nil
+            }
+            let hexPart = sizeLine.split(separator: ";", maxSplits: 1).first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let chunkLen = Int(hexPart, radix: 16), chunkLen >= 0 else {
+                return nil
+            }
+            idx = lineEnd.upperBound
+            if chunkLen == 0 {
+                return out
+            }
+            guard idx + chunkLen <= data.endIndex, out.count + chunkLen <= maxBytes else {
+                return nil
+            }
+            out.append(data.subdata(in: idx..<(idx + chunkLen)))
+            idx += chunkLen
+            if idx + 2 <= data.endIndex && data[idx] == 0x0D && data[idx + 1] == 0x0A {
+                idx += 2
+            } else {
+                return nil
+            }
+        }
+        return out
+    }
+
+    func fetchHealth(_ completion: @escaping (Result<HealthSummary, Error>) -> Void) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            switch self.localHTTPRequest(path: "api/health", timeoutSec: 4, maxBytes: 32 * 1024) {
+            case let .failure(error):
+                completion(.failure(error))
+            case let .success((status, data)):
+                guard status == 200 else {
+                    let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
+                        .flatMap { $0["message"] as? String } ?? ""
+                    completion(.failure(APIRequestError.http(status, message)))
+                    return
+                }
+                do {
+                    completion(.success(try JSONDecoder().decode(HealthSummary.self, from: data)))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
     }
 
     func fetchStatus(_ completion: @escaping (Result<PanelStatus, Error>) -> Void) {
-        let request = localRequest(path: "api/status")
-        session.dataTask(with: request) { data, response, error in
-            if let error {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            switch self.localHTTPRequest(path: "api/status", timeoutSec: 6, maxBytes: Self.statusBodyLimit) {
+            case let .failure(error):
                 completion(.failure(error))
-                return
+            case let .success((status, data)):
+                guard status == 200 else {
+                    let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
+                        .flatMap { $0["message"] as? String } ?? ""
+                    completion(.failure(APIRequestError.http(status, message)))
+                    return
+                }
+                do {
+                    completion(.success(try JSONDecoder().decode(PanelStatus.self, from: data)))
+                } catch {
+                    completion(.failure(error))
+                }
             }
-            guard let http = response as? HTTPURLResponse,
-                  let data,
-                  data.count <= Self.statusBodyLimit else {
-                completion(.failure(APIRequestError.invalidResponse))
-                return
-            }
-            guard http.statusCode == 200 else {
-                let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
-                    .flatMap { $0["message"] as? String } ?? ""
-                completion(.failure(APIRequestError.http(http.statusCode, message)))
-                return
-            }
-            do {
-                completion(.success(try JSONDecoder().decode(PanelStatus.self, from: data)))
-            } catch {
-                completion(.failure(error))
-            }
-        }.resume()
+        }
     }
 
     func serviceAction(target: String, action: String, completion: @escaping (Result<ServiceActionResponse, Error>) -> Void) {
-        do {
-            let body = try JSONEncoder().encode(ServiceActionRequest(target: target, action: action))
-            let request = localRequest(path: "api/action", method: "POST", body: body)
-            session.dataTask(with: request) { data, response, error in
-                if let error {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let body = try JSONEncoder().encode(ServiceActionRequest(target: target, action: action))
+                switch self.localHTTPRequest(path: "api/action", method: "POST", body: body, timeoutSec: 120) {
+                case let .failure(error):
                     completion(.failure(error))
-                    return
+                case let .success((status, data)):
+                    let decoded = try? JSONDecoder().decode(ServiceActionResponse.self, from: data)
+                    guard (200..<300).contains(status) else {
+                        completion(.failure(APIRequestError.http(status, decoded?.message ?? "")))
+                        return
+                    }
+                    guard let decoded, let ok = decoded.ok else {
+                        completion(.failure(APIRequestError.invalidResponse))
+                        return
+                    }
+                    guard ok else {
+                        completion(.failure(APIRequestError.http(status, decoded.message ?? "")))
+                        return
+                    }
+                    completion(.success(decoded))
                 }
-                guard let http = response as? HTTPURLResponse, let data else {
-                    completion(.failure(APIRequestError.invalidResponse))
-                    return
-                }
-                let decoded = try? JSONDecoder().decode(ServiceActionResponse.self, from: data)
-                guard (200..<300).contains(http.statusCode) else {
-                    completion(.failure(APIRequestError.http(http.statusCode, decoded?.message ?? "")))
-                    return
-                }
-                guard let decoded, let ok = decoded.ok else {
-                    completion(.failure(APIRequestError.invalidResponse))
-                    return
-                }
-                guard ok else {
-                    completion(.failure(APIRequestError.http(http.statusCode, decoded.message ?? "")))
-                    return
-                }
-                completion(.success(decoded))
-            }.resume()
-        } catch {
-            completion(.failure(error))
+            } catch {
+                completion(.failure(error))
+            }
         }
     }
 }

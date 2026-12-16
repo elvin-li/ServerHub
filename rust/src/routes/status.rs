@@ -3,9 +3,11 @@ use crate::auth::{authenticate_request, AuthContext, AuthKind, OptionalPeerAddr}
 use crate::error::ApiError;
 use crate::native::launchd::redact_secrets;
 use crate::AppState;
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -161,15 +163,96 @@ pub struct ActionBody {
     action: String,
 }
 
+#[derive(Deserialize)]
+pub struct BootstrapQuery {
+    #[serde(default = "default_bootstrap_range")]
+    range: String,
+    #[serde(default = "default_bootstrap_points")]
+    points: usize,
+}
+fn default_bootstrap_range() -> String {
+    "24h".to_string()
+}
+fn default_bootstrap_points() -> usize {
+    400
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(api_health))
         .route("/api/status", get(api_status))
+        .route("/api/dashboard/bootstrap", get(api_dashboard_bootstrap))
         .route("/api/action", post(api_action))
         .route("/api/maintenance", get(api_maintenance))
         .route("/api/maintenance/{*rest}", post(api_maintenance_post_wild).get(api_maintenance_get_wild))
         .route("/api/debug/spawns", get(api_debug_spawns))
         .route("/api/debug/rust-parity", get(api_rust_parity))
+}
+
+async fn api_dashboard_bootstrap(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(q): Query<BootstrapQuery>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    let store_alerts = Arc::clone(&state.store);
+    let alerts_fut = async move {
+        tokio::task::spawn_blocking(move || store_alerts.list_alerts(12))
+            .await
+            .unwrap_or_default()
+    };
+    let ports_fut = async {
+        let snap = state.workloads.ports.snapshot(false).await;
+        let items: Vec<Value> = snap
+            .all
+            .into_iter()
+            .take(40)
+            .map(|lp| {
+                let name = if lp.loopback {
+                    format!("127.0.0.1:{}", lp.port)
+                } else {
+                    format!("*:{}", lp.port)
+                };
+                json!({
+                    "command": lp.process,
+                    "process": lp.process,
+                    "pid": lp.pid,
+                    "user": "",
+                    "name": name,
+                    "port": lp.port,
+                })
+            })
+            .collect();
+        json!({ "ports": items, "count": items.len() })
+    };
+    let (host, storage, alerts_rows, ports, ups, ollama, power, metrics_res, bookmarks) = tokio::join!(
+        crate::routes::network::collect_host_info(&state),
+        crate::routes::storage::collect_storage_light(),
+        alerts_fut,
+        ports_fut,
+        crate::routes::ops::ups_snapshot(),
+        crate::routes::ollama::collect_ollama_status(&state),
+        crate::routes::ops::collect_power_overview(&state),
+        crate::routes::settings::collect_metrics_range(&state, &q.range, q.points),
+        crate::routes::modules::collect_bookmarks(&state),
+    );
+    let metrics_val = match metrics_res {
+        Ok(m) => serde_json::to_value(m).unwrap_or_else(|_| json!({ "points": [] })),
+        Err(_) => json!({ "points": [] }),
+    };
+    Ok(Json(json!({
+        "host": host,
+        "storage": storage,
+        "alerts": { "alerts": alerts_rows },
+        "ports": ports,
+        "ups": ups,
+        "ollama": ollama,
+        "power": power,
+        "metrics": metrics_val,
+        "bookmarks": bookmarks,
+    })))
 }
 
 async fn api_health(
@@ -190,6 +273,7 @@ async fn api_health(
                 "ts": ts,
                 "counts": cached.get("counts").cloned().unwrap_or(Value::Null),
                 "engine_up": cached.get("engine_up").cloned().unwrap_or(Value::Bool(true)),
+                "locale": cached.get("locale").cloned().unwrap_or(Value::Null),
             }));
         }
         return Json(json!({
@@ -201,17 +285,73 @@ async fn api_health(
     Json(json!({ "ok": true, "ts": ts }))
 }
 
+fn strip_weak_etag(s: &str) -> &str {
+    let trimmed = s.trim();
+    trimmed.strip_prefix("W/").unwrap_or(trimmed).trim()
+}
+
+fn etag_matches(header_val: Option<&str>, current_etag: &str) -> bool {
+    let Some(raw) = header_val else {
+        return false;
+    };
+    let target = strip_weak_etag(current_etag);
+    raw.split(',').any(|cand| {
+        let c = strip_weak_etag(cand);
+        c == "*" || c == target
+    })
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false)
+}
+
 async fn api_status(
     State(state): State<AppState>,
     auth: AuthContext,
+    headers: HeaderMap,
     Query(q): Query<ForceQuery>,
-) -> Json<Value> {
+) -> Response {
     let force = q.force && auth.is_admin;
-    let mut st = state.workloads.full_status(force).await;
+    let snap = state.workloads.full_status_cached(force).await;
     if !auth.is_admin {
+        let mut st = (*snap.payload).clone();
         filter_status_for_member(&mut st, &auth.allowed_resources);
+        return Json(st).into_response();
     }
-    Json(st)
+
+    let if_none_match = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+    if etag_matches(if_none_match, &snap.etag) {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        let h = resp.headers_mut();
+        if let Ok(v) = HeaderValue::from_str(&snap.etag) {
+            h.insert(ETAG, v);
+        }
+        h.insert(VARY, HeaderValue::from_static("accept-encoding"));
+        return resp;
+    }
+
+    let (body, is_gzip) = if accepts_gzip(&headers) && !snap.gzip_json.is_empty() {
+        (Body::from(snap.gzip_json), true)
+    } else {
+        (Body::from(snap.raw_json), false)
+    };
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json")
+        .header(VARY, "accept-encoding");
+    if let Ok(v) = HeaderValue::from_str(&snap.etag) {
+        builder = builder.header(ETAG, v);
+    }
+    if is_gzip {
+        builder = builder.header(CONTENT_ENCODING, "gzip");
+    }
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Json((*snap.payload).clone()).into_response())
 }
 
 async fn api_action(

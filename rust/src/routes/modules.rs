@@ -243,7 +243,7 @@ async fn compose_create(State(state): State<AppState>, auth: AuthContext, Json(b
     Ok(Json(json!({ "ok": true, "id": id, "path": file_path.to_string_lossy() })))
 }
 
-async fn bookmarks(State(state): State<AppState>, _auth: AuthContext, Query(_q): Query<ForceQuery>) -> Json<Value> {
+pub async fn collect_bookmarks(state: &AppState) -> Value {
     let mut entries: Vec<(String, String, Option<String>)> = Vec::new();
     let doc = state.config.load();
     let mut seen_urls = std::collections::HashSet::new();
@@ -321,13 +321,17 @@ async fn bookmarks(State(state): State<AppState>, _auth: AuthContext, Query(_q):
     let up = items.iter().filter(|x| x.get("health").and_then(|v| v.as_str()) == Some("ok")).count();
     let stopped = items.iter().filter(|x| x.get("health").and_then(|v| v.as_str()) == Some("stopped")).count();
     let down = items.len().saturating_sub(up + stopped);
-    Json(json!({
+    json!({
         "bookmarks": items,
         "up": up,
         "stopped": stopped,
         "down": down,
         "checked_at": chrono::Local::now().format("%H:%M:%S").to_string(),
-    }))
+    })
+}
+
+async fn bookmarks(State(state): State<AppState>, _auth: AuthContext, Query(_q): Query<ForceQuery>) -> Json<Value> {
+    Json(collect_bookmarks(&state).await)
 }
 
 async fn sensors(_auth: AuthContext, Query(q): Query<SensorsQuery>) -> Json<Value> {
@@ -369,53 +373,72 @@ async fn sensors(_auth: AuthContext, Query(q): Query<SensorsQuery>) -> Json<Valu
     if !q.light {
         let (rc, ps_out, _) = run_cmd_raw("/bin/ps", &["aux"], 4).await;
         if rc == 0 {
-            let mut parsed: Vec<(f64, f64, Value)> = Vec::new();
+            struct TopProcCand<'a> {
+                pid: i64,
+                cpu: f64,
+                mem: f64,
+                rss_mb: f64,
+                cmd_raw: &'a str,
+            }
+            let mut candidates: Vec<TopProcCand<'_>> = Vec::with_capacity(256);
             let mut total_cnt = 0usize;
             let mut run_cnt = 0usize;
             for line in ps_out.lines().skip(1) {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() < 11 {
+                let Some((pid_s, cpu_s, mem_s, rss_s, stat_s, cmd_raw)) = parse_ps_aux_line(line) else {
                     continue;
-                }
+                };
                 total_cnt += 1;
-                if cols.get(7).map(|s| s.starts_with('R')).unwrap_or(false) {
+                if stat_s.starts_with('R') {
                     run_cnt += 1;
                 }
-                let pid = cols[1].parse::<i64>().unwrap_or(0);
-                let cpu = cols[2].parse::<f64>().unwrap_or(0.0);
-                let mem = cols[3].parse::<f64>().unwrap_or(0.0);
-                let rss_kb = cols[5].parse::<f64>().unwrap_or(0.0);
+                let pid = pid_s.parse::<i64>().unwrap_or(0);
+                let cpu = cpu_s.parse::<f64>().unwrap_or(0.0);
+                let mem = mem_s.parse::<f64>().unwrap_or(0.0);
+                let rss_kb = rss_s.parse::<f64>().unwrap_or(0.0);
                 let rss_mb = ((rss_kb / 1024.0) * 10.0).round() / 10.0;
-                let cmd_raw = cols[10..].join(" ");
-                let short_name = cmd_raw
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(40)
-                    .collect::<String>();
-                parsed.push((
+                candidates.push(TopProcCand {
+                    pid,
                     cpu,
                     mem,
-                    json!({
-                        "pid": pid,
-                        "cpu": (cpu * 10.0).round() / 10.0,
-                        "mem": (mem * 10.0).round() / 10.0,
-                        "rss_mb": rss_mb,
-                        "name": short_name,
-                        "command": cmd_raw,
-                    }),
-                ));
+                    rss_mb,
+                    cmd_raw,
+                });
             }
-            parsed.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0)
+            let cmp_desc = |a: &TopProcCand<'_>, b: &TopProcCand<'_>| {
+                b.cpu
+                    .partial_cmp(&a.cpu)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-            });
-            top_procs = parsed.into_iter().take(8).map(|x| x.2).collect();
+                    .then_with(|| b.mem.partial_cmp(&a.mem).unwrap_or(std::cmp::Ordering::Equal))
+            };
+            if candidates.len() > 8 {
+                candidates.select_nth_unstable_by(8, cmp_desc);
+                candidates.truncate(8);
+            }
+            candidates.sort_by(cmp_desc);
+            top_procs = candidates
+                .into_iter()
+                .map(|c| {
+                    let short_name = c
+                        .cmd_raw
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(40)
+                        .collect::<String>();
+                    json!({
+                        "pid": c.pid,
+                        "cpu": (c.cpu * 10.0).round() / 10.0,
+                        "mem": (c.mem * 10.0).round() / 10.0,
+                        "rss_mb": c.rss_mb,
+                        "name": short_name,
+                        "command": c.cmd_raw,
+                    })
+                })
+                .collect();
             proc_total = Some(total_cnt);
             proc_running = Some(run_cnt);
         }
@@ -570,4 +593,44 @@ async fn adaptive_compose_scan(_auth: AuthContext) -> Json<Value> {
         }
     }
     Json(json!({ "stacks": found }))
+}
+
+fn parse_ps_aux_line(line: &str) -> Option<(&str, &str, &str, &str, &str, &str)> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut col = 0usize;
+    let mut pid_s = "";
+    let mut cpu_s = "";
+    let mut mem_s = "";
+    let mut rss_s = "";
+    let mut stat_s = "";
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        if col == 10 {
+            let cmd = line[i..].trim_end();
+            return Some((pid_s, cpu_s, mem_s, rss_s, stat_s, cmd));
+        }
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let token = &line[start..i];
+        match col {
+            1 => pid_s = token,
+            2 => cpu_s = token,
+            3 => mem_s = token,
+            5 => rss_s = token,
+            7 => stat_s = token,
+            _ => {}
+        }
+        col += 1;
+    }
+    None
 }

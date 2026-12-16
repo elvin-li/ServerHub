@@ -303,7 +303,7 @@ async fn list_ifconfig_addresses() -> Vec<Value> {
     collect_ifconfig_details().await.0
 }
 
-async fn host_info(State(state): State<AppState>, _auth: AuthContext, Query(_q): Query<ForceQuery>) -> Json<Value> {
+pub async fn collect_host_info(state: &AppState) -> Value {
     let sys = collect_system_stats();
     let def_if = default_route_interface().unwrap_or_default();
     let ((_, model, _), addrs) = tokio::join!(
@@ -315,7 +315,7 @@ async fn host_info(State(state): State<AppState>, _auth: AuthContext, Query(_q):
     let orbstack = orb_cli_opt.is_some();
     let docker_cli = crate::native::bins::docker_bin().unwrap_or_default();
     let orb_cli = orb_cli_opt.unwrap_or_default();
-    Json(json!({
+    json!({
         "hostname": sys.hostname,
         "platform": format!("macOS {} ({})", sys.os_version, sys.arch),
         "os": sys.os,
@@ -336,7 +336,11 @@ async fn host_info(State(state): State<AppState>, _auth: AuthContext, Query(_q):
         "orbstack": orbstack,
         "docker_cli": docker_cli,
         "orb_cli": orb_cli,
-    }))
+    })
+}
+
+async fn host_info(State(state): State<AppState>, _auth: AuthContext, Query(_q): Query<ForceQuery>) -> Json<Value> {
+    Json(collect_host_info(&state).await)
 }
 
 async fn system_network(

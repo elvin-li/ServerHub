@@ -69,13 +69,7 @@ pub async fn power_overview_for_parity(state: &AppState) -> Value {
     })
 }
 
-async fn power_overview(
-    State(state): State<AppState>,
-    auth: AuthContext,
-) -> Result<Json<Value>, ApiError> {
-    if !auth.is_admin {
-        return Err(ApiError::from_code("auth.admin_required"));
-    }
+pub async fn collect_power_overview(state: &AppState) -> Value {
     let dev = default_route_interface().unwrap_or_default();
     let mac_fut = async {
         if dev.is_empty() {
@@ -110,9 +104,9 @@ async fn power_overview(
         }
         None
     };
-    let (mac, womp, ss) = tokio::join!(mac_fut, womp_fut, screensharing_info(&state));
+    let (mac, womp, ss) = tokio::join!(mac_fut, womp_fut, screensharing_info(state));
     let host_ip = state.config.host_ip();
-    Ok(Json(json!({
+    json!({
         "actions": ["shutdown", "restart", "sleep"],
         "wol": {
             "enabled": womp,
@@ -128,7 +122,17 @@ async fn power_overview(
             "Between two Macs, prefer the built-in Screen Sharing over third-party VNC clients — it uses Apple-optimized encoding.",
             "Keep the machine awake while remoting: raise displaysleep in power management or use a caffeinate-style tool."
         ]
-    })))
+    })
+}
+
+async fn power_overview(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    Ok(Json(collect_power_overview(&state).await))
 }
 
 async fn power_action(

@@ -292,6 +292,51 @@ fn decimate_points(rows: Vec<Value>, max_pts: usize) -> Vec<Value> {
     out
 }
 
+async fn collect_metrics_window(
+    state: &AppState,
+    start: i64,
+    end: i64,
+    points: usize,
+) -> Result<MetricsResponse, ApiError> {
+    let span = end - start;
+    let tier = if span <= 6 * 3600 {
+        "raw"
+    } else if span <= 30 * 86400 {
+        "5m"
+    } else {
+        "1h"
+    };
+    let store = Arc::clone(&state.store);
+    let pts = tokio::task::spawn_blocking(move || {
+        let mut pts = store.query_metrics(tier, start, end);
+        if pts.is_empty() && tier != "raw" {
+            pts = store.query_metrics("raw", start, end);
+        }
+        pts
+    })
+    .await
+    .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
+    let decimated = decimate_points(pts, points.clamp(50, 5000));
+    let latest = decimated.last().cloned().unwrap_or(Value::Null);
+    Ok(MetricsResponse {
+        points: decimated,
+        latest,
+        tier: Some(tier.to_string()),
+        since: Some(start),
+        until: Some(end),
+    })
+}
+
+pub async fn collect_metrics_range(
+    state: &AppState,
+    range: &str,
+    points: usize,
+) -> Result<MetricsResponse, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let span = parse_range_secs(range).ok_or_else(|| ApiError::from_code("metrics.bad_range"))?;
+    collect_metrics_window(state, now - span, now, points).await
+}
+
 async fn get_metrics(
     State(state): State<AppState>,
     _auth: AuthContext,
@@ -314,47 +359,17 @@ async fn get_metrics(
             until: None,
         }));
     }
-    let (start, end) = if let Some(s) = q.since {
+    if let Some(s) = q.since {
         let e = q.until.unwrap_or(now);
         if e <= s {
             return Err(ApiError::from_code("metrics.bad_window"));
         }
-        (s, e)
-    } else {
-        let span = q
-            .range_
-            .as_deref()
-            .and_then(parse_range_secs)
-            .ok_or_else(|| ApiError::from_code("metrics.bad_range"))?;
-        (now - span, now)
+        return Ok(Json(collect_metrics_window(&state, s, e, q.points).await?));
+    }
+    let Some(range_raw) = q.range_.as_deref() else {
+        return Err(ApiError::from_code("metrics.bad_range"));
     };
-    let span = end - start;
-    let tier = if span <= 6 * 3600 {
-        "raw"
-    } else if span <= 30 * 86400 {
-        "5m"
-    } else {
-        "1h"
-    };
-    let store = Arc::clone(&state.store);
-    let pts = tokio::task::spawn_blocking(move || {
-        let mut pts = store.query_metrics(tier, start, end);
-        if pts.is_empty() && tier != "raw" {
-            pts = store.query_metrics("raw", start, end);
-        }
-        pts
-    })
-    .await
-    .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
-    let decimated = decimate_points(pts, q.points.clamp(50, 5000));
-    let latest = decimated.last().cloned().unwrap_or(Value::Null);
-    Ok(Json(MetricsResponse {
-        points: decimated,
-        latest,
-        tier: Some(tier.to_string()),
-        since: Some(start),
-        until: Some(end),
-    }))
+    Ok(Json(collect_metrics_range(&state, range_raw, q.points).await?))
 }
 
 // ── Alerts & Backups & Export ─────────────────────────────────────────────────

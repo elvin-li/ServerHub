@@ -931,3 +931,124 @@ async fn workload_reconciliation_migrates_container_to_native_and_cleans_zombie(
 
     let _ = fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn status_returns_etag_precompressed_gzip_and_304() {
+    let dir = std::env::temp_dir().join(format!(
+        "serverhub-status-etag-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(dir.join("data")).unwrap();
+    fs::create_dir_all(dir.join("static")).unwrap();
+    fs::write(
+        dir.join("services.yaml"),
+        "settings:\n  auth:\n    enabled: true\n    username: admin\n    password_hash: x\n",
+    )
+    .unwrap();
+
+    let paths = ServerHubPaths::from_root(&dir);
+    let state = AppState::new(paths.clone());
+    let tok = create_session_token(&state.paths, &state.config, "admin");
+    let cookie = format!("{COOKIE_NAME}={tok}");
+    let app = build_router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(with_loopback(
+            Request::builder()
+                .uri("/api/status")
+                .header("cookie", &cookie)
+                .header("host", "127.0.0.1:8086")
+                .header("accept-encoding", "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .expect("etag header present")
+        .to_string();
+    assert_eq!(
+        resp.headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let gz_bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&gz_bytes[..2], &[0x1f, 0x8b], "expected valid gzip magic");
+
+    let resp_304 = app
+        .oneshot(with_loopback(
+            Request::builder()
+                .uri("/api/status")
+                .header("cookie", &cookie)
+                .header("host", "127.0.0.1:8086")
+                .header("if-none-match", &etag)
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn dashboard_bootstrap_returns_all_sections_for_admin() {
+    let dir = std::env::temp_dir().join(format!(
+        "serverhub-bootstrap-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(dir.join("data")).unwrap();
+    fs::create_dir_all(dir.join("static")).unwrap();
+    fs::write(
+        dir.join("services.yaml"),
+        "settings:\n  auth:\n    enabled: true\n    username: admin\n    password_hash: x\n",
+    )
+    .unwrap();
+
+    let paths = ServerHubPaths::from_root(&dir);
+    let state = AppState::new(paths.clone());
+    let tok = create_session_token(&state.paths, &state.config, "admin");
+    let cookie = format!("{COOKIE_NAME}={tok}");
+    let app = build_router(state);
+
+    let resp = app
+        .oneshot(with_loopback(
+            Request::builder()
+                .uri("/api/dashboard/bootstrap?range=24h")
+                .header("cookie", &cookie)
+                .header("host", "127.0.0.1:8086")
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw_bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&raw_bytes).unwrap();
+    for key in [
+        "host",
+        "storage",
+        "alerts",
+        "ports",
+        "ups",
+        "ollama",
+        "power",
+        "metrics",
+        "bookmarks",
+    ] {
+        assert!(body.get(key).is_some(), "bootstrap missing key '{key}'");
+    }
+
+    let _ = fs::remove_dir_all(dir);
+}

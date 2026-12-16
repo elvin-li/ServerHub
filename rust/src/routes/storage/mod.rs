@@ -60,19 +60,23 @@ pub fn router() -> Router<AppState> {
         .merge(pool::router())
 }
 
+pub async fn collect_storage_light() -> Value {
+    let (vols, disks) = tokio::join!(collect_volumes(), collect_physical_disks());
+    let (arr, totals) = build_array_and_totals(&vols, &disks);
+    json!({
+        "volumes": vols,
+        "disks": disks,
+        "array": arr,
+        "totals": totals,
+    })
+}
+
 async fn storage(
     _auth: AuthContext,
     Query(q): Query<LightQuery>,
 ) -> Json<Value> {
     if q.light {
-        let (vols, disks) = tokio::join!(collect_volumes(), collect_physical_disks());
-        let (arr, totals) = build_array_and_totals(&vols, &disks);
-        return Json(json!({
-            "volumes": vols,
-            "disks": disks,
-            "array": arr,
-            "totals": totals,
-        }));
+        return Json(collect_storage_light().await);
     }
     let (vols, disks, managed, apfs_parents) = tokio::join!(
         collect_volumes(),

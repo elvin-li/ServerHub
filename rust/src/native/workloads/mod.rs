@@ -14,12 +14,16 @@ use crate::native::macos::{collect_system_stats, process_task_stats};
 use crate::native::ports::PortScanner;
 use crate::probe::{probe_one, run_probes, ProbeResult};
 use crate::store::{ServiceRuntimeState, StateStore};
+use bytes::Bytes;
 use chrono::Local;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use orphans::{build_orphan_rows, infer_launchd_group, ORPHAN_GROUP_NAME};
 use policy::apply_policy_and_pause;
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -29,9 +33,46 @@ use tokio::process::Command;
 
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
+#[derive(Clone)]
+pub struct CachedStatusSnapshot {
+    pub payload: Arc<Value>,
+    pub raw_json: Bytes,
+    pub gzip_json: Bytes,
+    pub etag: String,
+}
+
+impl CachedStatusSnapshot {
+    fn from_value(val: Value) -> Self {
+        let raw_vec = serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec());
+        let hash = fnv1a_64(&raw_vec);
+        let etag = format!("W/\"{hash:016x}\"");
+        let mut enc = GzEncoder::new(Vec::with_capacity(raw_vec.len() / 3), Compression::new(4));
+        let gzip_json = if enc.write_all(&raw_vec).is_ok() {
+            enc.finish().map(Bytes::from).unwrap_or_default()
+        } else {
+            Bytes::new()
+        };
+        Self {
+            payload: Arc::new(val),
+            raw_json: Bytes::from(raw_vec),
+            gzip_json,
+            etag,
+        }
+    }
+}
+
+fn fnv1a_64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 struct CachedStatus {
     at: Instant,
-    payload: Value,
+    snap: CachedStatusSnapshot,
 }
 
 pub fn effective_override_with_runtime(
@@ -104,15 +145,19 @@ impl WorkloadsEngine {
         self.status_cache
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|c| c.payload.clone()))
+            .and_then(|g| g.as_ref().map(|c| (*c.snap.payload).clone()))
     }
 
     pub async fn full_status(&self, force: bool) -> Value {
+        (*self.full_status_cached(force).await.payload).clone()
+    }
+
+    pub async fn full_status_cached(&self, force: bool) -> CachedStatusSnapshot {
         if !force {
             if let Ok(g) = self.status_cache.lock() {
                 if let Some(hit) = &*g {
                     if hit.at.elapsed() < STATUS_TTL {
-                        return hit.payload.clone();
+                        return hit.snap.clone();
                     }
                 }
             }
@@ -124,7 +169,7 @@ impl WorkloadsEngine {
             if let Ok(g) = self.status_cache.lock() {
                 if let Some(hit) = &*g {
                     if hit.at.elapsed() < STATUS_TTL {
-                        return hit.payload.clone();
+                        return hit.snap.clone();
                     }
                 }
             }
@@ -914,13 +959,14 @@ impl WorkloadsEngine {
             "panel_update": crate::routes::tools::cached_github_update(),
         });
 
+        let snap = CachedStatusSnapshot::from_value(payload);
         if let Ok(mut g) = self.status_cache.lock() {
             *g = Some(CachedStatus {
                 at: Instant::now(),
-                payload: payload.clone(),
+                snap: snap.clone(),
             });
         }
-        payload
+        snap
     }
 
     pub async fn find_service(&self, sid: &str, force: bool) -> Option<Value> {

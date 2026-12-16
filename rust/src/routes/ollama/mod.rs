@@ -173,7 +173,11 @@ async fn get_status(
     _auth: AuthContext,
     Query(_q): Query<ForceQuery>,
 ) -> Json<Value> {
-    let base = ollama_base_url(&state);
+    Json(collect_ollama_status(&state).await)
+}
+
+pub async fn collect_ollama_status(state: &AppState) -> Value {
+    let base = ollama_base_url(state);
     let label = state
         .config
         .settings()
@@ -338,7 +342,7 @@ async fn get_status(
         resident_names.iter().next().cloned().unwrap_or_default()
     };
 
-    Json(json!({
+    json!({
         "ts": chrono::Utc::now().timestamp(),
         "installed": installed,
         "runtime": runtime,
@@ -367,7 +371,7 @@ async fn get_status(
         "resident": resident,
         "loaded": raw_ps,
         "pull": { "running": pull_running },
-    }))
+    })
 }
 
 async fn control_service(

@@ -1,6 +1,6 @@
 [package]
 name = "serverhub-rs"
-version = "4.3.1"
+version = "4.3.2"
 edition = "2021"
 description = "ServerHub 1:1 native Rust backend with generalized declarative service probing"
 

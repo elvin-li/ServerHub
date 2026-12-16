@@ -13,6 +13,7 @@ use tokio::process::Command;
 use std::os::unix::fs::MetadataExt;
 
 const LISTING_TTL: Duration = Duration::from_secs(5);
+const DISABLED_TTL: Duration = Duration::from_secs(60);
 const PLIST_CAP: u64 = 256 * 1024;
 const LOG_READ_CAP: u64 = 256 * 1024;
 
@@ -66,6 +67,7 @@ struct CachedListing {
 pub struct LaunchdManager {
     paths: ServerHubPaths,
     listing_cache: Mutex<Option<CachedListing>>,
+    disabled_cache: Mutex<Option<(Instant, HashMap<String, bool>)>>,
     plist_cache: Mutex<HashMap<PathBuf, CachedPlist>>,
 }
 
@@ -74,12 +76,16 @@ impl LaunchdManager {
         Self {
             paths,
             listing_cache: Mutex::new(None),
+            disabled_cache: Mutex::new(None),
             plist_cache: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn invalidate(&self) {
         if let Ok(mut g) = self.listing_cache.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.disabled_cache.lock() {
             *g = None;
         }
     }
@@ -116,8 +122,27 @@ impl LaunchdManager {
             }
         }
 
+        let uid = unsafe { libc::getuid() };
+        let domain = format!("gui/{uid}");
+        let cached_disabled = if !force {
+            self.disabled_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().filter(|(at, _)| at.elapsed() < DISABLED_TTL).map(|(_, d)| d.clone()))
+        } else {
+            None
+        };
+
+        let (list_res, disabled_res) = if cached_disabled.is_some() {
+            (run_launchctl(&["list"]).await, None)
+        } else {
+            let pd_args = ["print-disabled", domain.as_str()];
+            let (l, d) = tokio::join!(run_launchctl(&["list"]), run_launchctl(&pd_args));
+            (l, Some(d))
+        };
+
         let mut runtime_rows: HashMap<String, (Option<i32>, Option<i32>)> = HashMap::new();
-        if let Ok(out) = run_launchctl(&["list"]).await {
+        if let Ok(out) = list_res {
             for line in out.lines().skip(1) {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 3 {
@@ -129,21 +154,27 @@ impl LaunchdManager {
             }
         }
 
-        let uid = unsafe { libc::getuid() };
-        let domain = format!("gui/{uid}");
-        let mut disabled_db: HashMap<String, bool> = HashMap::new();
-        if let Ok(out) = run_launchctl(&["print-disabled", &domain]).await {
-            for line in out.lines() {
-                let Some((left, right)) = line.split_once("=>") else {
-                    continue;
-                };
-                let lbl = left.trim().trim_matches('"').trim();
-                let st = right.trim().trim_end_matches(',').trim();
-                if !lbl.is_empty() && (st == "disabled" || st == "enabled") {
-                    disabled_db.insert(lbl.to_string(), st == "disabled");
+        let disabled_db: HashMap<String, bool> = if let Some(d) = cached_disabled {
+            d
+        } else {
+            let mut parsed_disabled = HashMap::new();
+            if let Some(Ok(out)) = disabled_res {
+                for line in out.lines() {
+                    let Some((left, right)) = line.split_once("=>") else {
+                        continue;
+                    };
+                    let lbl = left.trim().trim_matches('"').trim();
+                    let st = right.trim().trim_end_matches(',').trim();
+                    if !lbl.is_empty() && (st == "disabled" || st == "enabled") {
+                        parsed_disabled.insert(lbl.to_string(), st == "disabled");
+                    }
                 }
             }
-        }
+            if let Ok(mut g) = self.disabled_cache.lock() {
+                *g = Some((Instant::now(), parsed_disabled.clone()));
+            }
+            parsed_disabled
+        };
 
         let mut jobs = HashMap::new();
         for (lbl, (plist_path, parsed)) in plists_by_label {

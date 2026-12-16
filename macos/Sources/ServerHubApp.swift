@@ -76,8 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var sleepPaused = false
     private var isMenuOpen = false
+    private var menuPopulated = false
+    private var lastKnownStatus: PanelStatus?
     private var pendingMenuRebuild: (applied: Bool, status: PanelStatus?, summary: String)?
     private var lastRefreshDate: Date = .distantPast
+    private var lastHealthRefreshDate: Date = .distantPast
     private var activeAlerts: [String: NonModalAlertSession] = [:]
     private var menuSignature = ""
     private static let offlineMenuSignature = "__offline__"
@@ -98,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // transient disabled state explicitly so links, logs and Quit stay usable.
         menu.autoenablesItems = false
         menu.delegate = self
-        rebuildMenu(status: nil)
+        rebuildSkeletonMenu()
         statusItem.menu = menu
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
@@ -182,7 +185,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let delay = pollDelay(consecutiveFailures: consecutiveFailures)
         let nextTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.refreshStatus() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.isMenuOpen {
+                    self.refreshStatus()
+                } else {
+                    self.refreshHealth()
+                }
+            }
         }
         nextTimer.tolerance = delay / 6
         timer = nextTimer
@@ -198,7 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard sleepPaused else { return }
         sleepPaused = false
         consecutiveFailures = 0
-        refreshStatus()
+        if isMenuOpen {
+            refreshStatus(forceMenu: true)
+        } else {
+            refreshHealth()
+        }
     }
 
     private func setStatusIcon(warning: Bool) {
@@ -266,8 +280,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menu === self.menu {
             isMenuOpen = true
             loginItem.state = manager.isLoginEnabled() ? .on : .off
-            if Date().timeIntervalSince(lastRefreshDate) >= 5 {
-                refreshStatus()
+            if !menuPopulated {
+                rebuildMenu(status: lastKnownStatus)
+                menuPopulated = true
+            }
+            if Date().timeIntervalSince(lastRefreshDate) >= 5 || lastKnownStatus == nil {
+                refreshStatus(forceMenu: true)
             }
         }
         updateMenuAvailability(menu)
@@ -276,11 +294,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         isMenuOpen = false
-        if let pending = pendingMenuRebuild {
-            pendingMenuRebuild = nil
-            rebuildMenu(status: pending.status)
-            statusRow.title = pending.summary
-        }
+        pendingMenuRebuild = nil
+        lastKnownStatus = nil
+        menuPopulated = false
+        menuSignature = ""
+        rebuildSkeletonMenu()
+    }
+
+    private func rebuildSkeletonMenu() {
+        menuPopulated = false
+        menu.removeAllItems()
+        statusRow.isEnabled = false
+        menu.addItem(statusRow)
+        menu.addItem(.separator())
+        menu.addItem(item(localized("打开 ServerHub 面板", "Open ServerHub Panel", "ServerHub パネルを開く"), action: #selector(openPanel), key: "o"))
+        menu.addItem(item(localized("打开进程工作台…", "Open Process Workbench…", "プロセスワークベンチを開く…"), action: #selector(openWorkbench), key: "w"))
+        menu.addItem(.separator())
+        menu.addItem(item(localized("启动 ServerHub", "Start ServerHub", "ServerHub を起動"), action: #selector(startPanel)))
+        menu.addItem(item(localized("停止 ServerHub", "Stop ServerHub", "ServerHub を停止"), action: #selector(stopPanel)))
+        menu.addItem(item(localized("重启 ServerHub", "Restart ServerHub", "ServerHub を再起動"), action: #selector(restartPanel)))
+        menu.addItem(.separator())
+        loginItem.title = localized("登录时启动", "Start at Login", "ログイン時に起動")
+        loginItem.target = self
+        loginItem.action = #selector(toggleLogin)
+        loginItem.state = manager.isLoginEnabled() ? .on : .off
+        menu.addItem(loginItem)
+        menu.addItem(item(localized("打开日志文件夹", "Open Logs Folder", "ログフォルダを開く"), action: #selector(openLogs)))
+        menu.addItem(.separator())
+        menu.addItem(item(localized("退出菜单栏应用", "Quit Menu Bar App", "メニューバーアプリを終了"), action: #selector(quitApp), key: "q"))
     }
 
     private func rebuildMenu(status: PanelStatus?) {
@@ -451,18 +492,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func applyMenuUpdate(status: PanelStatus?, summary: String) {
-        if isMenuOpen {
-            pendingMenuRebuild = (applied: false, status: status, summary: summary)
-            statusRow.title = summary
+        lastKnownStatus = status
+        statusRow.title = summary
+        guard isMenuOpen else {
+            pendingMenuRebuild = nil
             return
         }
         pendingMenuRebuild = nil
         rebuildMenu(status: status)
+        menuPopulated = true
         statusRow.title = summary
     }
 
     private func finishLaunch(setupToken: String?, firstLaunch: Bool) {
-        refreshStatus(forceMenu: true)
+        refreshHealth()
         guard let setupToken else {
             if (firstLaunch || !NSApp.isHidden) && !CommandLine.arguments.contains("--silent") {
                 NSWorkspace.shared.open(manager.panelURL)
@@ -549,6 +592,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 self?.refreshStatus(forceMenu: true)
                 if result.status != 0 { self?.notify(title, result) }
+            }
+        }
+    }
+
+    private func refreshHealth() {
+        if refreshInFlight { return }
+        refreshInFlight = true
+        manager.fetchHealth { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lastHealthRefreshDate = Date()
+                switch result {
+                case let .success(health):
+                    self.consecutiveFailures = 0
+                    L10n.apply(health.locale)
+                    let summaryStatus = PanelStatus(
+                        counts: health.counts,
+                        groups: nil,
+                        problems: nil,
+                        links: nil,
+                        locale: health.locale
+                    )
+                    let counts = health.counts
+                    let warning = (counts?.warn ?? 0) > 0 || (counts?.down ?? 0) > 0 || (counts?.unknown ?? 0) > 0
+                    let summaryText = self.summary(summaryStatus)
+                    self.statusRow.title = summaryText
+                    self.setStatusIcon(warning: warning)
+                    self.setToolTip(warning
+                        ? localized("ServerHub — 需要处理", "ServerHub — Needs Attention", "ServerHub — 要確認")
+                        : localized("ServerHub — 正常", "ServerHub — Healthy", "ServerHub — 正常"))
+                case .failure:
+                    self.consecutiveFailures += 1
+                    let unavailable = localized("⚠️ ServerHub 后台无响应", "⚠️ ServerHub Backend Unavailable", "⚠️ ServerHub バックエンドが応答しません")
+                    self.statusRow.title = unavailable
+                    self.setStatusIcon(warning: true)
+                    self.setToolTip(localized(
+                        "ServerHub — 后台无响应",
+                        "ServerHub — Backend Unavailable",
+                        "ServerHub — バックエンドが応答しません"
+                    ))
+                }
+                self.refreshInFlight = false
+                self.startPollingTimer()
+                if self.isMenuOpen && self.forceRefreshPending {
+                    self.forceRefreshPending = false
+                    self.refreshStatus(forceMenu: true)
+                }
             }
         }
     }

@@ -5,7 +5,7 @@ mod power;
 mod sites;
 mod ups;
 
-pub use power::power_overview_for_parity;
+pub use power::{collect_power_overview, power_overview_for_parity};
 pub use ups::{ups_snapshot, ups_snapshot_for_parity};
 
 use crate::AppState;

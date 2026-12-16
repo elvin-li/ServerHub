@@ -1,9 +1,9 @@
 // ServerHub Service Worker — offline-first app shell caching
 // Vite replaces the placeholder with a stable fingerprint of the build output.
-const CACHE_NAME = 'serverhub-6d72c20102a3222c'
+const CACHE_NAME = 'serverhub-31ae758391a832fb'
 // Vite replaces the placeholder with the first-paint assets (entry + vendor
 // chunks and CSS) of the build output.
-const PRECACHE_ASSETS = ["/assets/index-CIpk8534.css","/assets/index-DgEuG1u0.js","/assets/vendor-BQqu6xfa.js"]
+const PRECACHE_ASSETS = ["/assets/index-CIpk8534.css","/assets/index-DI25eljg.js","/assets/vendor-BQqu6xfa.js"]
 const SHELL_ASSETS = [
   '/',
   '/logo.svg',

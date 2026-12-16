@@ -780,6 +780,7 @@ import { authState } from '../lib/authState'
 // Charts are first-screen but not first-paint: keep them out of the entry
 // chunk so the 150 KiB budget stays on the shell + dashboard chrome.
 const LineChart = defineAsyncComponent(() => import('../components/LineChart.vue'))
+import * as clientApi from '../api/client'
 import {
   doAction, getAlerts, getBookmarks, getContainers, getHealthChecks, getHost,
   getListeningPorts, getMetricsRange, getPower, getSensors, getStatus,
@@ -1630,6 +1631,46 @@ async function refreshHeavy(forceSensors = false, withDockerStats = false, { ski
   // top_processes / proc counts, so first paint and idle 90s ticks showed "—".
   // The 20s admin tick stays light and merges last full extras.
   void loadSensors(forceSensors, { light: false })
+
+  const hasBootstrap = Object.keys(clientApi).includes('getDashboardBootstrap')
+    && typeof clientApi.getDashboardBootstrap === 'function'
+  if (hasBootstrap) {
+    const metricsGen = ++metricsGeneration
+    const powerGen = ++powerGeneration
+    const wantedRange = metricRange.value
+    try {
+      const boot = await clientApi.getDashboardBootstrap(wantedRange)
+      if (!stillHere()) return
+      if (boot.host) host.value = boot.host
+      if (boot.storage) storage.value = boot.storage
+      if (boot.alerts) alerts.value = asArray(boot.alerts.alerts)
+      if (boot.ports) ports.value = asArray(boot.ports.ports)
+      if (boot.ups) ups.value = boot.ups
+      if (boot.ollama) ollama.value = boot.ollama
+      if (boot.bookmarks) bookmarks.value = asArray(asRecord(boot.bookmarks).bookmarks)
+      if (boot.power && powerGen === powerGeneration) {
+        powerData.value = boot.power
+        powerLoaded.value = true
+      }
+      if (boot.metrics && metricsGen === metricsGeneration && metricRange.value === wantedRange) {
+        metrics.value = asArray(boot.metrics.points)
+        metricsMeta.value = boot.metrics.since != null && boot.metrics.until != null
+          ? { since: boot.metrics.since, until: boot.metrics.until }
+          : null
+      }
+      loading.value = false
+      return
+    } catch (e) {
+      if (!stillHere()) return
+      if (e?.status !== 404) {
+        loadError.value = finiteText(e?.message || String(e), '')
+        hostOk = false
+        loading.value = false
+        return false
+      }
+    }
+  }
+
   void getBookmarks().then(b => { if (stillHere()) bookmarks.value = asArray(asRecord(b).bookmarks) }).catch(() => {})
   await Promise.all([
     loadMetrics(),

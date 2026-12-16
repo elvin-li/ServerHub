@@ -184,5 +184,7 @@ export const putSettings = (body) =>
     body: jsonDump(body),
   })
 export const getPhotosHubStatus = () => json('/api/photoshub/status')
+export const getDashboardBootstrap = (range = '24h', points = 400) =>
+  json(`/api/dashboard/bootstrap?range=${asUri(range)}&points=${points}`)
 export const getAssistantCatalog = (locale = 'zh-CN') =>
   json(`/api/assistant/catalog?locale=${asUri(locale)}`, { priority: 'low' })

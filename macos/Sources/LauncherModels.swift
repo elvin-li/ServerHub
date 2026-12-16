@@ -121,6 +121,13 @@ struct PanelStatus: Decodable {
     let locale: String?
 }
 
+struct HealthSummary: Decodable {
+    let ok: Bool?
+    let counts: ServiceCounts?
+    let engine_up: Bool?
+    let locale: String?
+}
+
 struct ServiceActionRequest: Encodable {
     let target: String
     let action: String
