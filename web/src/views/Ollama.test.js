@@ -32,6 +32,8 @@ vi.mock('../lib/poll', () => ({
 
 vi.mock('../api/client', () => ({
   getOllamaStatus: vi.fn(),
+  controlOllamaService: vi.fn(),
+  switchOllamaModel: vi.fn(),
   startOllamaPull: vi.fn(),
   getOllamaPullLog: vi.fn(),
   deleteOllamaModel: vi.fn(),
@@ -44,7 +46,7 @@ vi.mock('../api/client', () => ({
 }))
 
 const {
-  getOllamaStatus, getOllamaPullLog, startOllamaPull, chatOllamaModel,
+  getOllamaStatus, controlOllamaService, switchOllamaModel, getOllamaPullLog, startOllamaPull, chatOllamaModel,
   getSettings, putSettings,
 } = await import('../api/client')
 const Ollama = (await import('./Ollama.vue')).default

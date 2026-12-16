@@ -4,6 +4,7 @@ use crate::error::ApiError;
 use crate::native::apple_container::is_apple_engine;
 use crate::native::exec::run_cmd_raw;
 use crate::native::launchd::redact_secrets;
+use crate::native::workloads::canonical_workload_key;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -106,6 +107,10 @@ pub struct RunBody {
     #[serde(default)]
     privileged: bool,
     command: Option<String>,
+    #[serde(default)]
+    cpus: Option<u32>,
+    #[serde(default)]
+    memory: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +132,8 @@ pub struct CreateVolBody {
     name: String,
     #[serde(default = "default_local")]
     driver: String,
+    #[serde(default)]
+    size: Option<String>,
 }
 fn default_local() -> String {
     "local".to_string()
@@ -137,6 +144,10 @@ pub struct CreateNetBody {
     name: String,
     #[serde(default = "default_bridge")]
     driver: String,
+    #[serde(default)]
+    subnet: Option<String>,
+    #[serde(default)]
+    internal: bool,
 }
 fn default_bridge() -> String {
     "bridge".to_string()
@@ -414,19 +425,46 @@ async fn list_apple_containers(state: &AppState) -> Value {
                     .join(", ")
             })
             .unwrap_or_default();
+        let mounts: Vec<Value> = row
+            .get("mounts")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let src = m.get("source").and_then(|v| v.as_str())?;
+                        let dst = m.get("destination").and_then(|v| v.as_str())?;
+                        Some(json!({ "src": src, "dst": dst }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ports = row
+            .get("published_ports")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
         items.push(json!({
             "id": cname,
             "name": display_name,
             "raw_name": cname,
-            "subtitle": "",
+            "subtitle": row.get("gateway").and_then(|v| v.as_str()).unwrap_or(""),
             "image": row.get("image").and_then(|v| v.as_str()).unwrap_or(""),
             "state": mapped_state,
             "raw_state": raw_state,
             "status": status,
             "network": network,
             "ip": ip,
-            "ports": "",
-            "mounts": [],
+            "ports": ports,
+            "mounts": mounts,
+            "cpus": row.get("cpus").cloned().unwrap_or(Value::Null),
+            "memory": row.get("memory").cloned().unwrap_or(Value::Null),
+            "started_at": row.get("started_at").cloned().unwrap_or(Value::Null),
+            "created_at": row.get("created_at").cloned().unwrap_or(Value::Null),
             "project": "apple",
             "autostart": false,
             "restart_policy": "",
@@ -442,9 +480,14 @@ async fn list_apple_containers(state: &AppState) -> Value {
             let Some(sid) = srow.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let cpu = match srow.get("cpuUtilization").and_then(|v| v.as_f64()) {
-                Some(u) if u.is_finite() => format!("{:.1}%", u * 100.0),
-                _ => "0.0%".to_string(),
+            let cpu_num = srow
+                .get("cpuUtilization")
+                .and_then(|v| v.as_f64())
+                .filter(|u| u.is_finite())
+                .map(|u| (u * 1000.0).round() / 10.0);
+            let cpu = match cpu_num {
+                Some(pct) => format!("{pct:.1}%"),
+                None => "0.0%".to_string(),
             };
             let used = srow.get("memoryUsageBytes").and_then(|v| v.as_f64());
             let limit = srow.get("memoryLimitBytes").and_then(|v| v.as_f64());
@@ -463,10 +506,30 @@ async fn list_apple_containers(state: &AppState) -> Value {
                 }
                 _ => String::new(),
             };
+            let net = match (
+                srow.get("networkRxBytes").and_then(|v| v.as_f64()),
+                srow.get("networkTxBytes").and_then(|v| v.as_f64()),
+            ) {
+                (Some(rx), Some(tx)) => format!("{} / {}", fmt_df_bytes(rx), fmt_df_bytes(tx)),
+                _ => String::new(),
+            };
+            let block = match (
+                srow.get("blockReadBytes").and_then(|v| v.as_f64()),
+                srow.get("blockWriteBytes").and_then(|v| v.as_f64()),
+            ) {
+                (Some(br), Some(bw)) => format!("{} / {}", fmt_df_bytes(br), fmt_df_bytes(bw)),
+                _ => String::new(),
+            };
             stats_map.insert(sid.to_string(), json!({
                 "cpu": cpu,
+                "cpu_num": cpu_num,
                 "mem": mem,
                 "mem_pct": mem_pct,
+                "mem_used_bytes": srow.get("memoryUsageBytes").cloned().unwrap_or(Value::Null),
+                "mem_limit_bytes": srow.get("memoryLimitBytes").cloned().unwrap_or(Value::Null),
+                "net": net,
+                "block": block,
+                "pids": srow.get("numProcesses").cloned().unwrap_or(Value::Null),
             }));
         }
     }
@@ -572,6 +635,69 @@ async fn containers_run(
     if !auth.is_admin {
         return Err(ApiError::from_code("auth.admin_required"));
     }
+    let img = safe_image_ref(&body.image)?;
+    if is_apple_engine(&state) {
+        let mut args = vec!["run".to_string(), "-d".to_string()];
+        if let Some(ref name) = body.name {
+            let clean = safe_ct_name(name)?;
+            args.push("--name".to_string());
+            args.push(clean);
+        }
+        if let Some(cpus) = body.cpus.filter(|c| *c > 0) {
+            args.push("-c".to_string());
+            args.push(cpus.to_string());
+        }
+        if let Some(ref mem) = body.memory {
+            let m = mem.trim();
+            if !m.is_empty() && !m.starts_with('-') {
+                args.push("-m".to_string());
+                args.push(m.to_string());
+            }
+        }
+        for p in &body.ports {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                args.push("-p".to_string());
+                args.push(trimmed.to_string());
+            }
+        }
+        for v in &body.volumes {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                args.push("-v".to_string());
+                args.push(trimmed.to_string());
+            }
+        }
+        for e in &body.env {
+            let trimmed = e.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                args.push("-e".to_string());
+                args.push(trimmed.to_string());
+            }
+        }
+        if let Some(ref net) = body.network {
+            let n = net.trim();
+            if !n.is_empty() {
+                let clean_net = safe_ct_name(n)?;
+                args.push("--network".to_string());
+                args.push(clean_net);
+            }
+        }
+        args.push(img.clone());
+        if let Some(ref cmd) = body.command {
+            args.extend(cmd.split_whitespace().map(str::to_string));
+        }
+        let res = state.workloads.apple.container_run(&args).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_run", &auth.username, &auth.client_id, &[("image", json!(img))]);
+        return match res {
+            Ok(out) => {
+                let id = out.trim().to_string();
+                Ok(Json(json!({ "ok": true, "id": id, "message": id })))
+            }
+            Err(err) => Ok(Json(json!({ "ok": false, "id": "", "message": err, "error": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else {
         return Err(ApiError::from_code("docker.unavailable"));
     };
@@ -599,13 +725,13 @@ async fn containers_run(
     if body.privileged {
         args.push("--privileged".to_string());
     }
-    args.push(body.image.clone());
+    args.push(img.clone());
     if let Some(ref cmd) = body.command {
         args.extend(cmd.split_whitespace().map(str::to_string));
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let (rc, out, err) = run_cmd_raw(bin, &arg_refs, 60).await;
-    audit::record(&state.paths, "container_run", &auth.username, &auth.client_id, &[("image", json!(body.image))]);
+    audit::record(&state.paths, "container_run", &auth.username, &auth.client_id, &[("image", json!(img))]);
     let err_trim = err.trim();
     Ok(Json(json!({
         "ok": rc == 0,
@@ -637,6 +763,9 @@ async fn containers_batch(
             let ok = res.is_ok();
             if ok {
                 done += 1;
+                if act == "rm" {
+                    let _ = auto_reconcile_removed_container(&state, &clean, &auth.username, &auth.client_id).await;
+                }
             }
             let message = match res {
                 Ok(out) => out.trim().to_string(),
@@ -659,6 +788,9 @@ async fn containers_batch(
         let (rc, out, err) = run_cmd_raw(bin, &[act, &clean], 30).await;
         if rc == 0 {
             done += 1;
+            if act == "rm" {
+                let _ = auto_reconcile_removed_container(&state, &clean, &auth.username, &auth.client_id).await;
+            }
         }
         results.push(json!({ "name": clean, "ok": rc == 0, "message": format!("{out}{err}").trim() }));
     }
@@ -748,6 +880,9 @@ async fn images(State(state): State<AppState>, _auth: AuthContext) -> Json<Value
             .map(|r| {
                 let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let detail = r.get("detail").cloned().unwrap_or(Value::Null);
+                let size_bytes = r.get("size_bytes").and_then(|v| v.as_u64());
+                let size_str = size_bytes.map(|b| fmt_df_bytes(b as f64)).unwrap_or_else(|| "—".to_string());
+                let created_at = r.get("created_at").cloned().unwrap_or(Value::Null);
                 let (repo, tag) = match name.rfind(':') {
                     Some(pos) if !name[pos + 1..].contains('/') => (&name[..pos], &name[pos + 1..]),
                     _ => (name, ""),
@@ -758,6 +893,9 @@ async fn images(State(state): State<AppState>, _auth: AuthContext) -> Json<Value
                     "ID": detail,
                     "Digest": detail,
                     "Name": name,
+                    "Size": size_str,
+                    "SizeBytes": size_bytes,
+                    "CreatedAt": created_at,
                 })
             })
             .collect();
@@ -768,18 +906,38 @@ async fn images(State(state): State<AppState>, _auth: AuthContext) -> Json<Value
 
 async fn images_pull(State(state): State<AppState>, auth: AuthContext, Json(body): Json<ImageBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let img = safe_image_ref(&body.image)?;
+    if is_apple_engine(&state) {
+        let res = state.workloads.apple.image_pull(&img).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("pull")), ("image", json!(img))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let (rc, out, err) = run_cmd_raw(bin, &["pull", &body.image], 120).await;
-    audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("pull")), ("image", json!(body.image))]);
+    let (rc, out, err) = run_cmd_raw(bin, &["pull", &img], 120).await;
+    audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("pull")), ("image", json!(img))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
 async fn images_remove(State(state): State<AppState>, auth: AuthContext, Json(body): Json<ImageBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let img = safe_image_ref(&body.image)?;
+    if is_apple_engine(&state) {
+        let res = state.workloads.apple.image_delete(&img, body.force).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("image", json!(img))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let args = if body.force { vec!["rmi", "-f", &body.image] } else { vec!["rmi", &body.image] };
+    let args = if body.force { vec!["rmi", "-f", &img] } else { vec!["rmi", &img] };
     let (rc, out, err) = run_cmd_raw(bin, &args, 30).await;
-    audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("image", json!(body.image))]);
+    audit::record(&state.paths, "container_image_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("image", json!(img))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
@@ -803,18 +961,39 @@ async fn volumes(State(state): State<AppState>, _auth: AuthContext) -> Json<Valu
 
 async fn volumes_create(State(state): State<AppState>, auth: AuthContext, Json(body): Json<CreateVolBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let clean = safe_ct_name(&body.name)?;
+    if is_apple_engine(&state) {
+        let size = body.size.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-'));
+        let res = state.workloads.apple.volume_create(&clean, size).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(clean))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let (rc, out, err) = run_cmd_raw(bin, &["volume", "create", "--driver", &body.driver, &body.name], 15).await;
-    audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(body.name))]);
+    let (rc, out, err) = run_cmd_raw(bin, &["volume", "create", "--driver", &body.driver, &clean], 15).await;
+    audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(clean))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
 async fn volumes_remove(State(state): State<AppState>, auth: AuthContext, Json(body): Json<NameBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let clean = safe_ct_name(&body.name)?;
+    if is_apple_engine(&state) {
+        let res = state.workloads.apple.volume_delete(&clean).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(clean))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let args = if body.force { vec!["volume", "rm", "-f", &body.name] } else { vec!["volume", "rm", &body.name] };
+    let args = if body.force { vec!["volume", "rm", "-f", &clean] } else { vec!["volume", "rm", &clean] };
     let (rc, out, err) = run_cmd_raw(bin, &args, 15).await;
-    audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(body.name))]);
+    audit::record(&state.paths, "container_volume_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(clean))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
@@ -827,11 +1006,17 @@ async fn networks(State(state): State<AppState>, _auth: AuthContext) -> Json<Val
             .into_iter()
             .map(|r| {
                 let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let subnet = r.get("detail").cloned().unwrap_or(Value::Null);
+                let subnet = r.get("subnet").or_else(|| r.get("detail")).cloned().unwrap_or(Value::Null);
+                let gateway = r.get("gateway").cloned().unwrap_or(Value::Null);
+                let mode = r.get("mode").cloned().unwrap_or(Value::Null);
+                let builtin = r.get("builtin").and_then(|v| v.as_bool()).unwrap_or(false);
                 json!({
                     "Id": name,
                     "Name": name,
                     "Subnet": subnet,
+                    "Gateway": gateway,
+                    "Mode": mode,
+                    "Builtin": builtin,
                     "Driver": "vmnet",
                 })
             })
@@ -857,17 +1042,41 @@ async fn networks(State(state): State<AppState>, _auth: AuthContext) -> Json<Val
 
 async fn networks_create(State(state): State<AppState>, auth: AuthContext, Json(body): Json<CreateNetBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let clean = safe_ct_name(&body.name)?;
+    if is_apple_engine(&state) {
+        let subnet = body.subnet.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-'));
+        let res = state.workloads.apple.network_create(&clean, subnet, body.internal).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(clean))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let (rc, out, err) = run_cmd_raw(bin, &["network", "create", "--driver", &body.driver, &body.name], 15).await;
-    audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(body.name))]);
+    let (rc, out, err) = run_cmd_raw(bin, &["network", "create", "--driver", &body.driver, &clean], 15).await;
+    audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("create")), ("name", json!(clean))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
 async fn networks_remove(State(state): State<AppState>, auth: AuthContext, Json(body): Json<NameBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
+    let clean = safe_ct_name(&body.name)?;
+    if is_apple_engine(&state) {
+        if clean == "default" {
+            return Ok(Json(json!({ "ok": false, "message": "builtin network 'default' cannot be removed" })));
+        }
+        let res = state.workloads.apple.network_delete(&clean).await;
+        state.workloads.invalidate();
+        audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(clean))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
+        };
+    }
     let Some(bin) = docker_bin() else { return Err(ApiError::from_code("docker.unavailable")); };
-    let (rc, out, err) = run_cmd_raw(bin, &["network", "rm", &body.name], 15).await;
-    audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(body.name))]);
+    let (rc, out, err) = run_cmd_raw(bin, &["network", "rm", &clean], 15).await;
+    audit::record(&state.paths, "container_network_changed", &auth.username, &auth.client_id, &[("action", json!("remove")), ("name", json!(clean))]);
     Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
 }
 
@@ -983,6 +1192,73 @@ async fn stack_job(State(state): State<AppState>, _auth: AuthContext, Path(job_i
     Json(jobs.get(&job_id).cloned().unwrap_or_else(|| json!({ "id": job_id, "running": false, "status": "unknown", "log": "" })))
 }
 
+pub(crate) async fn auto_reconcile_removed_container(
+    state: &AppState,
+    ct_name: &str,
+    username: &str,
+    client_id: &str,
+) -> Option<Vec<Value>> {
+    let matching_scripts: Vec<String> = state
+        .config
+        .scripts()
+        .into_iter()
+        .filter(|sc| {
+            sc.apple_container.as_deref() == Some(ct_name)
+                || sc.id == format!("apple-{ct_name}")
+        })
+        .map(|sc| sc.id)
+        .collect();
+    if matching_scripts.is_empty() {
+        return None;
+    }
+
+    let ct_keys = canonical_workload_key(ct_name, Some(ct_name), Some(ct_name));
+    let mut replacement_id: Option<String> = None;
+    let status = state.workloads.full_status(true).await;
+    if let Some(groups) = status.get("groups").and_then(|v| v.as_array()) {
+        'outer: for g in groups {
+            if let Some(svcs) = g.get("services").and_then(|v| v.as_array()) {
+                for s in svcs {
+                    let st = s.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                    let kind = s.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                    if st != "ok" || kind == "container" {
+                        continue;
+                    }
+                    let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let nm = s.get("name").and_then(|v| v.as_str());
+                    let skeys = canonical_workload_key(sid, nm, None);
+                    if skeys.iter().any(|k| ct_keys.contains(k)) {
+                        replacement_id = Some(sid.to_string());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut applied = Vec::new();
+    for old_id in matching_scripts {
+        if let Ok(sum) = state
+            .workloads
+            .persist_reconcile_entry(&old_id, replacement_id.as_deref())
+        {
+            applied.push(sum);
+        }
+    }
+    if applied.is_empty() {
+        return None;
+    }
+    state.workloads.invalidate();
+    audit::record(
+        &state.paths,
+        "service_auto_reconciled",
+        username,
+        client_id,
+        &[("container", json!(ct_name)), ("applied", json!(applied))],
+    );
+    Some(applied)
+}
+
 async fn container_action(State(state): State<AppState>, auth: AuthContext, Path(name): Path<String>, Json(body): Json<CAction>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
     let clean = safe_ct_name(&name)?;
@@ -992,10 +1268,15 @@ async fn container_action(State(state): State<AppState>, auth: AuthContext, Path
             return Err(ApiError::with_param("containers.bad_action", "action", body.action));
         }
         let res = state.workloads.apple.container_action(&clean, act).await;
+        let reconciled = if res.is_ok() && act == "rm" {
+            auto_reconcile_removed_container(&state, &clean, &auth.username, &auth.client_id).await
+        } else {
+            None
+        };
         state.workloads.invalidate();
         audit::record(&state.paths, "container_action", &auth.username, &auth.client_id, &[("action", json!(act)), ("targets", json!(clean))]);
         return match res {
-            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim() }))),
+            Ok(out) => Ok(Json(json!({ "ok": true, "message": out.trim(), "reconciled": reconciled }))),
             Err(err) => Ok(Json(json!({ "ok": false, "message": err }))),
         };
     }
@@ -1004,8 +1285,13 @@ async fn container_action(State(state): State<AppState>, auth: AuthContext, Path
         return Err(ApiError::with_param("containers.bad_action", "action", body.action));
     }
     let (rc, out, err) = run_cmd_raw(bin, &[act, &clean], 30).await;
+    let reconciled = if rc == 0 && act == "rm" {
+        auto_reconcile_removed_container(&state, &clean, &auth.username, &auth.client_id).await
+    } else {
+        None
+    };
     audit::record(&state.paths, "container_action", &auth.username, &auth.client_id, &[("action", json!(act)), ("targets", json!(clean))]);
-    Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim() })))
+    Ok(Json(json!({ "ok": rc == 0, "message": format!("{out}{err}").trim(), "reconciled": reconciled })))
 }
 
 async fn container_update(State(state): State<AppState>, auth: AuthContext, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
@@ -1020,11 +1306,37 @@ async fn container_update(State(state): State<AppState>, auth: AuthContext, Path
     Ok(Json(json!({ "ok": true, "job_id": job_id })))
 }
 
+fn safe_image_ref(raw: &str) -> Result<String, ApiError> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 256
+        || s.starts_with('-')
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/' | b':' | b'@'))
+    {
+        return Err(ApiError::with_param("containers.bad_name", "name", raw));
+    }
+    Ok(s.to_string())
+}
+
 async fn container_exec(State(state): State<AppState>, auth: AuthContext, Path(name): Path<String>, Json(body): Json<ExecBody>) -> Result<Json<Value>, ApiError> {
     if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
     let clean = safe_ct_name(&name)?;
+    let shell = match body.shell.trim() {
+        "/bin/sh" | "/bin/bash" | "/bin/ash" | "/bin/dash" | "/bin/zsh" => body.shell.trim(),
+        _ => "/bin/sh",
+    };
+    if is_apple_engine(&state) {
+        let res = state.workloads.apple.container_exec(&clean, shell, &body.command).await;
+        audit::record(&state.paths, "container_action", &auth.username, &auth.client_id, &[("action", json!("exec")), ("targets", json!(clean))]);
+        return match res {
+            Ok(out) => Ok(Json(json!({ "ok": true, "exit_code": 0, "output": redact_secrets(&out) }))),
+            Err(err) => Ok(Json(json!({ "ok": false, "exit_code": 1, "output": redact_secrets(&err) }))),
+        };
+    }
     let bin = docker_bin().ok_or_else(|| ApiError::from_code("docker.unavailable"))?;
-    let (rc, out, err) = run_cmd_raw(bin, &["exec", &clean, &body.shell, "-c", &body.command], 30).await;
+    let (rc, out, err) = run_cmd_raw(bin, &["exec", &clean, shell, "-c", &body.command], 30).await;
     audit::record(&state.paths, "container_action", &auth.username, &auth.client_id, &[("action", json!("exec")), ("targets", json!(clean))]);
     Ok(Json(json!({ "ok": rc == 0, "exit_code": rc, "output": redact_secrets(&format!("{out}{err}")) })))
 }

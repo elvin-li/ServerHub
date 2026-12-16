@@ -240,22 +240,28 @@ describe('generalized HTTP probe section', () => {
         latency_ms: 4,
         badges: [{ label: 'Role', value: 'secondary' }],
         modules: [
-          { name: 'cloud_ot', state: 'running', enabled: true, uptime_secs: 3720 },
+          { name: 'cloud_ot', state: 'running', enabled: true, uptime_secs: 3720, detail: 'ok' },
           { name: 'ha_mqtt', state: 'disabled', enabled: false },
-          { name: 'ble_mesh', state: 'failed', last_error: 'timeout' },
+          { name: 'ble_mesh', state: 'failed', restarts: 2, last_error: 'timeout' },
         ],
-        toggles: { writable: true, values: { ha_mqtt: false } },
+        toggles: { writable: true, values: { ha_mqtt: false }, labels: { ha_mqtt: 'HA MQTT Bridge' } },
+        actions: [{ id: 'run_all', label: 'Run All', confirm: false }],
       },
     }
     const w = mountDrawer({ service: probed, canManage: true })
     expect(w.find('.probe-badge strong').text()).toBe('secondary')
     const chips = w.findAll('.probe-mod-chip')
     expect(chips[0].classes()).toContain('chip-ok')
+    expect(chips[0].attributes('title')).toContain('ok')
     expect(chips[1].classes()).toContain('chip-muted')
     expect(chips[2].classes()).toContain('chip-warn')
+    expect(chips[2].text()).toContain('↻2')
+    expect(w.find('.probe-toggle-row .mono').text()).toBe('HA MQTT Bridge')
     const sw = w.find('.probe-toggle-row button[role="switch"]')
     await sw.trigger('click')
     expect(w.emitted('probe-toggle')).toEqual([[{ key: 'ha_mqtt', value: true }]])
+    await w.find('.probe-actions button').trigger('click')
+    expect(w.emitted('probe-command')).toEqual([[{ id: 'run_all', label: 'Run All', confirm: false }]])
     w.unmount()
   })
 })

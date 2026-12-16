@@ -3,6 +3,7 @@ use crate::auth::AuthContext;
 use crate::error::ApiError;
 use crate::native::exec::run_cmd_raw;
 use crate::native::macos::collect_system_stats;
+use crate::routes::status::MaintenanceRunner;
 use crate::routes::storage::{collect_physical_disks, collect_volumes};
 use crate::AppState;
 use axum::extract::{Query, State};
@@ -11,6 +12,24 @@ use axum::{Json, Router};
 use chrono::Local;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(600);
+const MACOS_CACHE_TTL: Duration = Duration::from_secs(3600);
+const DEFAULT_GITHUB_REPO: &str = "elvin-li/ServerHub";
+
+#[derive(Default)]
+struct MacosCacheState {
+    checked_at: Option<Instant>,
+    value: Option<Value>,
+    running: bool,
+}
+
+static GITHUB_CACHE: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
+static BREW_UPDATES_CACHE: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
+static MACOS_UPDATES_CACHE: OnceLock<Mutex<MacosCacheState>> = OnceLock::new();
 
 #[derive(Deserialize)]
 pub struct LimitQuery {
@@ -44,7 +63,6 @@ fn default_syslog_limit() -> usize {
 #[derive(Deserialize)]
 pub struct ForceQuery {
     #[serde(default)]
-    #[allow(dead_code)]
     force: bool,
 }
 
@@ -53,7 +71,6 @@ pub struct ApplyUpdateBody {
     #[serde(default)]
     confirm: bool,
     #[serde(default)]
-    #[allow(dead_code)]
     stash: bool,
 }
 
@@ -259,70 +276,485 @@ async fn tools_hardware(_auth: AuthContext) -> Json<Value> {
     }))
 }
 
-async fn tools_updates(State(state): State<AppState>, _auth: AuthContext, Query(_q): Query<ForceQuery>) -> Json<Value> {
-    let (_, outdated_raw, _) = run_cmd_raw("/opt/homebrew/bin/brew", &["outdated", "--json"], 12).await;
-    let parsed: Value = serde_json::from_str(&outdated_raw).unwrap_or_else(|_| json!({ "formulae": [], "casks": [] }));
-    let mut outdated = Vec::new();
-    if let Some(arr) = parsed.get("formulae").and_then(|v| v.as_array()) {
-        for f in arr {
-            if let Some(name) = f.get("name").and_then(|v| v.as_str()) {
-                let installed = f
-                    .get("installed_versions")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let current = f.get("current_version").and_then(|v| v.as_str()).unwrap_or("");
-                outdated.push(json!({ "name": name, "installed": installed, "current": current, "kind": "formula" }));
+fn parse_version(raw: &str) -> Vec<u64> {
+    raw.trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|seg| {
+            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .collect()
+}
+
+fn valid_release_tag(tag: &str) -> bool {
+    let s = tag.trim();
+    if s.is_empty() || s.len() > 64 || s.starts_with('-') {
+        return false;
+    }
+    let body = s.strip_prefix(['v', 'V']).unwrap_or(s);
+    body.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+fn parse_github_repo_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty()
+        || repo.is_empty()
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || !repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+async fn detect_github_repo(root: &Path) -> (String, String) {
+    let root_s = root.to_string_lossy().to_string();
+    for remote in ["github", "origin"] {
+        let (rc, out, _) =
+            run_cmd_raw("/usr/bin/git", &["-C", &root_s, "remote", "get-url", remote], 4).await;
+        if rc == 0 {
+            if let Some(repo) = parse_github_repo_from_url(&out) {
+                return (remote.to_string(), repo);
             }
         }
     }
-    if let Some(arr) = parsed.get("casks").and_then(|v| v.as_array()) {
-        for c in arr {
-            if let Some(name) = c.get("name").and_then(|v| v.as_str()) {
-                let installed = c.get("installed_versions").and_then(|v| v.as_str()).unwrap_or("");
-                let current = c.get("current_version").and_then(|v| v.as_str()).unwrap_or("");
-                outdated.push(json!({ "name": name, "installed": installed, "current": current, "kind": "cask" }));
+    ("origin".to_string(), DEFAULT_GITHUB_REPO.to_string())
+}
+
+fn github_empty(error: &str, repo: &str) -> Value {
+    json!({
+        "ok": false,
+        "current": env!("CARGO_PKG_VERSION"),
+        "latest": "",
+        "tag": "",
+        "html_url": "",
+        "published_at": "",
+        "notes": "",
+        "update_available": false,
+        "error": error,
+        "repo": repo,
+        "source": "release",
+    })
+}
+
+fn release_from_payload(payload: &Value, repo: &str, source: &str) -> Option<Value> {
+    let obj = payload.as_object()?;
+    let tag = obj
+        .get("tag_name")
+        .or_else(|| obj.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| valid_release_tag(s))?
+        .to_string();
+    let raw_html = obj
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let html_url = if raw_html.starts_with("https://github.com/") {
+        raw_html.to_string()
+    } else {
+        format!("https://github.com/{repo}/releases/tag/{tag}")
+    };
+    let notes: String = obj
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(1500)
+        .collect();
+    let current = env!("CARGO_PKG_VERSION");
+    let latest_raw = tag.trim_start_matches(['v', 'V']);
+    let latest = if latest_raw.is_empty() {
+        tag.as_str()
+    } else {
+        latest_raw
+    };
+    let newer = parse_version(latest) > parse_version(current);
+    let published_at: String = obj
+        .get("published_at")
+        .or_else(|| obj.get("created_at"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(40)
+        .collect();
+    Some(json!({
+        "ok": true,
+        "current": current,
+        "latest": latest,
+        "tag": tag,
+        "html_url": html_url,
+        "published_at": published_at,
+        "notes": notes,
+        "update_available": newer,
+        "error": "",
+        "repo": repo,
+        "source": source,
+    }))
+}
+
+async fn github_get_json(url: &str) -> Result<(reqwest::StatusCode, Value), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(url)
+        .header("User-Agent", format!("ServerHub/{}", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let val = resp.json::<Value>().await.unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+async fn fetch_github_release(root: &Path, force: bool) -> (String, Value) {
+    let (remote, repo) = detect_github_repo(root).await;
+    if !force {
+        let cache = GITHUB_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, val)) = guard.as_ref() {
+                if at.elapsed() < UPDATE_CACHE_TTL {
+                    return (remote, val.clone());
+                }
             }
         }
+    }
+    let rel_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let result = match github_get_json(&rel_url).await {
+        Ok((st, payload)) if st.is_success() => {
+            release_from_payload(&payload, &repo, "release")
+                .unwrap_or_else(|| github_empty("unreadable github release", &repo))
+        }
+        Ok((st, _)) if st == reqwest::StatusCode::NOT_FOUND => {
+            let tags_url = format!("https://api.github.com/repos/{repo}/tags?per_page=5");
+            match github_get_json(&tags_url).await {
+                Ok((tst, tval)) if tst.is_success() => {
+                    let first_tag = tval
+                        .as_array()
+                        .and_then(|arr| arr.first())
+                        .and_then(|x| x.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let fake = json!({
+                        "tag_name": first_tag,
+                        "html_url": format!("https://github.com/{repo}/releases/tag/{first_tag}"),
+                        "body": "",
+                    });
+                    release_from_payload(&fake, &repo, "tag")
+                        .unwrap_or_else(|| github_empty("no github releases or tags", &repo))
+                }
+                Ok((tst, _)) => github_empty(&format!("HTTP {tst}"), &repo),
+                Err(e) => github_empty(&e, &repo),
+            }
+        }
+        Ok((st, payload)) => {
+            let msg = payload
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(|m| m.chars().take(180).collect::<String>())
+                .unwrap_or_else(|| format!("HTTP {st}"));
+            github_empty(&msg, &repo)
+        }
+        Err(e) => github_empty(&e, &repo),
+    };
+    if result.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let cache = GITHUB_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), result.clone()));
+        }
+    }
+    (remote, result)
+}
+
+pub fn cached_github_update() -> Value {
+    let Some(cache) = GITHUB_CACHE.get() else {
+        return json!({});
+    };
+    if let Ok(guard) = cache.lock() {
+        if let Some((_, val)) = guard.as_ref() {
+            return val.clone();
+        }
+    }
+    json!({})
+}
+
+fn find_brew_bin() -> Option<&'static str> {
+    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+}
+
+async fn collect_brew_outdated(force: bool) -> Value {
+    if !force {
+        let cache = BREW_UPDATES_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, val)) = guard.as_ref() {
+                if at.elapsed() < UPDATE_CACHE_TTL {
+                    return val.clone();
+                }
+            }
+        }
+    }
+    let Some(brew) = find_brew_bin() else {
+        return json!({ "ok": false, "outdated": [], "count": 0, "raw": "" });
+    };
+    let (rc, out, err) = run_cmd_raw(brew, &["outdated", "--verbose"], 30).await;
+    let all_lines: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let count = all_lines.len();
+    let truncated: Vec<String> = all_lines.into_iter().take(40).collect();
+    let val = json!({
+        "ok": rc == 0,
+        "outdated": truncated,
+        "count": count,
+        "raw": if rc == 0 { String::new() } else { err.chars().take(200).collect() },
+    });
+    if rc == 0 {
+        let cache = BREW_UPDATES_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), val.clone()));
+        }
+    }
+    val
+}
+
+fn parse_softwareupdate_output(rc: i32, out: &str, err: &str) -> Value {
+    let mut lines = Vec::new();
+    for raw in format!("{out}\n{err}").lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('*')
+            || trimmed.starts_with("Title:")
+            || trimmed.contains("No new software available")
+        {
+            lines.push(trimmed.to_string());
+        }
+    }
+    let has_updates = lines.iter().any(|l| l.starts_with('*') || l.starts_with("Title:"));
+    let raw_str = if lines.is_empty() {
+        format!("{out}\n{err}").trim().chars().take(600).collect()
+    } else {
+        String::new()
+    };
+    json!({
+        "ok": rc == 0,
+        "checking": false,
+        "lines": lines,
+        "raw": raw_str,
+        "has_updates": has_updates,
+    })
+}
+
+async fn collect_macos_updates(force: bool) -> Value {
+    if !Path::new("/usr/sbin/softwareupdate").is_file() {
+        return json!({ "ok": true, "checking": false, "lines": [], "raw": "", "has_updates": false });
+    }
+    let cache = MACOS_UPDATES_CACHE.get_or_init(|| Mutex::new(MacosCacheState::default()));
+    let should_spawn = {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !force {
+            if let (Some(at), Some(val)) = (guard.checked_at, guard.value.as_ref()) {
+                if at.elapsed() < MACOS_CACHE_TTL {
+                    return val.clone();
+                }
+            }
+        }
+        if guard.running {
+            false
+        } else {
+            guard.running = true;
+            true
+        }
+    };
+    if should_spawn {
+        tokio::spawn(async move {
+            let (rc, out, err) = run_cmd_raw("/usr/sbin/softwareupdate", &["-l"], 150).await;
+            let parsed = parse_softwareupdate_output(rc, &out, &err);
+            let cache = MACOS_UPDATES_CACHE.get_or_init(|| Mutex::new(MacosCacheState::default()));
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.checked_at = Some(Instant::now());
+            guard.value = Some(parsed);
+            guard.running = false;
+        });
+    }
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.running {
+            if let Some(val) = guard.value.as_ref() {
+                return val.clone();
+            }
+            break;
+        }
+    }
+    json!({
+        "ok": false,
+        "checking": true,
+        "lines": [],
+        "raw": "checking",
+        "has_updates": false,
+    })
+}
+
+async fn git_checkout_dirty(root: &Path) -> (bool, bool) {
+    if !root.join(".git").is_dir() {
+        return (false, false);
+    }
+    let root_s = root.to_string_lossy().to_string();
+    let (rc, out, err) = run_cmd_raw("/usr/bin/git", &["-C", &root_s, "status", "--porcelain"], 8).await;
+    let dirty = rc != 0 || !out.trim().is_empty() || !err.trim().is_empty();
+    (true, dirty)
+}
+
+async fn tools_updates(
+    State(state): State<AppState>,
+    _auth: AuthContext,
+    Query(q): Query<ForceQuery>,
+) -> Json<Value> {
+    let root = &state.paths.runtime_root;
+    let ((_, mut github), brew, macos, (is_git, dirty)) = tokio::join!(
+        fetch_github_release(root, q.force),
+        collect_brew_outdated(q.force),
+        collect_macos_updates(q.force),
+        git_checkout_dirty(root),
+    );
+    if let Some(obj) = github.as_object_mut() {
+        let avail = obj.get("ok").and_then(|v| v.as_bool()) == Some(true)
+            && obj.get("update_available").and_then(|v| v.as_bool()) == Some(true)
+            && is_git;
+        obj.insert("git".to_string(), json!(is_git));
+        obj.insert("dirty".to_string(), json!(dirty));
+        obj.insert("can_apply".to_string(), json!(avail));
     }
     let ver = env!("CARGO_PKG_VERSION");
     Json(json!({
-        "github": {
-            "current": ver,
-            "ok": true,
-            "latest": ver,
-            "update_available": false,
-            "dirty": false,
-            "notes": "",
-            "html_url": "",
-            "error": Value::Null,
-        },
-        "brew": {
-            "count": outdated.len(),
-            "outdated": outdated,
-        },
-        "macos": {
-            "checking": false,
-            "ok": true,
-            "lines": [],
-            "raw": "",
-        },
+        "github": github,
+        "brew": brew,
+        "macos": macos,
         "hint": "",
         "version": ver,
         "runtime_root": state.paths.runtime_root.to_string_lossy(),
     }))
 }
 
-async fn tools_apply_update(State(state): State<AppState>, auth: AuthContext, Json(body): Json<ApplyUpdateBody>) -> Result<Json<Value>, ApiError> {
-    if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
-    if !body.confirm { return Err(ApiError::from_code("tools.confirm_required")); }
-    let job_id = format!("upd-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    {
-        let mut jobs = state.stack_jobs.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.insert(job_id.clone(), json!({ "id": job_id, "running": false, "status": "done", "log": "Running native serverhub-rs release binary" }));
+async fn tools_apply_update(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<ApplyUpdateBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
     }
-    Ok(Json(json!({ "ok": true, "job_id": job_id, "message": "Running native serverhub-rs release binary" })))
+    if !body.confirm {
+        return Err(ApiError::from_code("tools.confirm_required"));
+    }
+    let root = &state.paths.runtime_root;
+    if !root.join(".git").is_dir() {
+        return Err(ApiError::from_code("tools.not_a_git_checkout"));
+    }
+    let (remote, gh) = fetch_github_release(root, true).await;
+    if gh.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let err = gh.get("error").and_then(|v| v.as_str()).unwrap_or("github");
+        return Err(ApiError::with_param("tools.github_unreachable", "error", err));
+    }
+    let tag = gh
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let update_available = gh
+        .get("update_available")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !update_available || !valid_release_tag(&tag) {
+        return Err(ApiError::from_code("tools.no_update"));
+    }
+    let (_, dirty) = git_checkout_dirty(root).await;
+    if dirty && !body.stash {
+        return Err(ApiError::from_code("tools.dirty_tree"));
+    }
+    let stash_step = if dirty && body.stash {
+        "/usr/bin/git stash push -u -m serverhub-pre-update && "
+    } else {
+        ""
+    };
+    let q_root = shell_quote(&root.to_string_lossy());
+    let q_remote = shell_quote(&remote);
+    let q_tag = shell_quote(&tag);
+    let cmd = format!(
+        "set -euo pipefail; cd {q_root}; \
+         {stash_step}\
+         /usr/bin/git fetch --tags {q_remote}; \
+         /usr/bin/git merge --ff-only {q_tag}; \
+         export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; \
+         if [ -f rust/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then cargo build --release --manifest-path rust/Cargo.toml; fi; \
+         if [ -f rust/target/release/serverhub-rs ]; then xattr -c rust/target/release/serverhub-rs 2>/dev/null || true; codesign --force --sign - rust/target/release/serverhub-rs 2>/dev/null || true; fi; \
+         if [ -d /Applications/ServerHub.app ] && [ -x macos/build_app.sh ]; then ./macos/build_app.sh /Applications/ServerHub.app; fi; \
+         uid=\"$(id -u)\"; \
+         for lbl in com.elvin.serverhub local.serverhub.panel local.serverhub; do \
+           if launchctl print \"gui/${{uid}}/${{lbl}}\" >/dev/null 2>&1; then \
+             nohup /bin/sh -c \"sleep 2; launchctl kickstart -k \\\"gui/${{uid}}/${{lbl}}\\\"\" >/dev/null 2>&1 & \
+           fi; \
+         done"
+    );
+    MaintenanceRunner::spawn_job(
+        Arc::clone(&state.maintenance),
+        "panel-update".to_string(),
+        cmd,
+        900,
+        state.config.maintenance_env(),
+    )?;
+    if let Some(cache) = GITHUB_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+    audit::record(
+        &state.paths,
+        "panel_update",
+        &auth.username,
+        &auth.client_id,
+        &[("tag", json!(tag)), ("stashed", json!(dirty && body.stash))],
+    );
+    let latest = gh.get("latest").cloned().unwrap_or(json!(""));
+    Ok(Json(json!({
+        "ok": true,
+        "job_id": "panel-update",
+        "tag": tag,
+        "latest": latest,
+        "stashed": dirty && body.stash,
+        "message": format!("Updating to {tag}"),
+    })))
 }
 
 async fn tools_brew_upgrade(
@@ -330,30 +762,30 @@ async fn tools_brew_upgrade(
     auth: AuthContext,
     Json(body): Json<BrewUpgradeBody>,
 ) -> Result<Json<Value>, ApiError> {
-    if !auth.is_admin { return Err(ApiError::from_code("auth.admin_required")); }
-    if !body.confirm { return Err(ApiError::from_code("tools.confirm_required")); }
-    let job_id = format!("brew-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let jid_bg = job_id.clone();
-    let st_bg = state.clone();
-    {
-        let mut jobs = state.stack_jobs.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.insert(job_id.clone(), json!({ "id": job_id, "running": true, "status": "running", "log": "" }));
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
     }
-    tokio::spawn(async move {
-        let (rc, out, err) = run_cmd_raw("/opt/homebrew/bin/brew", &["upgrade"], 180).await;
-        let mut jobs = st_bg.stack_jobs.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.insert(
-            jid_bg.clone(),
-            json!({
-                "id": jid_bg,
-                "running": false,
-                "status": if rc == 0 { "done" } else { "error" },
-                "log": format!("{out}{err}"),
-            }),
-        );
-    });
+    if !body.confirm {
+        return Err(ApiError::from_code("tools.confirm_required"));
+    }
+    let Some(brew) = find_brew_bin() else {
+        return Err(ApiError::from_code("tools.brew_busy"));
+    };
+    let cmd = format!("{} upgrade --quiet", shell_quote(brew));
+    MaintenanceRunner::spawn_job(
+        Arc::clone(&state.maintenance),
+        "brew-upgrade".to_string(),
+        cmd,
+        1800,
+        state.config.maintenance_env(),
+    )?;
+    if let Some(cache) = BREW_UPDATES_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
     audit::record(&state.paths, "brew_upgrade", &auth.username, &auth.client_id, &[]);
-    Ok(Json(json!({ "ok": true, "job_id": job_id })))
+    Ok(Json(json!({ "ok": true, "job_id": "brew-upgrade" })))
 }
 
 async fn tools_about(State(state): State<AppState>, _auth: AuthContext) -> Json<Value> {
@@ -370,7 +802,7 @@ async fn tools_about(State(state): State<AppState>, _auth: AuthContext) -> Json<
         "tagline": "macOS Home Server Workbench & Service Panel",
         "credits": [],
         "links": [],
-        "github": "",
+        "github": cached_github_update(),
         "system": sys,
     }))
 }

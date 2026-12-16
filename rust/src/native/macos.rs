@@ -55,8 +55,37 @@ pub struct MemoryBreakdown {
     pub phys_unused_gb: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessTaskStats {
+    pub rss_bytes: u64,
+    pub cpu_ns: u64,
+    pub threads: u32,
+}
+
 #[cfg(target_os = "macos")]
-pub fn process_rss_bytes(pid: i32) -> Option<u64> {
+fn mach_timebase_ratio() -> (u64, u64) {
+    static TIMEBASE: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        #[repr(C)]
+        #[derive(Default)]
+        struct MachTimebaseInfo {
+            numer: u32,
+            denom: u32,
+        }
+        extern "C" {
+            fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
+        }
+        let mut tb = MachTimebaseInfo::default();
+        if unsafe { mach_timebase_info(&mut tb) } == 0 && tb.denom > 0 && tb.numer > 0 {
+            (u64::from(tb.numer), u64::from(tb.denom))
+        } else {
+            (1, 1)
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_task_stats(pid: i32) -> Option<ProcessTaskStats> {
     if pid <= 0 {
         return None;
     }
@@ -104,25 +133,66 @@ pub fn process_rss_bytes(pid: i32) -> Option<u64> {
         )
     };
     if ret == expected {
-        Some(info.pti_resident_size)
+        let (numer, denom) = mach_timebase_ratio();
+        let ticks = info.pti_total_user.saturating_add(info.pti_total_system);
+        let cpu_ns = ((u128::from(ticks) * u128::from(numer)) / u128::from(denom.max(1))) as u64;
+        Some(ProcessTaskStats {
+            rss_bytes: info.pti_resident_size,
+            cpu_ns,
+            threads: info.pti_threadnum.max(0) as u32,
+        })
     } else {
         None
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub fn process_rss_bytes(pid: i32) -> Option<u64> {
+    process_task_stats(pid).map(|s| s.rss_bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_task_stats(pid: i32) -> Option<ProcessTaskStats> {
     if pid <= 0 {
         return None;
     }
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut rss_bytes = None;
+    let mut threads = 0u32;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("VmRSS:") {
-            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
-            return Some(kb * 1024);
+            if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                rss_bytes = Some(kb * 1024);
+            }
+        } else if let Some(rest) = line.strip_prefix("Threads:") {
+            if let Some(t) = rest.split_whitespace().next().and_then(|v| v.parse::<u32>().ok()) {
+                threads = t;
+            }
         }
     }
-    None
+    let rss = rss_bytes?;
+    let mut cpu_ns = 0u64;
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if let Some(end_comm) = stat.rfind(')') {
+            let tail: Vec<&str> = stat[end_comm + 1..].split_whitespace().collect();
+            if tail.len() >= 13 {
+                let utime = tail[11].parse::<u64>().unwrap_or(0);
+                let stime = tail[12].parse::<u64>().unwrap_or(0);
+                let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+                cpu_ns = utime.saturating_add(stime).saturating_mul(1_000_000_000) / hz;
+            }
+        }
+    }
+    Some(ProcessTaskStats {
+        rss_bytes: rss,
+        cpu_ns,
+        threads,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_rss_bytes(pid: i32) -> Option<u64> {
+    process_task_stats(pid).map(|s| s.rss_bytes)
 }
 
 #[cfg(target_os = "macos")]

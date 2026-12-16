@@ -666,14 +666,77 @@ pub fn local_client_authorized(method: &str, path: &str) -> bool {
             | ("GET", "/api/status")
             | ("GET", "/api/maintenance")
             | ("GET", "/api/launcher")
+            | ("GET", "/api/containers")
+            | ("GET", "/api/images")
+            | ("GET", "/api/volumes")
+            | ("GET", "/api/networks")
+            | ("GET", "/api/docker/df")
+            | ("GET", "/api/containers/apple/system")
+            | ("GET", "/api/ollama/status")
+            | ("GET", "/api/ollama/pull/log")
             | ("POST", "/api/action")
+            | ("POST", "/api/services/reconcile")
+            | ("POST", "/api/containers/run")
             | ("POST", "/api/containers/all")
+            | ("POST", "/api/containers/apple/system")
+            | ("POST", "/api/images/pull")
+            | ("POST", "/api/images/remove")
+            | ("POST", "/api/volumes/create")
+            | ("POST", "/api/volumes/remove")
+            | ("POST", "/api/networks/create")
+            | ("POST", "/api/networks/remove")
+            | ("POST", "/api/prune")
+            | ("POST", "/api/ollama/service")
+            | ("POST", "/api/ollama/models/switch")
+            | ("POST", "/api/ollama/models/unload")
+            | ("POST", "/api/ollama/models/delete")
+            | ("POST", "/api/ollama/pull")
+            | ("POST", "/api/ollama/test")
+            | ("POST", "/api/ollama/chat")
     ) {
         return true;
     }
     let parts: Vec<&str> = norm.trim_start_matches('/').split('/').collect();
-    (m == "GET" && parts.len() == 4 && parts[0] == "api" && parts[1] == "maintenance" && !parts[2].is_empty() && parts[3] == "log")
-        || (m == "POST" && parts.len() == 4 && parts[0] == "api" && parts[1] == "services" && !parts[2].is_empty() && parts[3] == "probe-action")
+    if m == "GET" && parts.len() == 4 && parts[0] == "api" && parts[1] == "maintenance" && !parts[2].is_empty() && parts[3] == "log" {
+        return true;
+    }
+    if m == "GET" && parts.len() == 4 && parts[0] == "api" && parts[1] == "containers" && !parts[2].is_empty() && parts[3] == "inspect" {
+        return true;
+    }
+    if m == "GET"
+        && parts.len() == 5
+        && parts[0] == "api"
+        && parts[1] == "containers"
+        && parts[2] == "apple"
+        && matches!(parts[3], "inventory" | "logs")
+        && !parts[4].is_empty()
+    {
+        return true;
+    }
+    if m == "POST"
+        && parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "containers"
+        && !parts[2].is_empty()
+        && matches!(parts[3], "action" | "exec")
+    {
+        return true;
+    }
+    if m == "PUT"
+        && parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "services"
+        && !parts[2].is_empty()
+        && parts[3] == "policy"
+    {
+        return true;
+    }
+    m == "POST"
+        && parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "services"
+        && !parts[2].is_empty()
+        && matches!(parts[3], "probe-action" | "hide")
 }
 
 pub fn member_request_authorized(method: &str, path: &str, resources: &[String]) -> bool {

@@ -17,6 +17,8 @@ vi.mock('../lib/poll', () => ({
 }))
 vi.mock('../api/client', () => ({
   getOllamaStatus: vi.fn(),
+  controlOllamaService: vi.fn(),
+  switchOllamaModel: vi.fn(),
   startOllamaPull: vi.fn(),
   getOllamaPullLog: vi.fn(),
   deleteOllamaModel: vi.fn(),

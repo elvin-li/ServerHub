@@ -78,12 +78,17 @@ impl AppleContainerClient {
 
     /// Runs `container <args...> --format json` and parses stdout only.
     pub async fn read_json(&self, args: &[&str], timeout_secs: u64) -> Option<Value> {
-        let bin = self.paths.container_bin()?;
         let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 2);
         full_args.extend_from_slice(args);
         full_args.extend_from_slice(&["--format", "json"]);
+        self.run_json_direct(&full_args, timeout_secs).await
+    }
+
+    /// Runs `container <args...>` directly and parses JSON stdout.
+    pub async fn run_json_direct(&self, args: &[&str], timeout_secs: u64) -> Option<Value> {
+        let bin = self.paths.container_bin()?;
         let mut cmd = Command::new(&bin);
-        cmd.args(&full_args)
+        cmd.args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
@@ -122,8 +127,47 @@ impl AppleContainerClient {
         self.read_json(&["system", "df"], 10).await
     }
 
+    pub async fn system_status(&self) -> Option<Value> {
+        self.read_json(&["system", "status"], 8).await
+    }
+
+    pub async fn builder_status(&self) -> Value {
+        match self.run(&["builder", "status"], 8).await {
+            Ok(raw) => {
+                let trimmed = raw.trim().to_string();
+                let low = trimmed.to_ascii_lowercase();
+                let running = !low.contains("not running") && !low.contains("stopped");
+                json!({ "running": running, "raw": trimmed })
+            }
+            Err(err) => json!({ "running": false, "raw": err.trim().to_string() }),
+        }
+    }
+
+    pub async fn system_action(&self, action: &str) -> Result<String, String> {
+        let res = match action {
+            "start" => self.run(&["system", "start"], 45).await,
+            "stop" => self.run(&["system", "stop"], 30).await,
+            other => Err(format!("Unsupported system action: {other}")),
+        };
+        self.invalidate();
+        res
+    }
+
+    pub async fn builder_action(&self, action: &str) -> Result<String, String> {
+        let res = match action {
+            "start" => self.run(&["builder", "start"], 60).await,
+            "stop" => self.run(&["builder", "stop"], 30).await,
+            "delete" | "rm" => self.run(&["builder", "delete"], 30).await,
+            other => Err(format!("Unsupported builder action: {other}")),
+        };
+        self.invalidate();
+        res
+    }
+
     pub async fn inspect(&self, name: &str) -> Option<Value> {
-        self.read_json(&["inspect", name], 10).await
+        let mut val = self.run_json_direct(&["inspect", name], 10).await?;
+        sanitize_inspect_value(&mut val);
+        Some(val)
     }
 
     pub async fn inventory(&self, kind: &str, force: bool) -> Option<Vec<Value>> {
@@ -177,6 +221,51 @@ impl AppleContainerClient {
                     .iter()
                     .filter_map(|n| n.get("ipv4Address").cloned())
                     .collect();
+                let gateway = nets
+                    .first()
+                    .and_then(|n| n.get("ipv4Gateway"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let mounts: Vec<Value> = cfg
+                    .and_then(|c| c.get("mounts"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                let src = m.get("source").and_then(|v| v.as_str())?;
+                                let dst = m.get("destination").and_then(|v| v.as_str())?;
+                                Some(json!({ "source": src, "destination": dst }))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let published_ports: Vec<String> = cfg
+                    .and_then(|c| c.get("publishedPorts"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                if let Some(s) = p.as_str() {
+                                    return Some(s.to_string());
+                                }
+                                let host = p.get("hostPort").and_then(|v| v.as_u64())?;
+                                let ct_port = p.get("containerPort").and_then(|v| v.as_u64())?;
+                                let proto = p.get("proto").and_then(|v| v.as_str()).unwrap_or("tcp");
+                                Some(format!("{host}:{ct_port}/{proto}"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let arch = cfg
+                    .and_then(|c| c.get("platform"))
+                    .and_then(|p| p.get("architecture"))
+                    .and_then(|v| v.as_str());
+                let os = cfg
+                    .and_then(|c| c.get("platform"))
+                    .and_then(|p| p.get("os"))
+                    .and_then(|v| v.as_str());
+                let created_at = cfg.and_then(|c| c.get("creationDate")).and_then(|v| v.as_str());
+                let started_at = status.and_then(|s| s.get("startedDate")).and_then(|v| v.as_str());
                 parsed.push(json!({
                     "name": id,
                     "image": image_ref,
@@ -185,28 +274,87 @@ impl AppleContainerClient {
                     "memory": resources.and_then(|r| r.get("memoryInBytes")).and_then(|v| v.as_u64()),
                     "networks": net_names,
                     "addresses": addrs,
+                    "gateway": gateway,
+                    "mounts": mounts,
+                    "published_ports": published_ports,
+                    "arch": arch,
+                    "os": os,
+                    "created_at": created_at,
+                    "started_at": started_at,
+                }));
+            } else if kind == "image" {
+                let name = cfg
+                    .and_then(|c| c.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(id);
+                let digest = cfg
+                    .and_then(|c| c.get("descriptor"))
+                    .and_then(|d| d.get("digest"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let created_at = cfg
+                    .and_then(|c| c.get("creationDate"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let size_bytes = row
+                    .get("variants")
+                    .and_then(|v| v.as_array())
+                    .and_then(|vars| {
+                        vars.iter()
+                            .find(|v| {
+                                v.pointer("/config/architecture").and_then(|a| a.as_str())
+                                    == Some("arm64")
+                            })
+                            .or_else(|| vars.first())
+                            .and_then(|v| v.get("size"))
+                            .and_then(|s| s.as_u64())
+                    });
+                parsed.push(json!({
+                    "name": name,
+                    "detail": digest,
+                    "digest": digest,
+                    "created_at": created_at,
+                    "size_bytes": size_bytes,
+                }));
+            } else if kind == "network" {
+                let name = cfg
+                    .and_then(|c| c.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(id);
+                let subnet = status
+                    .and_then(|s| s.get("ipv4Subnet"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let gateway = status
+                    .and_then(|s| s.get("ipv4Gateway"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let mode = cfg
+                    .and_then(|c| c.get("mode"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let builtin = cfg
+                    .and_then(|c| c.get("labels"))
+                    .and_then(|l| l.get("com.apple.container.resource.role"))
+                    .and_then(|v| v.as_str())
+                    == Some("builtin");
+                parsed.push(json!({
+                    "name": name,
+                    "detail": subnet,
+                    "subnet": subnet,
+                    "gateway": gateway,
+                    "mode": mode,
+                    "builtin": builtin,
                 }));
             } else {
                 let name = cfg
                     .and_then(|c| c.get("name"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(id);
-                let detail = match kind {
-                    "image" => cfg
-                        .and_then(|c| c.get("descriptor"))
-                        .and_then(|d| d.get("digest"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    "volume" => cfg
-                        .and_then(|c| c.get("driver"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    "network" => status
-                        .and_then(|s| s.get("ipv4Subnet"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
-                };
+                let detail = cfg
+                    .and_then(|c| c.get("driver"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 parsed.push(json!({
                     "name": name,
                     "detail": detail,
@@ -231,11 +379,24 @@ impl AppleContainerClient {
                 if let Some(srow) = stats_by_id.get(cname.as_str()) {
                     if let Some(cpu_u) = srow.get("cpuUtilization").and_then(|v| v.as_f64()) {
                         if cpu_u.is_finite() {
-                            obj.insert("cpu_pct".to_string(), json!(format!("{:.1}%", cpu_u * 100.0)));
+                            let pct = (cpu_u * 1000.0).round() / 10.0;
+                            obj.insert("cpu_pct".to_string(), json!(format!("{pct:.1}%")));
+                            obj.insert("cpu_pct_num".to_string(), json!(pct));
                         }
                     }
                     if let Some(mem_used) = srow.get("memoryUsageBytes").and_then(|v| v.as_u64()) {
                         obj.insert("memory_used".to_string(), json!(mem_used));
+                    }
+                    for (src_k, dst_k) in [
+                        ("networkRxBytes", "network_rx"),
+                        ("networkTxBytes", "network_tx"),
+                        ("blockReadBytes", "block_read"),
+                        ("blockWriteBytes", "block_write"),
+                        ("numProcesses", "num_processes"),
+                    ] {
+                        if let Some(v) = srow.get(src_k).cloned() {
+                            obj.insert(dst_k.to_string(), v);
+                        }
                     }
                 }
             }
@@ -267,9 +428,114 @@ impl AppleContainerClient {
         res
     }
 
+    pub async fn image_pull(&self, image: &str) -> Result<String, String> {
+        let res = self.run(&["image", "pull", image], 600).await;
+        self.invalidate();
+        res
+    }
+
+    pub async fn image_delete(&self, image: &str, force: bool) -> Result<String, String> {
+        let res = if force {
+            self.run(&["image", "delete", "-f", image], 30).await
+        } else {
+            self.run(&["image", "delete", image], 30).await
+        };
+        self.invalidate();
+        res
+    }
+
+    pub async fn volume_create(&self, name: &str, size: Option<&str>) -> Result<String, String> {
+        let res = match size.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sz) => self.run(&["volume", "create", "-s", sz, name], 20).await,
+            None => self.run(&["volume", "create", name], 20).await,
+        };
+        self.invalidate();
+        res
+    }
+
+    pub async fn volume_delete(&self, name: &str) -> Result<String, String> {
+        let res = self.run(&["volume", "delete", name], 20).await;
+        self.invalidate();
+        res
+    }
+
+    pub async fn network_create(
+        &self,
+        name: &str,
+        subnet: Option<&str>,
+        internal: bool,
+    ) -> Result<String, String> {
+        let mut args: Vec<&str> = vec!["network", "create"];
+        if internal {
+            args.push("--internal");
+        }
+        if let Some(sub) = subnet.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--subnet");
+            args.push(sub);
+        }
+        args.push(name);
+        let res = self.run(&args, 20).await;
+        self.invalidate();
+        res
+    }
+
+    pub async fn network_delete(&self, name: &str) -> Result<String, String> {
+        let res = self.run(&["network", "delete", name], 20).await;
+        self.invalidate();
+        res
+    }
+
+    pub async fn container_exec(&self, name: &str, shell: &str, command: &str) -> Result<String, String> {
+        self.run(&["exec", name, shell, "-c", command], 45).await
+    }
+
+    pub async fn container_run(&self, args: &[String]) -> Result<String, String> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let res = self.run(&refs, 120).await;
+        self.invalidate();
+        res
+    }
+
     pub async fn container_logs(&self, name: &str, tail: usize) -> Result<String, String> {
         let n = tail.clamp(10, 400).to_string();
         self.run(&["logs", "-n", &n, name], 10).await
+    }
+}
+
+pub fn sanitize_inspect_value(val: &mut Value) {
+    let items: Vec<&mut Value> = match val {
+        Value::Array(arr) => arr.iter_mut().collect(),
+        other => vec![other],
+    };
+    for item in items {
+        let Some(env) = item
+            .pointer_mut("/configuration/initProcess/environment")
+            .and_then(|v| v.as_array_mut())
+        else {
+            continue;
+        };
+        for entry in env.iter_mut() {
+            let Some(raw) = entry.as_str() else {
+                continue;
+            };
+            if let Some((k, v)) = raw.split_once('=') {
+                let up = k.to_ascii_uppercase();
+                if ["PASS", "SECRET", "KEY", "TOKEN", "CREDENTIAL", "AUTH", "DSN", "COOKIE", "JWT"]
+                    .iter()
+                    .any(|pat| up.contains(pat))
+                {
+                    *entry = Value::String(format!("{k}=***"));
+                } else if let Some(scheme_pos) = v.find("://") {
+                    let after_scheme = &v[scheme_pos + 3..];
+                    let host_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+                    if let Some(at_pos) = after_scheme[..host_end].rfind('@') {
+                        let scheme = &v[..scheme_pos + 3];
+                        let tail = &after_scheme[at_pos + 1..];
+                        *entry = Value::String(format!("{k}={scheme}***@{tail}"));
+                    }
+                }
+            }
+        }
     }
 }
 

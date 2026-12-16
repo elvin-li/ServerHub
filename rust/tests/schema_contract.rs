@@ -211,6 +211,38 @@ async fn core_dashboard_storage_sensors_and_status_contracts() {
     assert!(host["ncpu"].is_number());
     assert!(host["mem_total_gb"].is_number());
 
+    let (upd_code, upd, _) = get_json(&app, "/api/tools/updates", &admin_cookie).await;
+    assert_eq!(upd_code, StatusCode::OK);
+    assert!(upd["github"]["current"].is_string());
+    assert!(upd["github"]["ok"].is_boolean());
+    assert!(upd["github"]["update_available"].is_boolean());
+    assert!(upd["github"]["git"].is_boolean());
+    assert!(upd["github"]["dirty"].is_boolean());
+    assert!(upd["brew"]["count"].is_number());
+    assert!(upd["brew"]["outdated"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().all(|v| v.is_string())));
+    assert!(upd["macos"]["checking"].is_boolean());
+    assert!(upd["macos"]["lines"].is_array());
+    assert!(upd["macos"]["raw"].is_string());
+
+    let (apply_code, apply_val, _) = post_json(
+        &app,
+        "/api/tools/updates/apply",
+        &admin_cookie,
+        json!({ "confirm": false }),
+    )
+    .await;
+    assert_eq!(apply_code, StatusCode::BAD_REQUEST);
+    assert_eq!(apply_val["detail"]["code"], json!("tools.confirm_required"));
+
+    let (mlog_code, mlog, _) = get_json(&app, "/api/maintenance/panel-update/log", &admin_cookie).await;
+    assert_eq!(mlog_code, StatusCode::OK);
+    assert_eq!(mlog["id"], json!("panel-update"));
+    assert!(mlog["status"].is_string());
+    assert!(mlog["running"].is_boolean());
+    assert!(mlog["log"].is_string());
+
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -479,7 +511,9 @@ async fn probe_action_maps_toggle_key_value_envelope() {
             read_path: Some("features".to_string()),
             write_url: Some(format!("http://{addr}/toggle")),
             method: Some("POST".to_string()),
+            ..Default::default()
         }),
+        ..Default::default()
     };
     let client = reqwest::Client::new();
     let out = execute_probe_action(

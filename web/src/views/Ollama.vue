@@ -35,13 +35,33 @@
           {{ t('ollama.url_rejected', { url: finiteText(recGet(data, 'url')) }) }}
         </div>
         <div class="svc-grid">
+          <div v-if="recGet(data, 'runtime')">
+            <div class="meta">{{ t('ollama.runtime_label') }}</div>
+            <div class="mono">{{ finiteText(recGet(data, 'runtime')).toUpperCase() }}</div>
+          </div>
+          <div v-if="recGet(data, 'active_model')">
+            <div class="meta">{{ t('ollama.active_model') }}</div>
+            <div class="mono">{{ finiteText(recGet(data, 'active_model')) }}</div>
+          </div>
           <div>
             <div class="meta">{{ t('ollama.service_label') }}</div>
             <div class="mono">{{ finiteText(recGet(recGet(data, 'service'), 'label')) }}</div>
           </div>
-          <div>
+          <div v-if="recGet(data, 'version')">
             <div class="meta">{{ t('ollama.version') }}</div>
             <div class="mono">{{ finiteText(recGet(data, 'version')) }}</div>
+          </div>
+          <div v-if="recGet(recGet(data, 'service'), 'rss_bytes')">
+            <div class="meta">{{ t('ollama.service_rss') }}</div>
+            <div class="mono">{{ fmtSize(recGet(recGet(data, 'service'), 'rss_bytes')) }}</div>
+          </div>
+          <div v-if="recGet(data, 'disk_total_bytes')">
+            <div class="meta">{{ t('ollama.disk_total') }}</div>
+            <div class="mono">{{ fmtSize(recGet(data, 'disk_total_bytes')) }}</div>
+          </div>
+          <div v-if="recGet(data, 'models_dir')">
+            <div class="meta">{{ t('ollama.models_dir') }}</div>
+            <div class="mono">{{ finiteText(recGet(data, 'models_dir')) }}</div>
           </div>
           <div>
             <div class="meta">{{ t('ollama.api') }}</div>
@@ -123,7 +143,7 @@
           <!-- role=status: the count is the 10s poll's (and a finished
                pull/delete's) only summary and changed silently for a screen
                reader — same treatment as the VMs and Health header counts. -->
-          <span v-if="asArray(models).length" class="meta" role="status">{{ t('ollama.models_count', { n: finiteN(asArray(models).length) }) }}</span>
+          <span v-if="asArray(models).length" class="meta" role="status">{{ t('ollama.models_count', { n: finiteN(asArray(models).length) }) }}<template v-if="recGet(data, 'disk_total_bytes')"> · {{ fmtSize(recGet(data, 'disk_total_bytes')) }}</template></span>
         </div>
         <div class="table-wrap">
           <table class="dense fit-m">
@@ -141,7 +161,12 @@
             <tbody>
               <tr v-for="m in asArray(models)" :key="finiteText(recGet(m, 'name'))">
                 <td class="mono">
-                  {{ finiteText(recGet(m, 'name')) }}
+                  <div class="model-name-row">
+                    <span>{{ finiteText(recGet(m, 'name')) }}</span>
+                    <span v-if="recGet(m, 'format')" class="badge cap">{{ finiteText(recGet(m, 'format')).toUpperCase() }}</span>
+                    <span v-if="recGet(m, 'loaded')" class="badge ok">{{ t('ollama.badge_loaded') }}</span>
+                    <span v-else-if="recGet(m, 'active')" class="badge">{{ t('ollama.badge_active') }}</span>
+                  </div>
                   <div class="show-m sub">{{ finiteText(recGet(m, 'family')) }}{{ finiteText(recGet(m, 'parameter_size'), '') ? ' ' + finiteText(recGet(m, 'parameter_size')) : '' }} · {{ finiteText(recGet(m, 'quantization')) }}</div>
                   <div v-if="asArray(recGet(m, 'capabilities')).length" class="show-m sub">{{ asArray(recGet(m, 'capabilities')).map(c => finiteText(c, '')).filter(Boolean).join(', ') }}</div>
                 </td>
@@ -154,7 +179,17 @@
                 </td>
                 <td class="meta col-hide-m">{{ fmtDate(recGet(m, 'modified')) }}</td>
                 <td class="ops">
-                  <button class="tiny danger" @click="openDelete(m)">{{ t('ollama.act_delete') }}</button>
+                  <button
+                    v-if="recGet(m, 'switchable') && (!recGet(m, 'active') || !recGet(data, 'reachable'))"
+                    class="tiny primary"
+                    :disabled="switching || svcBusy"
+                    @click="switchToModel(m)"
+                  >{{ recGet(m, 'active') ? t('ollama.act_activate') : t('ollama.act_switch') }}</button>
+                  <button
+                    class="tiny danger"
+                    :disabled="Boolean(recGet(m, 'active') && recGet(data, 'reachable'))"
+                    @click="openDelete(m)"
+                  >{{ t('ollama.act_delete') }}</button>
                 </td>
               </tr>
               <tr v-if="!asArray(models).length">
@@ -171,17 +206,21 @@
       <div class="card-block" style="margin-bottom:14px">
         <div class="section-head">
           <h2>{{ t('ollama.pull_title') }}</h2>
-          <span class="meta">{{ t('ollama.pull_hint') }}</span>
+          <span class="meta">{{ isMlxRuntime ? t('ollama.pull_hint_mlx') : t('ollama.pull_hint') }}</span>
         </div>
-        <div class="toolbar" style="margin-bottom:8px">
+        <div class="toolbar" style="margin-bottom:8px;flex-wrap:wrap">
           <input
             v-model="pullName"
             type="text"
             class="mono pull-name"
-            :placeholder="t('ollama.pull_ph')"
+            :placeholder="isMlxRuntime ? t('ollama.pull_ph_mlx') : t('ollama.pull_ph')"
             :aria-label="t('ollama.pull_name_label')"
             @keydown.enter="startPull"
           />
+          <label v-if="isMlxRuntime" class="chk" style="font-size:12px">
+            <input type="checkbox" v-model="pullUseMirror" />
+            {{ t('ollama.pull_mirror_hf') }}
+          </label>
           <button class="primary" :disabled="pullBusy || recGet(pullInfo, 'running') || !asTrimmed(pullName)" @click="startPull">
             {{ recGet(pullInfo, 'running') ? t('ollama.pull_running_short') : t('ollama.act_pull') }}
           </button>
@@ -371,6 +410,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import {
   chatOllamaModel,
+  controlOllamaService,
   deleteOllamaModel,
   doAction,
   getOllamaPullLog,
@@ -378,6 +418,7 @@ import {
   getSettings,
   putSettings,
   startOllamaPull,
+  switchOllamaModel,
   testOllamaModel,
   unloadOllamaModel,
 } from '../api/client'
@@ -399,9 +440,11 @@ const loading = ref(false)
 const loadError = ref('')
 
 const svcBusy = ref(false)
+const switching = ref(false)
 const unloading = ref(false)
 
 const pullName = ref('')
+const pullUseMirror = ref(false)
 const pullBusy = ref(false)
 const pullInfo = shallowRef(null)
 
@@ -454,6 +497,7 @@ let pullGeneration = 0
 
 const models = computed(() => asArray(recGet(data.value, 'models')).map((row) => asRecord(row)))
 const resident = computed(() => asArray(recGet(data.value, 'resident')).map((row) => asRecord(row)))
+const isMlxRuntime = computed(() => recGet(data.value, 'runtime') === 'mlx-lm')
 const duplicateLabels = computed(() => {
   const c = asArray(recGet(recGet(data.value, 'service'), 'candidates'))
   return c.length > 1 ? c : []
@@ -658,7 +702,7 @@ function refreshNow() {
   void refresh(true)
 }
 
-// ── service control (existing /api/action channel; target = launchd label) ──
+// ── service control (mlx-lm pair control when MLX runtime, else /api/action) ─
 async function act(action) {
   const label = finiteText(recGet(recGet(data.value, 'service'), 'label'), '')
   if (!label) return
@@ -667,7 +711,9 @@ async function act(action) {
   const generation = pageEpoch
   svcBusy.value = true
   try {
-    const r = asRecord(await doAction(label, action))
+    const r = isMlxRuntime.value
+      ? asRecord(await controlOllamaService(action))
+      : asRecord(await doAction(label, action))
     if (generation !== pageEpoch || !pageAlive) return
     toast(recGet(r, 'ok') ? `✅ ${label} · ${action}` : `❌ ${finiteText(recGet(r, 'message'), '') || action}`)
     if (recGet(r, 'ok')) {
@@ -676,13 +722,36 @@ async function act(action) {
         actionTimer = null
         if (generation !== pageEpoch || !pageAlive) return
         void refresh(true)
-      }, 1200)
+      }, 1500)
     }
   } catch (e) {
     if (generation !== pageEpoch || !pageAlive) return
     toast('❌ ' + finiteText(e.message || e))
   } finally {
     if (pageAlive) svcBusy.value = false
+  }
+}
+
+// ── switch active MLX model ──────────────────────────────────────────────────
+async function switchToModel(m) {
+  const name = finiteText(recGet(m, 'name'), '')
+  if (!name || switching.value) return
+  if (!confirm(t('ollama.confirm_switch', { name }))) return
+  const generation = pageEpoch
+  switching.value = true
+  toast(`⏳ ${t('ollama.switch_running', { name })}`)
+  try {
+    await switchOllamaModel(name, true)
+    if (generation !== pageEpoch || !pageAlive) return
+    toast(`✅ ${t('ollama.switched', { name })}`)
+    testModel.value = name
+    chatModel.value = name
+    await refresh(true)
+  } catch (e) {
+    if (generation !== pageEpoch || !pageAlive) return
+    toast('❌ ' + finiteText(e.message || e))
+  } finally {
+    if (pageAlive) switching.value = false
   }
 }
 
@@ -779,8 +848,9 @@ async function startPull() {
   if (!name || pullBusy.value || pullInfo.value?.running) return
   const generation = pageEpoch
   pullBusy.value = true
+  const mirror = isMlxRuntime.value && pullUseMirror.value ? 'https://hf-mirror.com' : ''
   try {
-    const r = asRecord(await startOllamaPull(name))
+    const r = asRecord(await (mirror ? startOllamaPull(name, mirror) : startOllamaPull(name)))
     if (generation !== pageEpoch || !pageAlive) return
     toast('🚀 ' + t('ollama.pull_started', { name: finiteText(name) }))
     pullName.value = ''

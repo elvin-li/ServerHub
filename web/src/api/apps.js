@@ -126,8 +126,12 @@ export const getPhotosHubLogs = (name) => json(`/api/photoshub/logs/${name}`)
 const OLLAMA_TEST_TIMEOUT = 130000
 export const getOllamaStatus = (force = false) =>
   json(`/api/ollama/status${force ? '?force=true' : ''}`)
-export const startOllamaPull = (model) =>
-  json('/api/ollama/pull', jsonBody('POST', { model }))
+export const controlOllamaService = (action) =>
+  json('/api/ollama/service', jsonBody('POST', { action }), 45000)
+export const switchOllamaModel = (model, start = true) =>
+  json('/api/ollama/models/switch', jsonBody('POST', { model, start }), 45000)
+export const startOllamaPull = (model, mirror = '') =>
+  json('/api/ollama/pull', jsonBody('POST', { model, ...(mirror ? { mirror } : {}) }))
 export const getOllamaPullLog = () => json('/api/ollama/pull/log')
 export const deleteOllamaModel = (model) =>
   json('/api/ollama/models/delete', jsonBody('POST', { model, confirm: true }))

@@ -2,7 +2,8 @@ use crate::audit;
 use crate::auth::{AuthContext, AuthKind};
 use crate::config::valid_service_id;
 use crate::error::ApiError;
-use crate::native::launchd::redact_secrets;
+use crate::native::launchd::{is_self_panel_label, redact_secrets};
+use crate::native::workloads::{effective_monitor_paused, effective_run_policy};
 use crate::probe::execute_probe_action;
 use crate::routes::status::filter_status_for_member;
 use crate::AppState;
@@ -66,10 +67,41 @@ pub struct BulkActionBody {
     action: String,
 }
 
+#[derive(Deserialize)]
+pub struct PolicyBody {
+    #[serde(default)]
+    run_policy: Option<String>,
+    #[serde(default)]
+    keep_alive: Option<bool>,
+    #[serde(default)]
+    run_at_load: Option<bool>,
+    #[serde(default)]
+    monitor_paused: Option<bool>,
+    #[serde(default)]
+    pause_minutes: Option<i64>,
+    #[serde(default)]
+    monitor_note: Option<String>,
+    #[serde(default = "default_true")]
+    apply_now: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ReconcileBody {
+    #[serde(default)]
+    old_id: Option<String>,
+    #[serde(default)]
+    new_id: Option<String>,
+    #[serde(default)]
+    remove_old_container: bool,
+    #[serde(default)]
+    apply_all: bool,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/services", get(services_list))
         .route("/api/services/bulk-action", post(services_bulk_action))
+        .route("/api/services/reconcile", post(services_reconcile))
         .route(
             "/api/services/signatures",
             get(services_list_signatures).put(services_upsert_signature),
@@ -90,6 +122,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/services/{sid}/logs", get(services_logs))
         .route("/api/services/{sid}/logs/stream", get(services_logs_stream))
         .route("/api/services/{sid}/override", put(services_override))
+        .route("/api/services/{sid}/policy", put(services_policy))
         .route("/api/services/{sid}/hide", post(services_hide))
         .route("/api/services/{sid}/adopt", post(services_adopt))
         .route(
@@ -148,7 +181,17 @@ async fn services_detail(
                 m.entry("workdir").or_insert_with(|| json!(wd));
             }
         }
+        if let Some(meta_obj) = m.get("meta").and_then(|v| v.as_object()).cloned() {
+            for k in ["run_at_load", "keep_alive", "disabled", "start_interval"] {
+                if let Some(v) = meta_obj.get(k) {
+                    if !v.is_null() {
+                        m.entry(k).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+        }
         m.insert("override".to_string(), ov);
+        m.insert("rss_history".to_string(), json!(state.workloads.service_telemetry_history(&sid)));
         m.insert("can_adopt".to_string(), json!(auth.is_admin && is_auto));
         m.insert("can_edit_script".to_string(), json!(auth.is_admin && kind == "script"));
         m.insert("can_logs".to_string(), json!(auth.is_admin));
@@ -331,6 +374,290 @@ async fn services_override(
         .cloned()
         .unwrap_or_else(|| json!({}));
     Ok(Json(json!({ "ok": true, "override": ov_now })))
+}
+
+async fn services_reconcile(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<ReconcileBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+
+    let mut targets: Vec<(String, Option<String>, Option<String>, bool)> = Vec::new();
+    if body.apply_all {
+        let status = state.workloads.full_status(true).await;
+        if let Some(items) = status
+            .get("reconcile")
+            .and_then(|v| v.get("items"))
+            .and_then(|v| v.as_array())
+        {
+            for item in items {
+                let Some(oid) = item.get("old_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !valid_service_id(oid) {
+                    continue;
+                }
+                let nid = item
+                    .get("new_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let ct = item
+                    .get("old_container")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let ct_exists = item
+                    .get("container_exists")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                targets.push((oid.to_string(), nid, ct, ct_exists));
+            }
+        }
+    } else {
+        let old_id = body
+            .old_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && valid_service_id(s))
+            .ok_or_else(|| ApiError::from_code("bad_request"))?
+            .to_string();
+        let new_id = body
+            .new_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && valid_service_id(s))
+            .map(str::to_string);
+        if new_id.as_deref() == Some(old_id.as_str()) {
+            return Err(ApiError::from_code("bad_request"));
+        }
+        let ct = state
+            .config
+            .scripts()
+            .into_iter()
+            .find(|s| s.id == old_id)
+            .and_then(|s| s.apple_container)
+            .or_else(|| old_id.strip_prefix("apple.").map(str::to_string));
+        targets.push((old_id, new_id, ct, true));
+    }
+
+    let mut applied = Vec::new();
+    let mut warnings = Vec::new();
+
+    for (old_id, new_id, ct_opt, ct_maybe_exists) in targets {
+        if body.remove_old_container && ct_maybe_exists {
+            if let Some(ct_name) = ct_opt {
+                if let Err(err) = state.workloads.apple.container_action(&ct_name, "rm").await {
+                    warnings.push(format!("{ct_name}: {err}"));
+                }
+            }
+        }
+        let summary = state
+            .workloads
+            .persist_reconcile_entry(&old_id, new_id.as_deref())
+            .map_err(|e| ApiError::with_detail("internal", e))?;
+        applied.push(summary);
+    }
+
+    state.workloads.invalidate();
+    let count = applied.len();
+    audit::record(
+        &state.paths,
+        "service_reconciled",
+        &auth.username,
+        &auth.client_id,
+        &[("count", json!(count)), ("applied", json!(applied))],
+    );
+
+    let runtime_warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+    Ok(Json(json!({
+        "ok": true,
+        "count": count,
+        "applied": applied,
+        "runtime_warning": runtime_warning,
+    })))
+}
+
+async fn services_policy(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(sid): Path<String>,
+    Json(body): Json<PolicyBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_admin {
+        return Err(ApiError::from_code("auth.admin_required"));
+    }
+    if !valid_service_id(&sid) {
+        return Err(ApiError::with_param("services.not_found", "id", sid));
+    }
+    if let Some(ref rp) = body.run_policy {
+        if !matches!(rp.as_str(), "always" | "on_demand" | "disabled") {
+            return Err(ApiError::with_param("services.bad_action", "action", rp.as_str()));
+        }
+    }
+    if is_self_panel_label(&sid) && body.run_policy.as_deref() == Some("disabled") {
+        return Err(ApiError::from_code("services.self_protected"));
+    }
+
+    let launchd_jobs = state.workloads.launchd.list_jobs(false).await;
+    let has_plist = launchd_jobs
+        .get(&sid)
+        .and_then(|j| j.plist_path.as_ref())
+        .is_some();
+
+    let mut plist_flags: Option<(bool, bool, bool)> = None;
+    let mut resolved_policy = body.run_policy.clone();
+
+    if has_plist
+        && (body.run_policy.is_some() || body.keep_alive.is_some() || body.run_at_load.is_some())
+    {
+        let (ka, ral, dis) = match body.run_policy.as_deref() {
+            Some("always") => (
+                Some(body.keep_alive.unwrap_or(true)),
+                Some(body.run_at_load.unwrap_or(true)),
+                Some(false),
+            ),
+            Some("on_demand") => (
+                Some(body.keep_alive.unwrap_or(false)),
+                Some(body.run_at_load.unwrap_or(false)),
+                Some(false),
+            ),
+            Some("disabled") => (Some(false), Some(false), Some(true)),
+            _ => (
+                body.keep_alive,
+                body.run_at_load,
+                if body.keep_alive == Some(true) || body.run_at_load == Some(true) {
+                    Some(false)
+                } else {
+                    None
+                },
+            ),
+        };
+        let (ka_now, ral_now, dis_now) = state
+            .workloads
+            .launchd
+            .update_policy(&sid, ka, ral, dis)
+            .await
+            .map_err(|e| ApiError::with_detail("services.bad_action", e))?;
+        plist_flags = Some((ka_now, ral_now, dis_now));
+        if resolved_policy.is_none() {
+            resolved_policy = Some(if dis_now {
+                "disabled".to_string()
+            } else if ka_now {
+                "always".to_string()
+            } else {
+                "on_demand".to_string()
+            });
+        }
+    }
+
+    let sid_owned = sid.clone();
+    let policy_for_cfg = resolved_policy.clone();
+    let paused_flag = body.monitor_paused;
+    let pause_mins = body.pause_minutes;
+    let note_in = body.monitor_note.clone();
+    let now_ts = chrono::Utc::now().timestamp();
+
+    state
+        .config
+        .mutate(move |doc| {
+            let root = doc.as_object_mut().expect("root");
+            let ovs = root
+                .entry("overrides")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .expect("overrides");
+            let entry = ovs
+                .entry(sid_owned.clone())
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .expect("entry");
+            if let Some(ref rp) = policy_for_cfg {
+                entry.insert("run_policy".to_string(), Value::String(rp.clone()));
+            }
+            if let Some(paused) = paused_flag {
+                if paused {
+                    entry.insert("monitor_paused".to_string(), Value::Bool(true));
+                    if let Some(mins) = pause_mins.filter(|m| *m > 0) {
+                        let until = now_ts + mins.clamp(1, 43_200) * 60;
+                        entry.insert("monitor_paused_until".to_string(), json!(until));
+                    } else {
+                        entry.remove("monitor_paused_until");
+                    }
+                    if let Some(ref note) = note_in {
+                        let clean = note.trim();
+                        if clean.is_empty() {
+                            entry.remove("monitor_note");
+                        } else {
+                            entry.insert("monitor_note".to_string(), Value::String(clean.to_string()));
+                        }
+                    }
+                } else {
+                    entry.remove("monitor_paused");
+                    entry.remove("monitor_paused_until");
+                    entry.remove("monitor_note");
+                }
+            }
+            if entry.is_empty() {
+                ovs.remove(&sid_owned);
+            }
+            Ok(())
+        })
+        .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
+
+    state.workloads.invalidate();
+
+    let mut runtime_warning: Option<String> = None;
+    if body.apply_now && !is_self_panel_label(&sid) {
+        if resolved_policy.as_deref() == Some("disabled") && !has_plist {
+            if let Some(cur) = state.workloads.find_service(&sid, true).await {
+                if cur.get("state").and_then(|v| v.as_str()) == Some("ok") {
+                    if let Err(e) = state.workloads.do_action(&sid, "stop").await {
+                        runtime_warning = Some(e.message);
+                    }
+                }
+            }
+        } else if resolved_policy.as_deref() == Some("always") {
+            if let Some(cur) = state.workloads.find_service(&sid, true).await {
+                if cur.get("state").and_then(|v| v.as_str()) != Some("ok") {
+                    if let Err(e) = state.workloads.do_action(&sid, "start").await {
+                        runtime_warning = Some(e.message);
+                    }
+                }
+            }
+        }
+    }
+
+    let ov_after = state.workloads.config.override_for(&sid);
+    let jobs_after = state.workloads.launchd.list_jobs(has_plist).await;
+    let final_policy = effective_run_policy(&ov_after, jobs_after.get(&sid)).to_string();
+    let (paused_after, paused_until_after) = effective_monitor_paused(&ov_after, chrono::Utc::now().timestamp());
+
+    audit::record(
+        &state.paths,
+        "service_policy_updated",
+        &auth.username,
+        &auth.client_id,
+        &[
+            ("target", json!(sid)),
+            ("run_policy", json!(final_policy)),
+            ("monitor_paused", json!(paused_after)),
+            ("monitor_paused_until", json!(paused_until_after)),
+        ],
+    );
+
+    Ok(Json(json!({
+        "ok": true,
+        "id": sid,
+        "run_policy": final_policy,
+        "monitor_paused": paused_after,
+        "monitor_paused_until": paused_until_after,
+        "keep_alive": plist_flags.map(|f| f.0).or_else(|| jobs_after.get(&sid).map(|j| j.keep_alive)),
+        "run_at_load": plist_flags.map(|f| f.1).or_else(|| jobs_after.get(&sid).map(|j| j.run_at_load)),
+        "disabled": plist_flags.map(|f| f.2).or_else(|| jobs_after.get(&sid).map(|j| j.disabled)),
+        "runtime_warning": runtime_warning,
+    })))
 }
 
 async fn services_hide(

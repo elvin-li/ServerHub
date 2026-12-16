@@ -122,9 +122,44 @@ fn lookup_code(code: &str) -> (StatusCode, &'static str) {
         ),
         "services.rule_not_found" => (StatusCode::NOT_FOUND, "group rule not found: {id}"),
         "services.signature_not_found" => (StatusCode::NOT_FOUND, "signature not found: {slug}"),
+        "services.self_protected" => (
+            StatusCode::CONFLICT,
+            "cannot disable ServerHub itself",
+        ),
+        "services.policy_disabled" => (
+            StatusCode::CONFLICT,
+            "service is disabled by policy; re-enable it before starting",
+        ),
         "maintenance.not_found" => (StatusCode::NOT_FOUND, "maintenance task not found: {id}"),
         "maintenance.busy" => (StatusCode::CONFLICT, "maintenance task is already running"),
         "maintenance.bad_command" => (StatusCode::BAD_REQUEST, "maintenance task command is invalid"),
+        "tools.confirm_required" => (StatusCode::BAD_REQUEST, "confirmation is required"),
+        "tools.not_a_git_checkout" => (
+            StatusCode::BAD_REQUEST,
+            "ServerHub is not running from a git checkout",
+        ),
+        "tools.github_unreachable" => (
+            StatusCode::BAD_GATEWAY,
+            "could not reach GitHub releases: {error}",
+        ),
+        "tools.no_update" => (StatusCode::CONFLICT, "ServerHub is already up to date"),
+        "tools.dirty_tree" => (
+            StatusCode::CONFLICT,
+            "local git working tree has uncommitted changes",
+        ),
+        "tools.brew_busy" => (StatusCode::CONFLICT, "Homebrew is busy or unavailable"),
+        "tools.bad_host" => (StatusCode::BAD_REQUEST, "invalid host name or address"),
+        "ollama.bad_model" => (StatusCode::BAD_REQUEST, "invalid model identifier"),
+        "ollama.pull_busy" => (StatusCode::CONFLICT, "another model download is already running"),
+        "ollama.confirm_required" => (StatusCode::BAD_REQUEST, "confirmation is required"),
+        "ollama.model_in_use" => (
+            StatusCode::CONFLICT,
+            "model is currently active and running: {detail}",
+        ),
+        "ollama.unavailable" => (
+            StatusCode::BAD_GATEWAY,
+            "local model service is unavailable: {detail}",
+        ),
         "upstream.unavailable" => (
             StatusCode::BAD_GATEWAY,
             "legacy backend upstream unavailable: {detail}",

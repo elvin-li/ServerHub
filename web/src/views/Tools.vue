@@ -1201,7 +1201,7 @@ onUnmounted(() => {
 .tools-page {
   color: var(--txt);
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .hint {

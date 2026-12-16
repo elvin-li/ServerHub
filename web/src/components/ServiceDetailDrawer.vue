@@ -28,6 +28,9 @@
           <div class="app-badges" style="margin-top:6px">
             <span class="chip">{{ kindLabel(recGet(service, 'kind')) }}</span>
             <span class="chip" :class="stateChipClass(recGet(service, 'state'))">{{ stateLabel(recGet(service, 'state')) }}</span>
+            <span v-if="isMonitorPaused" class="chip chip-warn">{{ t('services.badge_paused') }}</span>
+            <span v-if="effectiveRunPolicy === 'disabled'" class="chip chip-down">{{ t('services.badge_disabled') }}</span>
+            <span v-else-if="effectiveRunPolicy === 'always'" class="chip chip-ok">{{ t('services.badge_always') }}</span>
             <span v-if="recGet(service, 'auto')" class="chip chip-muted">{{ t('services.kind_auto') }}</span>
             <span v-if="sig" class="chip chip-sig" :title="recGet(sig, 'confidence') === 'high' ? finiteText(recGet(sig, 'name')) : `${finiteText(recGet(sig, 'name'))}?`">
               {{ recGet(sig, 'confidence') === 'high' ? finiteText(recGet(sig, 'name')) : `${finiteText(recGet(sig, 'name'))}?` }}
@@ -42,6 +45,105 @@
         <button v-if="canManage" type="button" class="danger" :disabled="busy" @click="emit('hide')">{{ t('services.hide') }}</button>
         <button v-if="canUninstall" type="button" class="danger" :disabled="busy" @click="emit('uninstall')">{{ t('services.uninstall') }}</button>
       </ServiceActions>
+
+      <section class="drawer-sec" v-if="hasTelemetry">
+        <h3>{{ t('services.telemetry_title') }}</h3>
+        <div class="probe-badges">
+          <div class="probe-badge">
+            <span class="probe-badge-k">PID</span>
+            <strong class="mono">{{ pidDisplay }}</strong>
+          </div>
+          <div class="probe-badge">
+            <span class="probe-badge-k">RSS</span>
+            <strong class="mono">{{ rssDisplay }}</strong>
+          </div>
+          <div class="probe-badge">
+            <span class="probe-badge-k">CPU%</span>
+            <strong class="mono">{{ cpuDisplay }}</strong>
+          </div>
+          <div class="probe-badge">
+            <span class="probe-badge-k">{{ t('services.col_threads') }}</span>
+            <strong class="mono">{{ threadsDisplay }}</strong>
+          </div>
+        </div>
+        <div v-if="rssSeries.length >= 2" class="telemetry-trend">
+          <div class="telemetry-trend-head">
+            <span class="probe-sub" style="margin-bottom:0">{{ t('services.telemetry_trend') }}</span>
+            <span class="mono telemetry-stats">
+              {{ t('services.telemetry_min') }} {{ formatMib(Math.min(...rssSeries)) }} ·
+              {{ t('services.telemetry_current') }} {{ formatMib(rssSeries[rssSeries.length - 1]) }} ·
+              {{ t('services.telemetry_peak') }} {{ formatMib(Math.max(...rssSeries)) }}
+            </span>
+          </div>
+          <MicroSparkline :points="rssSeries" :width="280" :height="48" />
+        </div>
+      </section>
+
+      <section class="drawer-sec" v-if="canManage">
+        <h3>{{ t('services.sec_policy') }}</h3>
+        <div class="policy-actions" style="margin-bottom:8px">
+          <button
+            type="button"
+            class="btn tiny"
+            :class="{ primary: effectiveRunPolicy === 'always' }"
+            :disabled="busy"
+            @click="emit('update-policy', { run_policy: 'always', apply_now: true })"
+          >{{ t('services.policy_always') }}</button>
+          <button
+            type="button"
+            class="btn tiny"
+            :class="{ primary: effectiveRunPolicy === 'on_demand' }"
+            :disabled="busy"
+            @click="emit('update-policy', { run_policy: 'on_demand', apply_now: true })"
+          >{{ t('services.policy_on_demand') }}</button>
+          <button
+            type="button"
+            class="btn tiny danger"
+            :class="{ primary: effectiveRunPolicy === 'disabled' }"
+            :disabled="busy || isSelfPanel"
+            @click="emit('update-policy', { run_policy: 'disabled', apply_now: true })"
+          >{{ t('services.policy_disabled') }}</button>
+        </div>
+        <p class="hint-line">{{ policyHintText }}</p>
+
+        <div v-if="hasPlist" class="policy-toggles" style="margin:8px 0">
+          <div class="policy-toggle-row">
+            <span>{{ t('services.keep_alive') }}</span>
+            <MacSwitch
+              :checked="launchdKeepAlive"
+              :aria-label="t('services.keep_alive')"
+              :disabled="busy"
+              @change="emit('update-policy', { run_policy: $event ? 'always' : 'on_demand', keep_alive: $event, apply_now: false })"
+            />
+          </div>
+          <div class="policy-toggle-row">
+            <span>{{ t('services.run_at_load') }}</span>
+            <MacSwitch
+              :checked="launchdRunAtLoad"
+              :aria-label="t('services.run_at_load')"
+              :disabled="busy"
+              @change="emit('update-policy', { run_at_load: $event, apply_now: false })"
+            />
+          </div>
+        </div>
+
+        <p class="hint-line" style="margin-top:8px">{{ isMonitorPaused ? t('services.monitor_paused') : t('services.monitor_active') }}</p>
+        <div class="policy-actions">
+          <button
+            v-if="isMonitorPaused"
+            type="button"
+            class="btn tiny primary"
+            :disabled="busy"
+            @click="emit('update-policy', { monitor_paused: false, apply_now: false })"
+          >{{ t('services.monitor_resume') }}</button>
+          <template v-else>
+            <button type="button" class="btn tiny" :disabled="busy" @click="emit('update-policy', { monitor_paused: true, pause_minutes: 30, apply_now: false })">{{ t('services.monitor_pause_30m') }}</button>
+            <button type="button" class="btn tiny" :disabled="busy" @click="emit('update-policy', { monitor_paused: true, pause_minutes: 120, apply_now: false })">{{ t('services.monitor_pause_2h') }}</button>
+            <button type="button" class="btn tiny" :disabled="busy" @click="emit('update-policy', { monitor_paused: true, pause_minutes: 1440, apply_now: false })">{{ t('services.monitor_pause_24h') }}</button>
+            <button type="button" class="btn tiny" :disabled="busy" @click="emit('update-policy', { monitor_paused: true, apply_now: false })">{{ t('services.monitor_pause_forever') }}</button>
+          </template>
+        </div>
+      </section>
 
       <section class="drawer-sec">
         <h3>{{ t('services.sec_info') }}</h3>
@@ -88,21 +190,35 @@
             >
               <span class="probe-mod-dot" aria-hidden="true"></span>
               {{ finiteText(recGet(m, 'name') || recGet(m, 'id') || m) }}
+              <span v-if="Number(recGet(m, 'restarts')) > 0" class="probe-mod-restarts">↻{{ Number(recGet(m, 'restarts')) }}</span>
             </span>
           </div>
         </div>
         <div v-if="probeToggleEntries.length" style="margin-top:10px">
           <div class="probe-sub">{{ t('services.probe_toggles') }}</div>
           <div class="probe-toggles">
-            <div v-for="item in probeToggleEntries" :key="item.key" class="probe-toggle-row">
-              <span class="mono">{{ item.key }}</span>
+            <div v-for="item in probeToggleEntries" :key="item.key" class="probe-toggle-row" :title="item.key">
+              <span class="mono">{{ finiteText(item.label) }}</span>
               <MacSwitch
                 :checked="item.value"
-                :aria-label="item.key"
+                :aria-label="finiteText(item.label)"
                 :disabled="busy || !probeTogglesWritable || !canManage"
                 @change="emit('probe-toggle', { key: item.key, value: $event })"
               />
             </div>
+          </div>
+        </div>
+        <div v-if="probeActions.length" style="margin-top:10px">
+          <div class="probe-sub">{{ t('services.probe_actions') }}</div>
+          <div class="probe-actions">
+            <button
+              v-for="act in probeActions"
+              :key="act.id"
+              type="button"
+              class="btn tiny"
+              :disabled="busy || !canManage"
+              @click="emit('probe-command', act)"
+            >{{ finiteText(act.label) }}</button>
           </div>
         </div>
       </section>
@@ -248,6 +364,7 @@ import { portOf, serviceLabels, signatureOf, stateChipClass } from '../lib/servi
 import { backendText } from '../lib/backendText'
 import ServiceActions from './ServiceActions.vue'
 import MacSwitch from './MacSwitch.vue'
+import MicroSparkline from './MicroSparkline.vue'
 
 const toast = inject('toast')
 const { t } = injectI18n()
@@ -269,7 +386,30 @@ const props = defineProps({
   logSource: { type: String, default: '' },
 })
 
-const emit = defineEmits(['close', 'act', 'load-logs', 'adopt', 'save-script', 'forget', 'save-override', 'hide', 'uninstall', 'probe-toggle'])
+const emit = defineEmits(['close', 'act', 'load-logs', 'adopt', 'save-script', 'forget', 'save-override', 'update-policy', 'hide', 'uninstall', 'probe-toggle', 'probe-command'])
+
+const effectiveRunPolicy = computed(() => {
+  const rp = recGet(props.service, 'run_policy')
+  if (rp === 'always' || rp === 'on_demand' || rp === 'disabled') return rp
+  const disabled = recGet(props.service, 'disabled') ?? recGet(props.service, 'meta.disabled')
+  if (disabled) return 'disabled'
+  const ka = recGet(props.service, 'keep_alive') ?? recGet(props.service, 'meta.keep_alive')
+  return ka ? 'always' : 'on_demand'
+})
+const policyHintText = computed(() => {
+  if (effectiveRunPolicy.value === 'always') return t('services.policy_hint_always')
+  if (effectiveRunPolicy.value === 'disabled') return t('services.policy_hint_disabled')
+  return t('services.policy_hint_on_demand')
+})
+const isSelfPanel = computed(() =>
+  ['com.elvin.serverhub', 'local.serverhub', 'local.serverhub.panel'].includes(
+    String(recGet(props.service, 'id') || ''),
+  ),
+)
+const isMonitorPaused = computed(() => Boolean(recGet(props.service, 'monitor_paused')))
+const hasPlist = computed(() => recGet(props.service, 'kind') === 'launchd' && Boolean(recGet(props.service, 'plist') || recGet(props.service, 'meta.plist')))
+const launchdKeepAlive = computed(() => Boolean(recGet(props.service, 'keep_alive') ?? recGet(props.service, 'meta.keep_alive')))
+const launchdRunAtLoad = computed(() => Boolean(recGet(props.service, 'run_at_load') ?? recGet(props.service, 'meta.run_at_load')))
 
 const panel = ref(null)
 const editForm = reactive({ name: '', group: '', url: '', port: null })
@@ -295,7 +435,58 @@ const probeTogglesWritable = computed(() => Boolean(probeTogglesObj.value && rec
 const probeToggleEntries = computed(() => {
   const vals = probeTogglesObj.value ? recGet(probeTogglesObj.value, 'values') : null
   if (!vals || typeof vals !== 'object') return []
-  return Object.entries(vals).map(([key, value]) => ({ key, value: Boolean(value) }))
+  const labels = asRecord(probeTogglesObj.value ? recGet(probeTogglesObj.value, 'labels') : null)
+  return Object.entries(vals)
+    .map(([key, value]) => ({
+      key,
+      label: finiteText(labels[key], '') || key,
+      value: Boolean(value),
+    }))
+    .sort((a, b) => {
+      if (a.key === 'auto_heal') return -1
+      if (b.key === 'auto_heal') return 1
+      return a.key.localeCompare(b.key)
+    })
+})
+const probeActions = computed(() => asArray(probeData.value ? recGet(probeData.value, 'actions') : null))
+
+const rssSeries = computed(() => {
+  const hist = asArray(recGet(props.service, 'rss_history'))
+    .map(p => Number(recGet(p, 'rss_mib')))
+    .filter(n => Number.isFinite(n) && n >= 0)
+  if (hist.length >= 2) return hist
+  return asArray(recGet(props.service, 'rss_spark'))
+    .map(Number)
+    .filter(n => Number.isFinite(n) && n >= 0)
+})
+
+const hasTelemetry = computed(() =>
+  Number(recGet(props.service, 'pid')) > 0
+  || Number(recGet(props.service, 'rss_bytes')) > 0
+  || recGet(props.service, 'cpu_pct') != null
+  || rssSeries.value.length >= 2,
+)
+
+function formatMib(mib) {
+  if (!Number.isFinite(mib)) return '—'
+  return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${mib.toFixed(1)} MiB`
+}
+
+const pidDisplay = computed(() => {
+  const p = Number(recGet(props.service, 'pid'))
+  return Number.isFinite(p) && p > 0 ? String(p) : '—'
+})
+const rssDisplay = computed(() => {
+  const b = Number(recGet(props.service, 'rss_bytes'))
+  return Number.isFinite(b) && b > 0 ? formatMib(b / 1048576) : '—'
+})
+const cpuDisplay = computed(() => {
+  const c = Number(recGet(props.service, 'cpu_pct'))
+  return Number.isFinite(c) ? `${c.toFixed(1)}%` : '—'
+})
+const threadsDisplay = computed(() => {
+  const th = Number(recGet(props.service, 'threads'))
+  return Number.isFinite(th) && th > 0 ? String(th) : '—'
 })
 
 function probeModuleClass(m) {
@@ -322,6 +513,10 @@ function probeModuleTitle(m) {
   }
   const restarts = Number(recGet(m, 'restarts'))
   if (Number.isFinite(restarts) && restarts > 0) parts.push(`↻${restarts}`)
+  const detail = recGet(m, 'detail')
+  if (detail) parts.push(finiteText(detail))
+  const lastRun = recGet(m, 'last_run_at')
+  if (lastRun) parts.push(finiteText(lastRun))
   const err = recGet(m, 'last_error')
   if (err) parts.push(finiteText(err))
   return parts.join(' · ')
@@ -488,10 +683,15 @@ useDismissable(() => props.service, () => emit('close'), panel, {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .probe-mod-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+.probe-mod-restarts { font-size: 10.5px; color: var(--warn-text); font-variant-numeric: tabular-nums; }
 .chip-warn .probe-mod-dot { background: var(--warn); }
 .chip-muted .probe-mod-dot { background: var(--sub); opacity: .65; }
-.probe-toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 6px 10px; }
-.probe-toggle-row {
+.probe-toggles,
+.policy-toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 6px 10px; }
+.probe-actions,
+.policy-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.probe-toggle-row,
+.policy-toggle-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--bg); font-size: 12px;
@@ -525,6 +725,31 @@ useDismissable(() => props.service, () => emit('close'), panel, {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
 
+.telemetry-trend {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.telemetry-trend-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.telemetry-stats {
+  font-size: 11px;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.telemetry-trend :deep(.micro-spark) {
+  display: block;
+  width: 100%;
+  height: 48px;
+}
 @media (max-width: 640px) {
   .form-grid { grid-template-columns: 1fr; }
 }

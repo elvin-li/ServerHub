@@ -21,6 +21,8 @@ const api = vi.hoisted(() => ({
   setServiceHidden: vi.fn(),
   uninstallService: vi.fn(),
   updateServiceOverride: vi.fn(),
+  updateServicePolicy: vi.fn(),
+  reconcileServices: vi.fn(),
   updateServiceScript: vi.fn(),
 }))
 const poll = vi.hoisted(() => ({ tick: null }))

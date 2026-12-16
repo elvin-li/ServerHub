@@ -33,6 +33,10 @@ export const bulkServiceAction = (ids, action) =>
   json('/api/services/bulk-action', jsonBody('POST', { ids, action }))
 export const updateServiceOverride = (id, body) =>
   json(`/api/services/${asUri(id)}/override`, jsonBody('PUT', body))
+export const updateServicePolicy = (id, body) =>
+  json(`/api/services/${asUri(id)}/policy`, jsonBody('PUT', body))
+export const reconcileServices = (body) =>
+  json('/api/services/reconcile', jsonBody('POST', body))
 export const setServiceHidden = (id, hide = true) =>
   json(`/api/services/${asUri(id)}/hide`, jsonBody('POST', { hide }))
 export const adoptService = (id, body = {}) =>

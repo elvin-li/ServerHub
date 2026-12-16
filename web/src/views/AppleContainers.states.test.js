@@ -12,6 +12,19 @@ const api = vi.hoisted(() => ({
   appleAction: vi.fn(),
   appleInventory: vi.fn(),
   appleLogs: vi.fn(),
+  appleSystem: vi.fn(),
+  appleSystemAction: vi.fn(),
+  containerAction: vi.fn(),
+  createNetwork: vi.fn(),
+  createVolume: vi.fn(),
+  execContainer: vi.fn(),
+  inspectContainer: vi.fn(),
+  prune: vi.fn(),
+  pullImageApi: vi.fn(),
+  removeImage: vi.fn(),
+  removeNetwork: vi.fn(),
+  removeVolume: vi.fn(),
+  runContainer: vi.fn(),
 }))
 vi.mock('../api/client.js', () => api)
 vi.mock('../i18n/index.js', () => ({

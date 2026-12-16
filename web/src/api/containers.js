@@ -17,6 +17,13 @@ export const appleAction = (name, action) =>
     { method: 'POST' },
     action === 'restart' ? 120000 : DEFAULT_TIMEOUT,
   )
+export const appleSystem = () => json('/api/containers/apple/system')
+export const appleSystemAction = (body) =>
+  json('/api/containers/apple/system', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: jsonDump(body),
+  }, 60000)
 
 export const getContainers = (stats = true) =>
   json(`/api/containers?stats=${stats ? 'true' : 'false'}`)
@@ -76,11 +83,11 @@ export const removeImage = (image, force = false) =>
     body: jsonDump({ image, force }),
   }, IMAGE_REMOVE_TIMEOUT)
 export const getVolumes = () => json('/api/volumes')
-export const createVolume = (name) =>
+export const createVolume = (name, size = '') =>
   json('/api/volumes/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: jsonDump({ name }),
+    body: jsonDump({ name, ...(size ? { size } : {}) }),
   })
 export const removeVolume = (name, force = false) =>
   json('/api/volumes/remove', {
@@ -89,11 +96,11 @@ export const removeVolume = (name, force = false) =>
     body: jsonDump({ name, force }),
   }, VOLUME_REMOVE_TIMEOUT)
 export const getNetworks = () => json('/api/networks')
-export const createNetwork = (name) =>
+export const createNetwork = (name, subnet = '') =>
   json('/api/networks/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: jsonDump({ name }),
+    body: jsonDump({ name, ...(subnet ? { subnet } : {}) }),
   })
 export const removeNetwork = (name) =>
   json('/api/networks/remove', {

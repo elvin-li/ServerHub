@@ -2,6 +2,7 @@ use crate::paths::ServerHubPaths;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::net::UdpSocket;
 use std::sync::{Mutex, OnceLock};
@@ -35,17 +36,34 @@ pub struct ProbeBadgeConfig {
     pub unit: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProbeTogglesConfig {
     #[serde(default)]
     pub read_path: Option<String>,
+    #[serde(default)]
+    pub labels_path: Option<String>,
+    #[serde(default)]
+    pub labels: HashMap<String, String>,
     #[serde(default)]
     pub write_url: Option<String>,
     #[serde(default)]
     pub method: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProbeActionConfig {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub body: Option<Value>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProbeConfig {
     pub url: String,
     #[serde(default = "default_probe_timeout_ms")]
@@ -53,11 +71,15 @@ pub struct ProbeConfig {
     #[serde(default)]
     pub degraded_when: Vec<ProbeCondition>,
     #[serde(default)]
+    pub degraded_reason_path: Option<String>,
+    #[serde(default)]
     pub badges: Vec<ProbeBadgeConfig>,
     #[serde(default)]
     pub modules_path: Option<String>,
     #[serde(default)]
     pub toggles: Option<ProbeTogglesConfig>,
+    #[serde(default)]
+    pub actions: Vec<ProbeActionConfig>,
 }
 
 fn default_probe_timeout_ms() -> u64 {
@@ -84,6 +106,14 @@ pub struct ServiceOverride {
     pub probe: Option<ProbeConfig>,
     #[serde(default)]
     pub log_files: Vec<String>,
+    #[serde(default)]
+    pub run_policy: Option<String>,
+    #[serde(default)]
+    pub monitor_paused: Option<bool>,
+    #[serde(default)]
+    pub monitor_paused_until: Option<i64>,
+    #[serde(default)]
+    pub monitor_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

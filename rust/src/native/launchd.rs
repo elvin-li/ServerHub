@@ -17,6 +17,13 @@ const LISTING_TTL: Duration = Duration::from_secs(5);
 const PLIST_CAP: u64 = 256 * 1024;
 const LOG_READ_CAP: u64 = 256 * 1024;
 
+pub fn is_self_panel_label(label: &str) -> bool {
+    matches!(
+        label,
+        "com.elvin.serverhub" | "local.serverhub" | "local.serverhub.panel"
+    )
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct LaunchdJob {
     pub label: String,
@@ -29,6 +36,8 @@ pub struct LaunchdJob {
     pub stderr_path: Option<String>,
     pub run_at_load: bool,
     pub keep_alive: bool,
+    pub disabled: bool,
+    pub start_interval: Option<i64>,
     pub plist_path: Option<String>,
 }
 
@@ -46,6 +55,8 @@ struct ParsedPlist {
     stderr_path: Option<String>,
     run_at_load: bool,
     keep_alive: bool,
+    disabled: bool,
+    start_interval: Option<i64>,
 }
 
 struct CachedListing {
@@ -119,10 +130,27 @@ impl LaunchdManager {
             }
         }
 
+        let uid = unsafe { libc::getuid() };
+        let domain = format!("gui/{uid}");
+        let mut disabled_db: HashMap<String, bool> = HashMap::new();
+        if let Ok(out) = run_launchctl(&["print-disabled", &domain]).await {
+            for line in out.lines() {
+                let Some((left, right)) = line.split_once("=>") else {
+                    continue;
+                };
+                let lbl = left.trim().trim_matches('"').trim();
+                let st = right.trim().trim_end_matches(',').trim();
+                if !lbl.is_empty() && (st == "disabled" || st == "enabled") {
+                    disabled_db.insert(lbl.to_string(), st == "disabled");
+                }
+            }
+        }
+
         let mut jobs = HashMap::new();
         for (lbl, (plist_path, parsed)) in plists_by_label {
             let (pid, last_exit) = runtime_rows.remove(&lbl).unwrap_or((None, None));
             let running = pid.map(|p| p > 0).unwrap_or(false);
+            let disabled = disabled_db.get(&lbl).copied().unwrap_or(parsed.disabled);
             jobs.insert(
                 lbl.clone(),
                 LaunchdJob {
@@ -136,6 +164,8 @@ impl LaunchdManager {
                     stderr_path: parsed.stderr_path,
                     run_at_load: parsed.run_at_load,
                     keep_alive: parsed.keep_alive,
+                    disabled,
+                    start_interval: parsed.start_interval,
                     plist_path: Some(plist_path.display().to_string()),
                 },
             );
@@ -143,6 +173,7 @@ impl LaunchdManager {
 
         for (lbl, (pid, last_exit)) in runtime_rows {
             if is_relevant_runtime_label(&lbl) {
+                let disabled = disabled_db.get(&lbl).copied().unwrap_or(false);
                 jobs.insert(
                     lbl.clone(),
                     LaunchdJob {
@@ -156,6 +187,8 @@ impl LaunchdManager {
                         stderr_path: None,
                         run_at_load: false,
                         keep_alive: false,
+                        disabled,
+                        start_interval: None,
                         plist_path: None,
                     },
                 );
@@ -176,6 +209,7 @@ impl LaunchdManager {
         let target = format!("gui/{uid}/{label}");
         let res = match action {
             "start" => {
+                let _ = run_launchctl(&["enable", &target]).await;
                 if let Some(plist_path) = self.find_plist_path(label) {
                     let domain = format!("gui/{uid}");
                     let p_str = plist_path.display().to_string();
@@ -189,6 +223,85 @@ impl LaunchdManager {
         };
         self.invalidate();
         res
+    }
+
+    /// Update KeepAlive / RunAtLoad / Disabled keys on an existing LaunchAgent plist
+    /// and sync launchd's enabled/disabled database.
+    pub async fn update_policy(
+        &self,
+        label: &str,
+        keep_alive: Option<bool>,
+        run_at_load: Option<bool>,
+        disabled: Option<bool>,
+    ) -> Result<(bool, bool, bool), String> {
+        let Some(plist_path) = self.find_plist_path(label) else {
+            return Err(format!("LaunchAgent plist not found for {label}"));
+        };
+        let mut val = plist::Value::from_file(&plist_path)
+            .map_err(|e| format!("failed to read {}: {e}", plist_path.display()))?;
+        let dict = val
+            .as_dictionary_mut()
+            .ok_or_else(|| format!("plist root is not a dictionary: {}", plist_path.display()))?;
+
+        if let Some(ka) = keep_alive {
+            dict.insert("KeepAlive".to_string(), plist::Value::Boolean(ka));
+        }
+        if let Some(ral) = run_at_load {
+            dict.insert("RunAtLoad".to_string(), plist::Value::Boolean(ral));
+        }
+        if let Some(dis) = disabled {
+            if dis {
+                dict.insert("Disabled".to_string(), plist::Value::Boolean(true));
+            } else {
+                dict.remove("Disabled");
+            }
+        }
+
+        let ka_now = match dict.get("KeepAlive") {
+            Some(plist::Value::Boolean(b)) => *b,
+            Some(plist::Value::Dictionary(_)) => true,
+            _ => false,
+        };
+        let ral_now = dict
+            .get("RunAtLoad")
+            .and_then(|v| v.as_boolean())
+            .unwrap_or(false);
+        let dis_now = dict
+            .get("Disabled")
+            .and_then(|v| v.as_boolean())
+            .unwrap_or(false);
+
+        let tmp = plist_path.with_file_name(format!(
+            ".{}.{}.tmp",
+            plist_path.file_name().and_then(|n| n.to_str()).unwrap_or("plist"),
+            std::process::id()
+        ));
+        if let Err(e) = plist::to_file_xml(&tmp, &val) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("failed to serialize plist: {e}"));
+        }
+        if let Err(e) = fs::rename(&tmp, &plist_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("failed to replace plist: {e}"));
+        }
+
+        if let Ok(mut g) = self.plist_cache.lock() {
+            g.remove(&plist_path);
+        }
+        self.invalidate();
+
+        if !is_self_panel_label(label) {
+            let uid = unsafe { libc::getuid() };
+            let target = format!("gui/{uid}/{label}");
+            if disabled == Some(true) {
+                let _ = run_launchctl(&["bootout", &target]).await;
+                run_launchctl(&["disable", &target]).await?;
+            } else if disabled == Some(false) {
+                run_launchctl(&["enable", &target]).await?;
+            }
+        }
+
+        Ok((ka_now, ral_now, dis_now))
     }
 
     pub fn read_logs(&self, job: &LaunchdJob, extra_paths: &[String], tail_lines: usize) -> String {
@@ -312,6 +425,13 @@ impl LaunchdManager {
                 Some(plist::Value::Dictionary(_)) => true,
                 _ => false,
             },
+            disabled: dict
+                .get("Disabled")
+                .and_then(|v| v.as_boolean())
+                .unwrap_or(false),
+            start_interval: dict
+                .get("StartInterval")
+                .and_then(|v| v.as_signed_integer()),
         };
         if let Ok(mut g) = self.plist_cache.lock() {
             g.insert(
@@ -339,7 +459,7 @@ fn is_relevant_runtime_label(label: &str) -> bool {
             || label == "netdisk_service")
 }
 
-async fn run_launchctl(args: &[&str]) -> Result<String, String> {
+pub(crate) async fn run_launchctl(args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("/bin/launchctl");
     cmd.args(args)
         .stdout(Stdio::piped())

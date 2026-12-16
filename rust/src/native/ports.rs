@@ -11,6 +11,7 @@ pub struct ListeningPort {
     pub pid: i32,
     pub process: String,
     pub port: u16,
+    pub loopback: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,12 +97,16 @@ async fn scan_lsof() -> Option<PortSnapshot> {
             if let (Some(pid), Some(port_s)) = (cur_pid, rest.rsplit(':').next()) {
                 if let Ok(port) = port_s.parse::<u16>() {
                     if seen_pair.insert((pid, port)) {
+                        let loopback = rest.starts_with("127.")
+                            || rest.starts_with("[::1]:")
+                            || rest.starts_with("localhost:");
                         by_pid.entry(pid).or_default().push(port);
                         open_ports.insert(port);
                         all.push(ListeningPort {
                             pid,
                             process: cur_proc.clone(),
                             port,
+                            loopback,
                         });
                     }
                 }

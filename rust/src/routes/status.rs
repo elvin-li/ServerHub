@@ -32,6 +32,123 @@ pub struct MaintenanceJobState {
     pub finished: Option<String>,
 }
 
+impl MaintenanceRunner {
+    pub fn spawn_job(
+        runner: Arc<Self>,
+        job_id: String,
+        command: String,
+        timeout_secs: u64,
+        env_vars: Vec<(String, String)>,
+    ) -> Result<(), ApiError> {
+        {
+            let mut jobs = runner.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cur) = jobs.get(&job_id) {
+                if cur.status == "running" {
+                    return Err(ApiError::from_code("maintenance.busy"));
+                }
+            }
+            jobs.insert(
+                job_id.clone(),
+                MaintenanceJobState {
+                    status: "running".to_string(),
+                    exit_code: None,
+                    log: String::new(),
+                    started_at: Some(chrono::Utc::now().timestamp()),
+                    finished_at: None,
+                    started: Some(chrono::Local::now().format("%H:%M:%S").to_string()),
+                    finished: None,
+                },
+            );
+        }
+
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &command])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            for (k, v) in env_vars {
+                cmd.env(k, v);
+            }
+            let timeout = Duration::from_secs(timeout_secs.clamp(5, 3600));
+            let Ok(mut child) = cmd.spawn() else {
+                let mut jobs = runner.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = jobs.get_mut(&job_id) {
+                    entry.status = "error".to_string();
+                    entry.exit_code = Some(1);
+                    entry.log = "spawn failed".to_string();
+                    entry.finished_at = Some(chrono::Utc::now().timestamp());
+                    entry.finished = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+                }
+                return;
+            };
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+            if let Some(stdout) = child.stdout.take() {
+                let tx1 = tx.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stdout).lines();
+                    while let Ok(Some(ln)) = lines.next_line().await {
+                        let _ = tx1.send(ln).await;
+                    }
+                });
+            }
+            if let Some(stderr) = child.stderr.take() {
+                let tx2 = tx.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(ln)) = lines.next_line().await {
+                        let _ = tx2.send(ln).await;
+                    }
+                });
+            }
+            drop(tx);
+
+            let runner_rx = Arc::clone(&runner);
+            let tid_rx = job_id.clone();
+            let reader_task = tokio::spawn(async move {
+                while let Some(ln) = rx.recv().await {
+                    let clean = redact_secrets(&ln);
+                    let mut jobs = runner_rx.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = jobs.get_mut(&tid_rx) {
+                        if entry.log.len() < 128 * 1024 {
+                            if !entry.log.is_empty() {
+                                entry.log.push('\n');
+                            }
+                            entry.log.push_str(&clean);
+                        }
+                    }
+                }
+            });
+
+            let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+            let (status, exit_code) = match wait_res {
+                Ok(Ok(st)) => (
+                    if st.success() { "ok" } else { "error" }.to_string(),
+                    st.code(),
+                ),
+                Ok(Err(_)) => ("error".to_string(), Some(1)),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    ("error".to_string(), Some(124))
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(2), reader_task).await;
+            let mut jobs = runner.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = jobs.get_mut(&job_id) {
+                entry.status = status;
+                entry.exit_code = exit_code;
+                entry.finished_at = Some(chrono::Utc::now().timestamp());
+                entry.finished = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+            }
+        });
+
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ForceQuery {
     #[serde(default)]
@@ -114,6 +231,11 @@ async fn api_action(
             .find_service(&body.target, false)
             .await
             .ok_or_else(|| ApiError::from_code("auth.admin_required"))?;
+        if svc.get("run_policy").and_then(|v| v.as_str()) == Some("disabled")
+            && matches!(body.action.as_str(), "start" | "restart" | "run")
+        {
+            return Err(ApiError::from_code("services.policy_disabled"));
+        }
         let allowed = svc
             .get("actions")
             .and_then(|v| v.as_array())
@@ -145,8 +267,12 @@ async fn api_action(
     match result {
         Ok(msg) => Ok((StatusCode::OK, Json(json!({ "ok": true, "message": msg })))),
         Err(err) => Ok((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "message": err.message })),
+            err.status,
+            Json(json!({
+                "ok": false,
+                "message": err.message,
+                "detail": { "code": err.code, "message": err.message }
+            })),
         )),
     }
 }
@@ -224,26 +350,13 @@ async fn api_maintenance_run(
         return Err(ApiError::with_param("maintenance.not_found", "id", tid));
     };
 
-    {
-        let mut jobs = state.maintenance.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cur) = jobs.get(&tid) {
-            if cur.status == "running" {
-                return Err(ApiError::from_code("maintenance.busy"));
-            }
-        }
-        jobs.insert(
-            tid.clone(),
-            MaintenanceJobState {
-                status: "running".to_string(),
-                exit_code: None,
-                log: String::new(),
-                started_at: Some(chrono::Utc::now().timestamp()),
-                finished_at: None,
-                started: Some(chrono::Local::now().format("%H:%M:%S").to_string()),
-                finished: None,
-            },
-        );
-    }
+    MaintenanceRunner::spawn_job(
+        Arc::clone(&state.maintenance),
+        tid.clone(),
+        task.command,
+        task.timeout,
+        state.config.maintenance_env(),
+    )?;
 
     audit::record(
         &state.paths,
@@ -252,93 +365,6 @@ async fn api_maintenance_run(
         &auth.client_id,
         &[("task", json!(tid)), ("outcome", json!("success"))],
     );
-
-    let env_vars = state.config.maintenance_env();
-    let runner: Arc<MaintenanceRunner> = Arc::clone(&state.maintenance);
-    let tid_bg = tid.clone();
-    tokio::spawn(async move {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", &task.command])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        for (k, v) in env_vars {
-            cmd.env(k, v);
-        }
-        let timeout = Duration::from_secs(task.timeout.clamp(5, 3600));
-        let Ok(mut child) = cmd.spawn() else {
-            let mut jobs = runner.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = jobs.get_mut(&tid_bg) {
-                entry.status = "error".to_string();
-                entry.exit_code = Some(1);
-                entry.log = "spawn failed".to_string();
-                entry.finished_at = Some(chrono::Utc::now().timestamp());
-                entry.finished = Some(chrono::Local::now().format("%H:%M:%S").to_string());
-            }
-            return;
-        };
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
-        if let Some(stdout) = child.stdout.take() {
-            let tx1 = tx.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(ln)) = lines.next_line().await {
-                    let _ = tx1.send(ln).await;
-                }
-            });
-        }
-        if let Some(stderr) = child.stderr.take() {
-            let tx2 = tx.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(ln)) = lines.next_line().await {
-                    let _ = tx2.send(ln).await;
-                }
-            });
-        }
-        drop(tx);
-
-        let runner_rx = Arc::clone(&runner);
-        let tid_rx = tid_bg.clone();
-        let reader_task = tokio::spawn(async move {
-            while let Some(ln) = rx.recv().await {
-                let clean = redact_secrets(&ln);
-                let mut jobs = runner_rx.jobs.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = jobs.get_mut(&tid_rx) {
-                    if entry.log.len() < 128 * 1024 {
-                        if !entry.log.is_empty() {
-                            entry.log.push('\n');
-                        }
-                        entry.log.push_str(&clean);
-                    }
-                }
-            }
-        });
-
-        let wait_res = tokio::time::timeout(timeout, child.wait()).await;
-        let (status, exit_code) = match wait_res {
-            Ok(Ok(st)) => (
-                if st.success() { "ok" } else { "error" }.to_string(),
-                st.code(),
-            ),
-            Ok(Err(_)) => ("error".to_string(), Some(1)),
-            Err(_) => {
-                let _ = child.kill().await;
-                ("error".to_string(), Some(124))
-            }
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(2), reader_task).await;
-        let mut jobs = runner.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = jobs.get_mut(&tid_bg) {
-            entry.status = status;
-            entry.exit_code = exit_code;
-            entry.finished_at = Some(chrono::Utc::now().timestamp());
-            entry.finished = Some(chrono::Local::now().format("%H:%M:%S").to_string());
-        }
-    });
 
     Ok(Json(json!({ "ok": true, "id": tid, "running": true, "status": "running" })))
 }
@@ -433,7 +459,7 @@ pub fn filter_status_for_member(payload: &mut Value, allowed_ids: &[String]) {
         return;
     };
     let mut kept_groups = Vec::new();
-    let mut counts = json!({"ok": 0, "warn": 0, "down": 0, "stopped": 0, "unknown": 0});
+    let mut counts = json!({"ok": 0, "warn": 0, "down": 0, "stopped": 0, "unknown": 0, "paused": 0});
     let mut total = 0u64;
     if let Some(groups) = obj.get("groups").and_then(|v| v.as_array()) {
         for g in groups {
@@ -463,14 +489,32 @@ pub fn filter_status_for_member(payload: &mut Value, allowed_ids: &[String]) {
                 })
                 .unwrap_or_default();
             if !svcs.is_empty() {
+                let mut grp_rss = 0u64;
+                let mut grp_ok = 0usize;
                 for s in &svcs {
                     total += 1;
+                    grp_rss = grp_rss.saturating_add(s.get("rss_bytes").and_then(|v| v.as_u64()).unwrap_or(0));
                     let st = s.get("state").and_then(|v| v.as_str()).unwrap_or("unknown");
+                    if st == "ok" {
+                        grp_ok += 1;
+                    }
+                    if s.get("monitor_paused").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        if let Some(p) = counts.as_object_mut().and_then(|m| m.get_mut("paused")) {
+                            *p = json!(p.as_u64().unwrap_or(0) + 1);
+                        }
+                    }
                     if let Some(c) = counts.as_object_mut().and_then(|m| m.get_mut(st)) {
                         *c = json!(c.as_u64().unwrap_or(0) + 1);
                     }
                 }
-                kept_groups.push(json!({ "group": gname, "services": svcs }));
+                let grp_total = svcs.len();
+                kept_groups.push(json!({
+                    "group": gname,
+                    "rss_bytes": grp_rss,
+                    "ok_count": grp_ok,
+                    "total_count": grp_total,
+                    "services": svcs
+                }));
             }
         }
     }
@@ -490,6 +534,8 @@ pub fn filter_status_for_member(payload: &mut Value, allowed_ids: &[String]) {
     }
     obj.remove("system");
     obj.remove("adaptive");
+    obj.remove("telemetry");
+    obj.remove("reconcile");
     obj.insert("service_total".to_string(), json!(total));
     obj.insert("groups".to_string(), Value::Array(kept_groups));
     obj.insert("counts".to_string(), counts);

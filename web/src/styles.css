@@ -482,9 +482,8 @@ html, body {
   background: var(--bg);
 }
 html {
-  height: 100%;
-  overflow-x: clip;
-  overflow-y: auto;
+  min-height: 100%;
+  overscroll-behavior-y: contain;
 }
 body {
   /* Do not clip-x here: overflow-x: clip + visible-y computes to auto and
@@ -500,7 +499,6 @@ body {
   line-height: 1.4;
   transition: background .25s ease, color .2s ease;
   -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: contain;
 }
 /* Vue 3.5 scoped CSS compiles `:global([data-theme="macos"]) .x` to a bare
    `[data-theme="macos"]` rule. That matches <html> and can leak component
@@ -597,6 +595,7 @@ button.primary.loading::after { color: #fff; }
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  overflow-x: clip;
   background: var(--bg);
   --topchrome-primary: 46px;
   --topchrome-sub: 0px;
@@ -1144,12 +1143,11 @@ button.primary.loading::after { color: #fff; }
 
 /* Unraid-style tables */
 .table-wrap {
-  overflow: auto;
+  overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--card);
   box-shadow: var(--card-shadow);
-  contain: layout style;
 }
 /* Focusable since lib/tableWrapFocus.js (keyboard scrolling, WCAG 2.1.1).
    Draw the ring inside the box: the global :focus-visible offset of 2px sits
@@ -2363,7 +2361,7 @@ tr.selected input[type="checkbox"] {
   border: 1px solid var(--line);
   box-shadow: none;
   border-radius: var(--radius-lg);
-  overflow: auto;
+  overflow-x: auto;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

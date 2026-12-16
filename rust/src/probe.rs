@@ -19,7 +19,17 @@ pub struct ProbeBadge {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProbeTogglesResult {
     pub values: Map<String, Value>,
+    #[serde(skip_serializing_if = "HashMap::is_empty", default)]
+    pub labels: HashMap<String, String>,
     pub writable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProbeActionItem {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub confirm: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,7 +44,28 @@ pub struct ProbeResult {
     pub modules: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toggles: Option<ProbeTogglesResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub actions: Vec<ProbeActionItem>,
     pub summary: String,
+}
+
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+}
+
+fn probe_error_result(latency_ms: u64, reason: String, summary: String) -> ProbeResult {
+    ProbeResult {
+        ok: false,
+        degraded: true,
+        degraded_reason: Some(reason),
+        latency_ms,
+        badges: Vec::new(),
+        modules: Vec::new(),
+        toggles: None,
+        actions: Vec::new(),
+        summary,
+    }
 }
 
 pub fn validate_probe_url(raw_url: &str) -> Result<reqwest::Url, String> {
@@ -130,59 +161,29 @@ pub async fn probe_one(client: &Client, cfg: &ProbeConfig) -> ProbeResult {
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(200, 3000));
     let url = match validate_probe_url(&cfg.url) {
         Ok(u) => u,
-        Err(msg) => {
-            return ProbeResult {
-                ok: false,
-                degraded: true,
-                degraded_reason: Some(msg.clone()),
-                latency_ms: 0,
-                badges: Vec::new(),
-                modules: Vec::new(),
-                toggles: None,
-                summary: msg,
-            };
-        }
+        Err(msg) => return probe_error_result(0, msg.clone(), msg),
     };
 
     let resp = client.get(url).timeout(timeout).send().await;
     let latency_ms = started.elapsed().as_millis() as u64;
     let Ok(resp) = resp else {
-        return ProbeResult {
-            ok: false,
-            degraded: true,
-            degraded_reason: Some("probe unreachable".to_string()),
+        return probe_error_result(
             latency_ms,
-            badges: Vec::new(),
-            modules: Vec::new(),
-            toggles: None,
-            summary: "probe unreachable".to_string(),
-        };
+            "probe unreachable".to_string(),
+            "probe unreachable".to_string(),
+        );
     };
     if !resp.status().is_success() {
         let msg = format!("HTTP {}", resp.status().as_u16());
-        return ProbeResult {
-            ok: false,
-            degraded: true,
-            degraded_reason: Some(msg.clone()),
-            latency_ms,
-            badges: Vec::new(),
-            modules: Vec::new(),
-            toggles: None,
-            summary: msg,
-        };
+        return probe_error_result(latency_ms, msg.clone(), msg);
     }
 
     let Ok(json_body) = resp.json::<Value>().await else {
-        return ProbeResult {
-            ok: false,
-            degraded: true,
-            degraded_reason: Some("invalid JSON response".to_string()),
+        return probe_error_result(
             latency_ms,
-            badges: Vec::new(),
-            modules: Vec::new(),
-            toggles: None,
-            summary: "invalid probe JSON".to_string(),
-        };
+            "invalid JSON response".to_string(),
+            "invalid probe JSON".to_string(),
+        );
     };
 
     let mut degraded = false;
@@ -201,6 +202,15 @@ pub async fn probe_one(client: &Client, cfg: &ProbeConfig) -> ProbeResult {
                 degraded = true;
                 degraded_reason = Some(format!("{} != {}", cond.path, unexpected));
                 break;
+            }
+        }
+    }
+    if degraded {
+        if let Some(reason_path) = cfg.degraded_reason_path.as_deref() {
+            if let Some(reason_str) = dot_get(&json_body, reason_path).and_then(|v| v.as_str()) {
+                if !reason_str.trim().is_empty() {
+                    degraded_reason = Some(reason_str.trim().to_string());
+                }
             }
         }
     }
@@ -230,15 +240,46 @@ pub async fn probe_one(client: &Client, cfg: &ProbeConfig) -> ProbeResult {
     let toggles = cfg.toggles.as_ref().and_then(|tc: &ProbeTogglesConfig| {
         let rp = tc.read_path.as_deref()?;
         let obj = dot_get(&json_body, rp)?.as_object()?.clone();
+        let mut labels = HashMap::new();
+        if let Some(lp) = tc.labels_path.as_deref() {
+            if let Some(lobj) = dot_get(&json_body, lp).and_then(|v| v.as_object()) {
+                for (k, v) in lobj {
+                    if let Some(s) = v.as_str() {
+                        labels.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+        }
+        for (k, v) in &tc.labels {
+            labels.insert(k.clone(), v.clone());
+        }
         Some(ProbeTogglesResult {
             values: obj,
+            labels,
             writable: tc
                 .write_url
                 .as_deref()
-                .map(|u| validate_probe_url(u).is_ok())
-                .unwrap_or(false),
+                .and_then(|u| validate_probe_url(u).ok())
+                .filter(is_loopback_url)
+                .is_some(),
         })
     });
+
+    let actions = cfg
+        .actions
+        .iter()
+        .filter(|a| {
+            validate_probe_url(&a.url)
+                .ok()
+                .filter(is_loopback_url)
+                .is_some()
+        })
+        .map(|a| ProbeActionItem {
+            id: a.id.clone(),
+            label: a.label.clone(),
+            confirm: a.confirm,
+        })
+        .collect();
 
     ProbeResult {
         ok: true,
@@ -248,6 +289,7 @@ pub async fn probe_one(client: &Client, cfg: &ProbeConfig) -> ProbeResult {
         badges,
         modules,
         toggles,
+        actions,
         summary: summary_bits.join(" · "),
     }
 }
@@ -257,6 +299,56 @@ pub async fn execute_probe_action(
     cfg: &ProbeConfig,
     payload: Value,
 ) -> Result<Value, ApiError> {
+    if payload.get("action").and_then(|v| v.as_str()) == Some("command") {
+        let id = payload
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let Some(act) = cfg.actions.iter().find(|a| a.id == id) else {
+            return Err(ApiError::with_detail(
+                "services.probe_action_failed",
+                format!("unknown probe action: {id}"),
+            ));
+        };
+        let url = validate_probe_url(&act.url)
+            .map_err(|e| ApiError::with_detail("services.probe_unavailable", e))?;
+        if !is_loopback_url(&url) {
+            return Err(ApiError::with_detail(
+                "services.probe_action_failed",
+                "action url must target loopback",
+            ));
+        }
+        let method = act.method.as_deref().unwrap_or("POST").to_ascii_uppercase();
+        let req = if method == "PUT" {
+            client.put(url)
+        } else {
+            client.post(url)
+        };
+        let body = act
+            .body
+            .clone()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let resp = req
+            .timeout(Duration::from_secs(10))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ApiError::with_detail("services.probe_unavailable", e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(ApiError::with_detail(
+                "services.probe_action_failed",
+                format!(
+                    "HTTP {}: {}",
+                    status.as_u16(),
+                    text.chars().take(200).collect::<String>()
+                ),
+            ));
+        }
+        return Ok(serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)));
+    }
+
     let Some(toggles) = &cfg.toggles else {
         return Err(ApiError::with_detail(
             "services.probe_action_failed",
@@ -272,8 +364,7 @@ pub async fn execute_probe_action(
     let url = validate_probe_url(write_url_raw)
         .map_err(|e| ApiError::with_detail("services.probe_unavailable", e))?;
     // Loopback-only guard for write targets
-    let host = url.host_str().unwrap_or("");
-    if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1") {
+    if !is_loopback_url(&url) {
         return Err(ApiError::with_detail(
             "services.probe_action_failed",
             "write_url must target loopback",

@@ -3,10 +3,32 @@ import Foundation
 enum WorkloadFacet: String, CaseIterable, Identifiable, Hashable {
     case all
     case problems
+    case paused
+    case disabled
     case launchd
     case appleContainer
     case script
     case orphan
+
+    var id: String { rawValue }
+}
+
+enum WorkloadSortMode: String, CaseIterable, Identifiable, Hashable {
+    case group
+    case memory
+    case cpu
+    case state
+    case name
+
+    var id: String { rawValue }
+}
+
+enum AppleContainerSection: String, CaseIterable, Identifiable, Hashable {
+    case containers
+    case images
+    case volumes
+    case networks
+    case system
 
     var id: String { rawValue }
 }
@@ -78,13 +100,22 @@ struct WorkbenchProbeModule: Decodable, Hashable, Identifiable {
     let restarts: Int?
     let uptime_secs: Int?
     let last_error: String?
+    let detail: String?
+    let last_run_at: String?
 
     var id: String { name }
 }
 
 struct WorkbenchProbeToggles: Decodable, Hashable {
     let values: [String: Bool]
+    let labels: [String: String]?
     let writable: Bool
+}
+
+struct WorkbenchProbeAction: Decodable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    let confirm: Bool?
 }
 
 struct WorkbenchProbeResult: Decodable, Hashable {
@@ -95,6 +126,7 @@ struct WorkbenchProbeResult: Decodable, Hashable {
     let badges: [WorkbenchProbeBadge]?
     let modules: [WorkbenchProbeModule]?
     let toggles: WorkbenchProbeToggles?
+    let actions: [WorkbenchProbeAction]?
     let summary: String?
 }
 
@@ -104,6 +136,8 @@ struct WorkbenchServiceMeta: Decodable, Hashable {
     let program_args: [String]?
     let run_at_load: Bool?
     let keep_alive: Bool?
+    let disabled: Bool?
+    let start_interval: Int?
     let last_exit: Int?
     let log_files: [String]?
     let image: String?
@@ -128,16 +162,38 @@ struct WorkbenchService: Decodable, Identifiable, Hashable {
     let ports: [Int]?
     let pid: Int?
     let rss_bytes: UInt64?
+    let cpu_pct: Double?
+    let threads: Int?
+    let rss_spark: [Double]?
     let actions: [String]?
     let auto: Bool?
+    let run_policy: String?
+    let monitor_paused: Bool?
+    let monitor_paused_until: Int?
+    let monitor_note: String?
+    let migrated_from: String?
+    let superseded_by: String?
+    let stale_reason: String?
     let probe: WorkbenchProbeResult?
     let meta: WorkbenchServiceMeta?
 
     var displayName: String { (name?.isEmpty == false ? name : nil) ?? id }
     var stateKey: String { state ?? "unknown" }
-    var isProblem: Bool { stateKey != "ok" && stateKey != "stopped" }
+    var effectiveRunPolicy: String {
+        if let rp = run_policy, !rp.isEmpty { return rp }
+        if meta?.disabled == true { return "disabled" }
+        if meta?.keep_alive == true { return "always" }
+        return "on_demand"
+    }
+    var isMonitorPaused: Bool { monitor_paused == true }
+    var isDisabledPolicy: Bool { effectiveRunPolicy == "disabled" }
+    var isAlwaysPolicy: Bool { effectiveRunPolicy == "always" }
+    var isProblem: Bool { superseded_by == nil && stale_reason == nil && !isMonitorPaused && stateKey != "ok" && stateKey != "stopped" }
     var isAppleContainer: Bool {
         (kind == "container" && backend == "apple") || (apple_container?.isEmpty == false)
+    }
+    var isSelfPanel: Bool {
+        ["com.elvin.serverhub", "local.serverhub", "local.serverhub.panel"].contains(id)
     }
 
     var allLinks: [WorkbenchLink] {
@@ -157,9 +213,38 @@ struct WorkbenchService: Decodable, Identifiable, Hashable {
 
 struct WorkbenchGroup: Decodable, Identifiable {
     let group: String
+    let rss_bytes: UInt64?
+    let ok_count: Int?
+    let total_count: Int?
     let services: [WorkbenchService]
 
     var id: String { group }
+}
+
+struct WorkbenchGroupMemory: Decodable, Identifiable {
+    let group: String
+    let rss_bytes: UInt64
+    let count: Int?
+    let ok_count: Int?
+
+    var id: String { group }
+}
+
+struct WorkbenchTopMemory: Decodable, Identifiable {
+    let id: String
+    let name: String?
+    let group: String?
+    let state: String?
+    let rss_bytes: UInt64
+    let cpu_pct: Double?
+}
+
+struct WorkbenchTelemetry: Decodable {
+    let managed_rss_bytes: UInt64?
+    let managed_cpu_pct: Double?
+    let active_pids: Int?
+    let group_memory: [WorkbenchGroupMemory]?
+    let top_memory: [WorkbenchTopMemory]?
 }
 
 struct WorkbenchCounts: Decodable {
@@ -168,9 +253,10 @@ struct WorkbenchCounts: Decodable {
     let down: Int
     let stopped: Int
     let unknown: Int
+    let paused: Int
 
     private enum CodingKeys: String, CodingKey {
-        case ok, warn, down, stopped, unknown
+        case ok, warn, down, stopped, unknown, paused
     }
 
     init(from decoder: Decoder) throws {
@@ -180,6 +266,7 @@ struct WorkbenchCounts: Decodable {
         down = try c.decodeIfPresent(Int.self, forKey: .down) ?? 0
         stopped = try c.decodeIfPresent(Int.self, forKey: .stopped) ?? 0
         unknown = try c.decodeIfPresent(Int.self, forKey: .unknown) ?? 0
+        paused = try c.decodeIfPresent(Int.self, forKey: .paused) ?? 0
     }
 }
 
@@ -219,6 +306,27 @@ struct WorkbenchSystemStats: Decodable {
     var effectiveMemPct: Double? { mem_pct ?? mem_used_pct }
 }
 
+struct WorkbenchReconcileItem: Decodable, Identifiable, Hashable {
+    let id: String
+    let kind: String
+    let old_id: String
+    let old_name: String?
+    let old_kind: String?
+    let old_container: String?
+    let new_id: String?
+    let new_name: String?
+    let new_kind: String?
+    let container_exists: Bool?
+    let engine_up: Bool?
+    let auto_prunable: Bool?
+    let summary: String?
+}
+
+struct WorkbenchReconcilePayload: Decodable {
+    let count: Int?
+    let items: [WorkbenchReconcileItem]?
+}
+
 struct WorkbenchStatusPayload: Decodable {
     let version: String?
     let ts: String?
@@ -227,8 +335,227 @@ struct WorkbenchStatusPayload: Decodable {
     let container_engine: String?
     let counts: WorkbenchCounts?
     let system: WorkbenchSystemStats?
+    let telemetry: WorkbenchTelemetry?
     let groups: [WorkbenchGroup]?
     let problems: [WorkbenchService]?
+    let reconcile: WorkbenchReconcilePayload?
+}
+
+struct AppleMountItem: Decodable, Hashable {
+    let src: String
+    let dst: String
+}
+
+struct AppleContainerRow: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let raw_name: String?
+    let subtitle: String?
+    let image: String?
+    let state: String?
+    let raw_state: String?
+    let status: String?
+    let network: String?
+    let ip: String?
+    let ports: String?
+    let mounts: [AppleMountItem]?
+    let cpus: Int?
+    let memory: UInt64?
+    let started_at: String?
+    let created_at: String?
+}
+
+struct AppleContainerStats: Decodable, Hashable {
+    let cpu: String?
+    let cpu_num: Double?
+    let mem: String?
+    let mem_pct: String?
+    let mem_used_bytes: UInt64?
+    let mem_limit_bytes: UInt64?
+    let net: String?
+    let block: String?
+    let pids: Int?
+}
+
+struct AppleContainersResponse: Decodable {
+    let engine_up: Bool
+    let containers: [AppleContainerRow]
+    let stats: [String: AppleContainerStats]?
+}
+
+struct AppleImageRow: Decodable, Identifiable, Hashable {
+    let Name: String?
+    let Repository: String?
+    let Tag: String?
+    let Digest: String?
+    let Size: String?
+    let SizeBytes: UInt64?
+    let CreatedAt: String?
+
+    var id: String { Name ?? "\(Repository ?? ""):\(Tag ?? "")" }
+}
+
+struct AppleImagesResponse: Decodable {
+    let engine_up: Bool?
+    let images: [AppleImageRow]
+}
+
+struct AppleVolumeRow: Decodable, Identifiable, Hashable {
+    let Name: String
+    let Driver: String?
+
+    var id: String { Name }
+}
+
+struct AppleVolumesResponse: Decodable {
+    let engine_up: Bool?
+    let volumes: [AppleVolumeRow]
+}
+
+struct AppleNetworkRow: Decodable, Identifiable, Hashable {
+    let Name: String
+    let Subnet: String?
+    let Gateway: String?
+    let Mode: String?
+    let Builtin: Bool?
+    let Driver: String?
+
+    var id: String { Name }
+}
+
+struct AppleNetworksResponse: Decodable {
+    let engine_up: Bool?
+    let networks: [AppleNetworkRow]
+}
+
+struct AppleDfLine: Decodable, Identifiable, Hashable {
+    let type: String
+    let total: String
+    let active: String
+    let size: String
+    let reclaimable: String
+
+    var id: String { type }
+}
+
+struct AppleDfPayload: Decodable {
+    let engine_up: Bool
+    let lines: [AppleDfLine]
+}
+
+struct AppleBuilderStatus: Decodable {
+    let running: Bool
+    let raw: String?
+}
+
+struct AppleSystemInfoPayload: Decodable {
+    let status: String?
+    let server: AppleSystemEndpoint?
+    let client: AppleSystemEndpoint?
+    let paths: AppleSystemPaths?
+}
+
+struct AppleSystemEndpoint: Decodable {
+    let version: String?
+    let appName: String?
+}
+
+struct AppleSystemPaths: Decodable {
+    let appRoot: String?
+    let installRoot: String?
+}
+
+struct AppleSystemResponse: Decodable {
+    let engine_up: Bool
+    let status: AppleSystemInfoPayload?
+    let df: AppleDfPayload?
+    let builder: AppleBuilderStatus?
+}
+
+// MARK: - Local LLM Model Center (MLX-LM / Ollama)
+
+struct ModelServiceInfo: Decodable {
+    let label: String?
+    let pid: Int?
+    let running: Bool?
+    let rss_bytes: UInt64?
+    let api_label: String?
+    let api_running: Bool?
+}
+
+struct LocalModelRow: Decodable, Identifiable, Hashable {
+    let name: String
+    let size: UInt64?
+    let family: String?
+    let parameter_size: String?
+    let quantization: String?
+    let context_length: Int?
+    let capabilities: [String]?
+    let modified: String?
+    let format: String?
+    let source: String?
+    let path: String?
+    let active: Bool?
+    let loaded: Bool?
+    let switchable: Bool?
+
+    var id: String { name }
+}
+
+struct ResidentModelRow: Decodable, Identifiable, Hashable {
+    let name: String
+    let size: UInt64?
+    let size_vram: UInt64?
+    let context_length: Int?
+    let forever: Bool?
+    let expires_at: String?
+
+    var id: String { name }
+}
+
+struct ModelPullState: Decodable {
+    let running: Bool
+    let model: String?
+    let ok: Bool?
+    let rc: Int?
+    let log: String?
+}
+
+struct ModelCenterStatusPayload: Decodable {
+    let ts: Int?
+    let installed: Bool?
+    let runtime: String?
+    let active_model: String?
+    let models_dir: String?
+    let disk_total_bytes: UInt64?
+    let hf_available: Bool?
+    let reachable: Bool?
+    let running: Bool?
+    let url: String?
+    let version: String?
+    let error: String?
+    let label: String?
+    let service: ModelServiceInfo?
+    let models: [LocalModelRow]
+    let resident: [ResidentModelRow]?
+    let pull: ModelPullState?
+}
+
+struct ModelTestResult: Decodable {
+    let ok: Bool?
+    let model: String?
+    let response: String?
+    let thinking: String?
+    let duration_s: Double?
+    let duration_ms: Int?
+    let tokens_per_s: Double?
+}
+
+struct ModelChatEntry: Identifiable, Hashable {
+    let id = UUID()
+    let role: String
+    let content: String
+    let thinking: String?
 }
 
 struct LocalInspection: Sendable {
@@ -317,9 +644,17 @@ enum LocalHostInspector {
         )
     }
 
+    static func resolveContainerCLI() -> String? {
+        for path in ["/opt/homebrew/bin/container", "/usr/local/bin/container"] {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return nil
+    }
+
     private static func runContainerLogs(name: String) -> String? {
-        let cli = "/opt/homebrew/bin/container"
-        guard FileManager.default.isExecutableFile(atPath: cli) else { return nil }
+        guard let cli = resolveContainerCLI() else { return nil }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cli)
         proc.arguments = ["logs", "-n", "120", name]
