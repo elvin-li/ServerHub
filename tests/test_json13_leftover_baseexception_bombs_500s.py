@@ -429,7 +429,7 @@ class HttpRoutePins(unittest.TestCase):
     def test_product_version_stays_pinned(self):
         from hub import __version__
 
-        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(__version__, "4.2.0")
 
 
 if __name__ == "__main__":
