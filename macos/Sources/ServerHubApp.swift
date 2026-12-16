@@ -689,6 +689,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         workbenchStore = store
         let controller = workbenchController ?? WorkbenchWindowController(store: store)
+        controller.onClose = { [weak self] in
+            self?.workbenchController = nil
+            self?.workbenchStore = nil
+        }
         workbenchController = controller
         controller.showWorkbench()
     }

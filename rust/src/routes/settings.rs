@@ -13,6 +13,7 @@ use chrono::Local;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Deserialize)]
@@ -300,7 +301,10 @@ async fn get_metrics(
     if q.range_.is_none() && q.since.is_none() {
         let mins = q.minutes.clamp(5, 48 * 60);
         let since = now - mins * 60;
-        let pts = state.store.query_metrics("raw", since, now);
+        let store = Arc::clone(&state.store);
+        let pts = tokio::task::spawn_blocking(move || store.query_metrics("raw", since, now))
+            .await
+            .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
         let latest = pts.last().cloned().unwrap_or(Value::Null);
         return Ok(Json(MetricsResponse {
             points: pts,
@@ -332,10 +336,16 @@ async fn get_metrics(
     } else {
         "1h"
     };
-    let mut pts = state.store.query_metrics(tier, start, end);
-    if pts.is_empty() && tier != "raw" {
-        pts = state.store.query_metrics("raw", start, end);
-    }
+    let store = Arc::clone(&state.store);
+    let pts = tokio::task::spawn_blocking(move || {
+        let mut pts = store.query_metrics(tier, start, end);
+        if pts.is_empty() && tier != "raw" {
+            pts = store.query_metrics("raw", start, end);
+        }
+        pts
+    })
+    .await
+    .map_err(|e| ApiError::with_detail("internal", e.to_string()))?;
     let decimated = decimate_points(pts, q.points.clamp(50, 5000));
     let latest = decimated.last().cloned().unwrap_or(Value::Null);
     Ok(Json(MetricsResponse {
@@ -632,49 +642,60 @@ pub fn spawn_background_tasks(state: AppState) {
                 .unwrap_or(90)
                 .clamp(15, 600);
             tokio::time::sleep(Duration::from_secs(interval)).await;
-            let sys = collect_system_stats();
-            let now = chrono::Utc::now().timestamp();
-            let load_pct = if sys.cpus > 0 {
-                ((sys.load_1 / sys.cpus as f64) * 1000.0).round() / 10.0
-            } else {
-                0.0
-            };
-            let disk = crate::native::macos::root_disk_usage();
-            let (rx_now, tx_now) = crate::native::macos::host_net_bytes();
-            let now_inst = std::time::Instant::now();
-            let (rx_bps, tx_bps) = if let Some((prx, ptx, pat)) = prev_net {
-                let dt = now_inst.duration_since(pat).as_secs_f64();
-                if dt > 0.5 && rx_now >= prx && tx_now >= ptx {
-                    (
-                        Some(((rx_now - prx) as f64 / dt).round() as u64),
-                        Some(((tx_now - ptx) as f64 / dt).round() as u64),
-                    )
+            let store = Arc::clone(&metrics_state.store);
+            let prev = prev_net;
+            if let Ok(next_prev) = tokio::task::spawn_blocking(move || {
+                let sys = collect_system_stats();
+                let now = chrono::Utc::now().timestamp();
+                let load_pct = if sys.cpus > 0 {
+                    ((sys.load_1 / sys.cpus as f64) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                };
+                let disk = crate::native::macos::root_disk_usage();
+                let (rx_now, tx_now) = crate::native::macos::host_net_bytes();
+                let now_inst = std::time::Instant::now();
+                let (rx_bps, tx_bps) = if let Some((prx, ptx, pat)) = prev {
+                    let dt = now_inst.duration_since(pat).as_secs_f64();
+                    if dt > 0.5 && rx_now >= prx && tx_now >= ptx {
+                        (
+                            Some(((rx_now - prx) as f64 / dt).round() as u64),
+                            Some(((tx_now - ptx) as f64 / dt).round() as u64),
+                        )
+                    } else {
+                        (None, None)
+                    }
                 } else {
                     (None, None)
-                }
-            } else {
-                (None, None)
-            };
-            if rx_now > 0 || tx_now > 0 {
-                prev_net = Some((rx_now, tx_now, now_inst));
+                };
+                let next_prev = if rx_now > 0 || tx_now > 0 {
+                    Some((rx_now, tx_now, now_inst))
+                } else {
+                    prev
+                };
+                let sample = json!({
+                    "t": now,
+                    "load1": sys.load_1,
+                    "load5": sys.load_5,
+                    "load15": sys.load_15,
+                    "load_pct": load_pct,
+                    "ncpu": sys.cpus,
+                    "cpu_used_pct": load_pct.min(100.0),
+                    "mem_free_pct": (100.0 - sys.mem_pct).round() as i64,
+                    "mem_used_pct": sys.mem_pct.round() as i64,
+                    "disk_pct": disk.map(|(p, _)| json!(p)).unwrap_or(Value::Null),
+                    "disk_used_gb": disk.map(|(_, gb)| json!(gb)).unwrap_or(Value::Null),
+                    "net_rx_bps": rx_bps.map(|v| json!(v)).unwrap_or(Value::Null),
+                    "net_tx_bps": tx_bps.map(|v| json!(v)).unwrap_or(Value::Null),
+                    "gpu_util_pct": Value::Null,
+                });
+                store.insert_metric_raw(now, &sample);
+                next_prev
+            })
+            .await
+            {
+                prev_net = next_prev;
             }
-            let sample = json!({
-                "t": now,
-                "load1": sys.load_1,
-                "load5": sys.load_5,
-                "load15": sys.load_15,
-                "load_pct": load_pct,
-                "ncpu": sys.cpus,
-                "cpu_used_pct": load_pct.min(100.0),
-                "mem_free_pct": (100.0 - sys.mem_pct).round() as i64,
-                "mem_used_pct": sys.mem_pct.round() as i64,
-                "disk_pct": disk.map(|(p, _)| json!(p)).unwrap_or(Value::Null),
-                "disk_used_gb": disk.map(|(_, gb)| json!(gb)).unwrap_or(Value::Null),
-                "net_rx_bps": rx_bps.map(|v| json!(v)).unwrap_or(Value::Null),
-                "net_tx_bps": tx_bps.map(|v| json!(v)).unwrap_or(Value::Null),
-                "gpu_util_pct": Value::Null,
-            });
-            metrics_state.store.insert_metric_raw(now, &sample);
         }
     });
 

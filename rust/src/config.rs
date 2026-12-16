@@ -1,11 +1,10 @@
 use crate::paths::ServerHubPaths;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::net::UdpSocket;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -427,9 +426,11 @@ impl ConfigStore {
 }
 
 pub fn valid_service_id(id: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9._:@-]{1,128}$").unwrap());
-    !id.starts_with('-') && re.is_match(id)
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'-'))
 }
 
 fn default_root_value() -> Value {
@@ -613,5 +614,20 @@ fn detect_lan_ip() -> Option<String> {
         None
     } else {
         Some(ip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_service_id_matches_ascii_rules() {
+        assert!(valid_service_id("com.elvin.serverhub"));
+        assert!(valid_service_id("app_1:worker@host-01"));
+        assert!(!valid_service_id(""));
+        assert!(!valid_service_id("-bad"));
+        assert!(!valid_service_id("bad/id"));
+        assert!(!valid_service_id(&"a".repeat(129)));
     }
 }

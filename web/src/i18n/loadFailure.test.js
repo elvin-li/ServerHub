@@ -14,15 +14,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const gate = vi.hoisted(() => ({ en: false, zh: false, ja: false }))
 
-vi.mock('./en.js', async (importOriginal) => {
+vi.mock('./locales/en/core.js', async (importOriginal) => {
   if (gate.en) throw new Error('simulated chunk failure: en')
   return await importOriginal()
 })
-vi.mock('./zh-CN.js', async (importOriginal) => {
+vi.mock('./locales/zh-CN/core.js', async (importOriginal) => {
   if (gate.zh) throw new Error('simulated chunk failure: zh-CN')
   return await importOriginal()
 })
-vi.mock('./ja.js', async (importOriginal) => {
+vi.mock('./locales/ja/core.js', async (importOriginal) => {
   if (gate.ja) throw new Error('simulated chunk failure: ja')
   return await importOriginal()
 })

@@ -1,6 +1,6 @@
 [package]
 name = "serverhub-rs"
-version = "4.3.0"
+version = "4.3.1"
 edition = "2021"
 description = "ServerHub 1:1 native Rust backend with generalized declarative service probing"
 
@@ -24,16 +24,14 @@ hmac = "0.12"
 libc = "0.2"
 plist = "1.8"
 rand = "0.8"
-regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 subtle = "2.6"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal", "fs"] }
 tokio-stream = "0.1"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["compression-gzip", "fs", "limit", "trace"] }
@@ -41,11 +39,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rusqlite = "0.32"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
+panic = "abort"

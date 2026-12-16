@@ -2,19 +2,68 @@ import { computed, inject, ref } from 'vue'
 import { asArray, asRecord, finiteText } from '../lib/finite'
 
 const MESSAGES = {}
-const MESSAGE_LOADERS = {
-  // English is code-split exactly like the other locales. Statically imported
-  // it rendered ~110 KB into the entry chunk — nearly half of the first-paint
-  // budget vite.config.js enforces — and every dictionary edit invalidated the
-  // cached entry. t() still promises a *synchronous* English fallback for any
-  // missing key, so initializeI18n() keeps the app from mounting until this
-  // dictionary is resident: nothing renders while it is in flight, which is
-  // what makes the split safe without weakening that contract.
-  en: () => import('./en.js'),
-  'zh-CN': () => import('./zh-CN.js'),
-  ja: () => import('./ja.js'),
+const LOADED_DOMAINS = {}
+const DOMAIN_LOADS = new Map()
+const ACTIVE_DOMAINS = new Set(['core'])
+const messagesVersion = ref(0)
+
+const DOMAIN_LOADERS = {
+  // Every locale is split into a small `core` chunk (shell, nav, auth, errors,
+  // dashboard, services) and five domain chunks loaded on demand per route.
+  en: {
+    core: () => import('./locales/en/core.js'),
+    storage: () => import('./locales/en/storage.js'),
+    workloads: () => import('./locales/en/workloads.js'),
+    network: () => import('./locales/en/network.js'),
+    ops: () => import('./locales/en/ops.js'),
+    settings: () => import('./locales/en/settings.js'),
+  },
+  'zh-CN': {
+    core: () => import('./locales/zh-CN/core.js'),
+    storage: () => import('./locales/zh-CN/storage.js'),
+    workloads: () => import('./locales/zh-CN/workloads.js'),
+    network: () => import('./locales/zh-CN/network.js'),
+    ops: () => import('./locales/zh-CN/ops.js'),
+    settings: () => import('./locales/zh-CN/settings.js'),
+  },
+  ja: {
+    core: () => import('./locales/ja/core.js'),
+    storage: () => import('./locales/ja/storage.js'),
+    workloads: () => import('./locales/ja/workloads.js'),
+    network: () => import('./locales/ja/network.js'),
+    ops: () => import('./locales/ja/ops.js'),
+    settings: () => import('./locales/ja/settings.js'),
+  },
 }
-const MESSAGE_LOADS = new Map()
+
+const ROUTE_DOMAIN = {
+  main: 'storage',
+  pool: 'storage',
+  files: 'storage',
+  shares: 'storage',
+  photoshub: 'storage',
+  backups: 'storage',
+  containers: 'workloads',
+  compose: 'workloads',
+  apps: 'workloads',
+  vms: 'workloads',
+  brew: 'workloads',
+  ollama: 'workloads',
+  network: 'network',
+  gateway: 'network',
+  sites: 'network',
+  wireguard: 'network',
+  health: 'ops',
+  scheduler: 'ops',
+  tools: 'ops',
+  terminal: 'ops',
+  audit: 'ops',
+  bookmarks: 'ops',
+  modules: 'ops',
+  settings: 'settings',
+  users: 'settings',
+  account: 'settings',
+}
 
 export const LOCALES = [
   { id: 'zh-CN', labelKey: 'lang.zhCN', native: '简体中文' },
@@ -28,7 +77,7 @@ const STORAGE_KEY = 'serverhub.locale'
 export const FALLBACK_LOCALE = 'en'
 
 function isSupportedLocale(id) {
-  return Boolean(MESSAGES[id] || MESSAGE_LOADERS[id])
+  return Boolean(MESSAGES[id] || DOMAIN_LOADERS[id])
 }
 
 function matchLocale(tag) {
@@ -57,26 +106,36 @@ function detectLocale() {
   return FALLBACK_LOCALE
 }
 
-async function loadMessages(id) {
-  if (MESSAGES[id]) return MESSAGES[id]
-  const loader = MESSAGE_LOADERS[id]
+async function loadDomain(id, domain) {
+  const loaded = (LOADED_DOMAINS[id] ||= new Set())
+  if (loaded.has(domain)) return MESSAGES[id]
+  const loader = DOMAIN_LOADERS[id]?.[domain]
   if (!loader) return null
 
-  let pending = MESSAGE_LOADS.get(id)
+  const cacheKey = `${id}:${domain}`
+  let pending = DOMAIN_LOADS.get(cacheKey)
   if (!pending) {
     pending = loader()
       .then((module) => {
-        const messages = module.default
-        if (!messages || typeof messages !== 'object' || Array.isArray(messages)) {
-          throw new TypeError(`Locale ${id} has no default message dictionary`)
+        const chunk = module.default
+        if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) {
+          throw new TypeError(`Locale ${id}/${domain} has no default message dictionary`)
         }
-        MESSAGES[id] = asRecord(messages)
-        return messages
+        const target = (MESSAGES[id] ||= {})
+        Object.assign(target, asRecord(chunk))
+        loaded.add(domain)
+        messagesVersion.value += 1
+        return target
       })
-      .finally(() => MESSAGE_LOADS.delete(id))
-    MESSAGE_LOADS.set(id, pending)
+      .finally(() => DOMAIN_LOADS.delete(cacheKey))
+    DOMAIN_LOADS.set(cacheKey, pending)
   }
   return pending
+}
+
+async function loadDomainsForLocale(id, domains) {
+  const results = await Promise.all(domains.map((d) => loadDomain(id, d)))
+  return results.every(Boolean) ? MESSAGES[id] : null
 }
 
 function getByPath(obj, path) {
@@ -103,6 +162,7 @@ const locale = ref(detectLocale())
 let localeRequest = 0
 
 export function t(key, params) {
+  void messagesVersion.value
   const loc = locale.value
   let val = getByPath(MESSAGES[loc], key)
   // English is the sole fallback so missing keys never render mixed languages.
@@ -129,11 +189,32 @@ function applyDocumentLocale(id) {
   }
 }
 
-export async function setLocale(id) {
+export async function ensureRouteLocale(routeName, id = locale.value) {
+  const domain = ROUTE_DOMAIN[routeName]
+  if (!domain) return true
+  ACTIVE_DOMAINS.add(domain)
+  try {
+    if (await loadDomain(id, domain)) return true
+  } catch {
+    if (id !== FALLBACK_LOCALE) {
+      try {
+        return Boolean(await loadDomain(FALLBACK_LOCALE, domain))
+      } catch {
+        return false
+      }
+    }
+  }
+  return false
+}
+
+export async function setLocale(id, { coreOnly = false } = {}) {
   if (!isSupportedLocale(id)) return false
   const request = ++localeRequest
+  const domains = !coreOnly && import.meta.env?.MODE === 'test'
+    ? Object.keys(DOMAIN_LOADERS[id] || {})
+    : [...ACTIVE_DOMAINS]
   try {
-    if (!await loadMessages(id)) return false
+    if (!await loadDomainsForLocale(id, domains)) return false
   } catch {
     return false
   }
@@ -149,34 +230,36 @@ export async function setLocale(id) {
 }
 
 export async function initializeI18n() {
-  // Load only the selected locale for first paint so non-English clients do not
-  // block mount on fetching en.js; i18n.test.js enforces key parity across
-  // locales, and English remains the fallback if the selected dictionary fails.
+  // Load only the core dictionary on first paint so secondary route prose
+  // stays out of the boot critical path; route-specific namespaces load in
+  // parallel during router.beforeEach / warmLandingChunk().
   const requested = locale.value
-  if (await setLocale(requested)) return true
-  if (requested !== FALLBACK_LOCALE) return setLocale(FALLBACK_LOCALE)
+  if (await setLocale(requested, { coreOnly: true })) return true
+  if (requested !== FALLBACK_LOCALE) return setLocale(FALLBACK_LOCALE, { coreOnly: true })
   return false
 }
 
 function useI18n() {
-  // reactive locale for computed labels
+  // reactive locale + loaded-domain version for computed labels
   const loc = locale
   return {
     locale: loc,
     locales: LOCALES,
     t: (key, params) => {
-      // touch locale so computed re-run
       void loc.value
+      void messagesVersion.value
       return t(key, params)
     },
     errText: (v) => {
       void loc.value
+      void messagesVersion.value
       return errText(v)
     },
     setLocale,
     /** computed helper: tRef('nav.dashboard') */
     tt: (key) => computed(() => {
       void loc.value
+      void messagesVersion.value
       return t(key)
     }),
   }
@@ -185,18 +268,19 @@ function useI18n() {
 const I18N_KEY = Symbol('i18n')
 
 export function provideI18n(app) {
-  // initializeI18n() loads the selected and the fallback (English) dictionaries
-  // before the app is created.
+  // initializeI18n() loads the selected core dictionary before the app mounts.
   applyDocumentLocale(locale.value)
   const api = {
     locale,
     locales: LOCALES,
     t: (key, params) => {
       void locale.value
+      void messagesVersion.value
       return t(key, params)
     },
     errText: (v) => {
       void locale.value
+      void messagesVersion.value
       return errText(v)
     },
     setLocale,
@@ -204,6 +288,7 @@ export function provideI18n(app) {
   app.provide(I18N_KEY, api)
   app.config.globalProperties.$t = (key, params) => {
     void locale.value
+    void messagesVersion.value
     return t(key, params)
   }
   return api

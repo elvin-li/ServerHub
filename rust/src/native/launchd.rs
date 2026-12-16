@@ -1,12 +1,11 @@
 use crate::paths::ServerHubPaths;
-use regex::Regex;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
@@ -500,11 +499,43 @@ pub fn tail_file_lines(path: &Path, lines_cap: usize) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+fn contains_secret_keyword(lower: &str) -> bool {
+    const EXACT: [&str; 12] = [
+        "token",
+        "miot_key",
+        "bind_key",
+        "hmac_seed",
+        "partner_id",
+        "password",
+        "passwd",
+        "secret",
+        "authorization",
+        "bearer",
+        "cookie",
+        "credential",
+    ];
+    if EXACT.iter().any(|kw| lower.contains(kw)) {
+        return true;
+    }
+    for prefix in ["api", "access", "private"] {
+        let mut search = lower;
+        while let Some(pos) = search.find(prefix) {
+            let rest = &search[pos + prefix.len()..];
+            if rest.starts_with("key") {
+                return true;
+            }
+            if let Some(&sep) = rest.as_bytes().first() {
+                if (sep == b'_' || sep == b'-' || sep.is_ascii_whitespace()) && rest[1..].starts_with("key") {
+                    return true;
+                }
+            }
+            search = &search[pos + 1..];
+        }
+    }
+    false
+}
+
 pub fn redact_secrets(text: &str) -> String {
-    static SECRET_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SECRET_RE.get_or_init(|| {
-        Regex::new(r"(?i)(token|miot_key|bind_key|hmac_seed|partner_id|password|passwd|secret|api[\s_-]?key|access[\s_-]?key|authorization|bearer|cookie|credential|private[\s_-]?key)").unwrap()
-    });
     let mut kept = Vec::new();
     let mut in_pem = false;
     for line in text.lines() {
@@ -521,7 +552,7 @@ pub fn redact_secrets(text: &str) -> String {
             }
             continue;
         }
-        if re.is_match(line) {
+        if contains_secret_keyword(&lower) {
             kept.push("[redacted line containing secret key]");
         } else {
             kept.push(line);
@@ -537,4 +568,35 @@ fn expand_tilde(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_secrets_filters_keys_and_pem_blocks() {
+        let input = "\
+PORT=8086
+API-KEY=abc
+api_key: xyz
+API Key = 123
+access-key=456
+PRIVATE_KEY=foo
+apikey=789
+-----BEGIN RSA PRIVATE KEY-----
+MIIBOgIBAAJBAK...
+-----END RSA PRIVATE KEY-----
+SAFE_LINE=ok";
+        let out = redact_secrets(input);
+        assert!(out.contains("PORT=8086"));
+        assert!(out.contains("SAFE_LINE=ok"));
+        assert!(!out.contains("abc"));
+        assert!(!out.contains("xyz"));
+        assert!(!out.contains("123"));
+        assert!(!out.contains("456"));
+        assert!(!out.contains("foo"));
+        assert!(!out.contains("789"));
+        assert!(!out.contains("MIIBOgIBAAJBAK"));
+    }
 }

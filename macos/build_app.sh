@@ -24,6 +24,7 @@ SIPS="${SERVERHUB_SIPS:-/usr/bin/sips}"
 ICONUTIL="${SERVERHUB_ICONUTIL:-/usr/bin/iconutil}"
 PLUTIL="${SERVERHUB_PLUTIL:-/usr/bin/plutil}"
 CODESIGN="${SERVERHUB_CODESIGN:-/usr/bin/codesign}"
+STRIP="${SERVERHUB_STRIP:-/usr/bin/strip}"
 DITTO="${SERVERHUB_DITTO:-/usr/bin/ditto}"
 TOUCH="${SERVERHUB_TOUCH:-/usr/bin/touch}"
 
@@ -167,10 +168,12 @@ else
   mkdir -p "$MACOS" "$RESOURCES" "$ICONSET"
 
   "$SWIFTC" -target "$SWIFT_TARGET" \
-    -parse-as-library -warnings-as-errors -O \
+    -parse-as-library -warnings-as-errors -Osize -whole-module-optimization \
+    -Xlinker -dead_strip \
     -framework AppKit -framework Foundation -framework SwiftUI \
     "$ROOT/macos/Sources/"*.swift \
     -o "$MACOS/ServerHub"
+  "$STRIP" -x "$MACOS/ServerHub"
 
   cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -183,8 +186,8 @@ else
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>ServerHub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>4.3.0</string>
-  <key>CFBundleVersion</key><string>4.3.0</string>
+  <key>CFBundleShortVersionString</key><string>4.3.1</string>
+  <key>CFBundleVersion</key><string>4.3.1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

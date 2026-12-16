@@ -5,10 +5,8 @@ use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
 
 #[derive(Deserialize)]
 pub struct ForceQuery {
@@ -122,9 +120,14 @@ async fn apple_system_action(
 }
 
 fn valid_apple_name(name: &str) -> Result<(), ApiError> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$").unwrap());
-    if re.is_match(name) {
+    let b = name.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_alphanumeric()
+        && b[1..]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+    if ok {
         Ok(())
     } else {
         Err(ApiError::from_code("container.bad_container_name"))

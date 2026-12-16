@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
@@ -84,11 +85,12 @@ function fingerprintServiceWorker() {
       }
 
       const outputFiles = listOutputFiles(outDir)
+        .filter((path) => path !== 'sw.js' && !path.endsWith('.br') && !path.endsWith('.gz'))
 
       // Hash paths and bytes in a fixed order. Excluding sw.js avoids a
       // self-referential hash and makes identical builds produce the same ID.
       const hash = createHash('sha256')
-      for (const relativePath of outputFiles.filter((path) => path !== 'sw.js')) {
+      for (const relativePath of outputFiles) {
         hash.update(relativePath)
         hash.update('\0')
         hash.update(readFileSync(resolve(outDir, relativePath)))
@@ -118,8 +120,37 @@ function fingerprintServiceWorker() {
   }
 }
 
+function precompressStaticAssets() {
+  return {
+    name: 'serverhub-precompress-static-assets',
+    apply: 'build',
+    closeBundle() {
+      const assetsDir = resolve(outDir, 'assets')
+      for (const relativePath of listOutputFiles(assetsDir)) {
+        if (!/\.(?:js|css|svg|json)$/.test(relativePath)) continue
+        const fullPath = resolve(assetsDir, relativePath)
+        const buf = readFileSync(fullPath)
+        if (buf.length < 1024) continue
+        const br = brotliCompressSync(buf, {
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+            [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+          },
+        })
+        if (br.length < buf.length) {
+          writeFileSync(`${fullPath}.br`, br)
+        }
+        const gz = gzipSync(buf, { level: 9 })
+        if (gz.length < buf.length) {
+          writeFileSync(`${fullPath}.gz`, gz)
+        }
+      }
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [vue(), enforceEntryChunkBudget(), fingerprintServiceWorker()],
+  plugins: [vue(), enforceEntryChunkBudget(), fingerprintServiceWorker(), precompressStaticAssets()],
   base: '/',
   // Every component is <script setup> (src/optionsApi.guard.test.js enforces it),
   // so Vue's Options API runtime (data/methods/computed/watch/mixins handling) is

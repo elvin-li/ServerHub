@@ -98,6 +98,7 @@ struct NonSelectableRowModifier: ViewModifier {
 @MainActor
 final class WorkbenchWindowController: NSWindowController, NSWindowDelegate {
     private let store: WorkbenchStore
+    var onClose: (() -> Void)?
 
     init(store: WorkbenchStore) {
         self.store = store
@@ -108,6 +109,7 @@ final class WorkbenchWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(NSSize(width: 1200, height: 780))
         window.minSize = NSSize(width: 940, height: 580)
         window.setFrameAutosaveName("ServerHubWorkbenchWindow")
+        window.isReleasedWhenClosed = false
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -127,7 +129,11 @@ final class WorkbenchWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        store.stopPolling()
+        store.teardown()
+        window?.contentViewController = nil
+        window?.delegate = nil
         NSApp.setActivationPolicy(.accessory)
+        onClose?()
+        onClose = nil
     }
 }

@@ -3,6 +3,7 @@ import {
   clearStaleChunkFlag, isChunkLoadError, recoverFromStaleChunk,
 } from './lib/chunkRecovery'
 import { applyAuthStatus, MEMBER_ROUTE_NAMES } from './lib/authState'
+import { ensureRouteLocale } from './i18n'
 
 // Every page, including Dashboard and Login, loads on demand. warmLandingChunk()
 // prefetches whichever entry page the current auth state needs alongside boot.
@@ -95,26 +96,27 @@ const routes = [
  * Failures are ignored on purpose — this is a prefetch, and the router will
  * request the chunk again (and surface a real error) when it actually navigates.
  */
-function resolveRouteLoader(pathname) {
+function resolveRouteMatch(pathname) {
   let clean = typeof pathname === 'string' && pathname ? pathname : '/'
   if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1)
   for (let hop = 0; hop < 4; hop++) {
     const hit = routes.find((r) => r.path === clean)
     if (!hit) break
-    if (typeof hit.component === 'function') return hit.component
+    if (typeof hit.component === 'function') return { component: hit.component, name: hit.name }
     const next = typeof hit.redirect === 'string' ? hit.redirect : hit.redirect?.path
     if (!next || next === clean) break
     clean = next
   }
-  return Dashboard
+  return { component: Dashboard, name: 'dashboard' }
 }
 
 let authStatusPrefetch = null
 
 export function warmLandingChunk(pathname = window.location.pathname) {
-  const load = resolveRouteLoader(pathname)
+  const { component, name } = resolveRouteMatch(pathname)
   try {
-    void load()?.catch?.(() => {})
+    void component()?.catch?.(() => {})
+    void ensureRouteLocale(name).catch?.(() => {})
   } catch {}
   if (!authStatusPrefetch && typeof fetch === 'function') {
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -188,6 +190,7 @@ router.onError((error) => {
 
 router.beforeEach(async (to, from) => {
   if (isIntraPageQueryNav(to, from)) return true
+  const localeReady = ensureRouteLocale(to.name).catch(() => false)
   let state
   const prefetched = authStatusPrefetch
   authStatusPrefetch = null
@@ -200,10 +203,12 @@ router.beforeEach(async (to, from) => {
     }
     state = await r.json()
   } catch {
+    await localeReady
     return true
   } finally {
     clearTimeout(timer)
   }
+  await localeReady
   // Every navigation already pays for this status probe; publishing the answer
   // is what lets App.vue tailor the nav to the session's role.
   applyAuthStatus(state)

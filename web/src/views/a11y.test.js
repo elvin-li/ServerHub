@@ -2780,7 +2780,7 @@ describe('leftover Infinity interpolations', () => {
     expect(apps).toMatch(/t\('apps\.cf_tunnels_failed'\)/)
     expect(apps).not.toMatch(/\{\{\s*cfStatus\.tunnels_error\s*\}\}/)
     for (const locale of ['en', 'ja', 'zh-CN']) {
-      const dict = readFileSync(resolve(SRC, `i18n/${locale}.js`), 'utf8')
+      const dict = readFileSync(resolve(SRC, `i18n/locales/${locale}/workloads.js`), 'utf8')
       expect(dict).toMatch(/cf_tunnels_failed/)
     }
   })

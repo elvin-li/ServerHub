@@ -112,6 +112,30 @@ final class WorkbenchStore: ObservableObject {
         stopModelPullPolling()
     }
 
+    /// Release all timers, active requests, and cached payloads when the
+    /// workbench window closes so menu-bar idle memory drops back to baseline.
+    func teardown() {
+        stopPolling()
+        dismissActionTask?.cancel()
+        dismissActionTask = nil
+        session.invalidateAndCancel()
+        status = nil
+        inspection = nil
+        appleContainers = []
+        appleStats = [:]
+        appleImages = []
+        appleVolumes = []
+        appleNetworks = []
+        appleSystem = nil
+        appleContainerLogsText = ""
+        appleInspectJSON = ""
+        appleExecOutput = ""
+        modelStatus = nil
+        modelPullLog = nil
+        modelTestResult = nil
+        modelChatMessages = []
+    }
+
     var allServices: [WorkbenchService] {
         (status?.groups ?? []).flatMap(\.services)
     }

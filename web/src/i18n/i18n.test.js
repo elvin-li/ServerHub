@@ -62,15 +62,14 @@ describe('locale dictionaries', () => {
     expect(process.execArgv).toContain('--no-experimental-webstorage')
   })
 
-  it('loads every dictionary on demand, the en fallback included', () => {
-    // en.js used to be a static import and alone was ~half of the entry-chunk
-    // budget enforced by vite.config.js; a reverted split would not fail any
-    // behavioral test, only the build gate, so pin the loading shape here too.
+  it('loads every dictionary and domain on demand, the en fallback included', () => {
     const entry = readFileSync(join(HERE, 'index.js'), 'utf8')
-    expect(entry).not.toMatch(/import\s+\w+\s+from\s+['"]\.\/(?:en|zh-CN|ja)\.js['"]/)
-    expect(entry).toContain("import('./en.js')")
-    expect(entry).toContain("import('./zh-CN.js')")
-    expect(entry).toContain("import('./ja.js')")
+    expect(entry).not.toMatch(/import\s+\w+\s+from\s+['"]\.\/(?:locales\/)?(?:en|zh-CN|ja)/)
+    for (const loc of ['en', 'zh-CN', 'ja']) {
+      for (const dom of ['core', 'storage', 'workloads', 'network', 'ops', 'settings']) {
+        expect(entry).toContain(`import('./locales/${loc}/${dom}.js')`)
+      }
+    }
   })
 
   it('ship exactly the three advertised locales', () => {
@@ -82,42 +81,49 @@ describe('locale dictionaries', () => {
   it('declare every key exactly once in each dictionary source', () => {
     // Runtime imports cannot see this class of merge damage: a duplicate key
     // in an object literal silently keeps the last value, so the flatten-based
-    // assertions still pass while one translation shadows another. Parse the
-    // source instead and reject any object level that names a key twice.
+    // assertions still pass while one translation shadows another. Parse every
+    // domain source and reject duplicate keys or cross-domain namespace overlap.
     for (const name of Object.keys(DICTS)) {
-      const file = join(HERE, `${name}.js`)
-      const src = readFileSync(file, 'utf8')
-      const line = (offset) => src.slice(0, offset).split('\n').length
-      const ast = parseAst(src)
-      const root = ast.body.find((n) => n.type === 'ExportDefaultDeclaration')
-      expect(root, `${name}.js has no default export`).toBeDefined()
-
+      const domainDir = join(HERE, 'locales', name)
+      const domainFiles = readdirSync(domainDir).filter((f) => f.endsWith('.js')).sort()
+      expect(domainFiles.length).toBeGreaterThanOrEqual(1)
       const problems = []
-      const walk = (node, prefix) => {
-        if (!node || node.type !== 'ObjectExpression') return
-        const seen = new Map()
-        for (const prop of node.properties) {
-          if (prop.type !== 'Property' || prop.computed) {
-            // Spreads and computed keys could smuggle in duplicates the walk
-            // below cannot see, so the dictionaries simply do not allow them.
-            problems.push(`${prefix || '<root>'} uses ${prop.type} at line ${line(prop.start)}`)
-            continue
+      const topNamespaces = new Map()
+      for (const fileName of domainFiles) {
+        const src = readFileSync(join(domainDir, fileName), 'utf8')
+        const line = (offset) => src.slice(0, offset).split('\n').length
+        const ast = parseAst(src)
+        const root = ast.body.find((n) => n.type === 'ExportDefaultDeclaration')
+        expect(root, `${name}/${fileName} has no default export`).toBeDefined()
+
+        const walk = (node, prefix) => {
+          if (!node || node.type !== 'ObjectExpression') return
+          const seen = new Map()
+          for (const prop of node.properties) {
+            if (prop.type !== 'Property' || prop.computed) {
+              problems.push(`${fileName}:${prefix || '<root>'} uses ${prop.type} at line ${line(prop.start)}`)
+              continue
+            }
+            const key = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value)
+            const path = prefix ? `${prefix}.${key}` : key
+            if (!prefix) {
+              if (topNamespaces.has(key)) {
+                problems.push(`${key} duplicated across ${topNamespaces.get(key)} and ${fileName}`)
+              } else {
+                topNamespaces.set(key, fileName)
+              }
+            }
+            if (seen.has(key)) {
+              problems.push(`${fileName}:${path} declared at lines ${line(seen.get(key))} and ${line(prop.start)}`)
+            } else {
+              seen.set(key, prop.start)
+            }
+            walk(prop.value, path)
           }
-          const key = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value)
-          const path = prefix ? `${prefix}.${key}` : key
-          // Keep the offset and count lines only for a reported duplicate:
-          // line() rescans the source, and calling it for every key made this
-          // test quadratic (3 x ~3000 keys), slow enough to time out under load.
-          if (seen.has(key)) {
-            problems.push(`${path} declared at lines ${line(seen.get(key))} and ${line(prop.start)}`)
-          } else {
-            seen.set(key, prop.start)
-          }
-          walk(prop.value, path)
         }
+        walk(root.declaration, '')
       }
-      walk(root.declaration, '')
-      expect(problems, `duplicate keys in ${name}.js`).toEqual([])
+      expect(problems, `duplicate keys in ${name} locale sources`).toEqual([])
     }
   })
 

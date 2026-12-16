@@ -110,7 +110,12 @@ pub fn build_router(state: AppState) -> axum::Router {
         .merge(routes::assistant::router())
         .merge(routes::photoshub::router())
         .merge(routes::terminal::router())
-        .nest_service("/assets", ServeDir::new(assets_dir))
+        .nest_service(
+            "/assets",
+            ServeDir::new(assets_dir)
+                .precompressed_br()
+                .precompressed_gzip(),
+        )
         .fallback(routes::proxy::spa_fallback)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

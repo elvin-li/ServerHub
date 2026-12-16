@@ -13,7 +13,7 @@ fn resolve_port() -> u16 {
         .unwrap_or(8086)
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread", worker_threads = 3)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -27,11 +27,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Ensure persistent local-client & session secrets exist cleanly with 0600 permissions
     let _ = auth::local_client_token(&paths);
     let _ = auth::session_secret(&paths);
-    if auth::setup_required(&serverhub_core::config::ConfigStore::new(paths.clone())) {
-        let _ = auth::setup_token(&paths);
-    }
 
     let state = AppState::new(paths.clone());
+    if auth::setup_required(&state.config) {
+        let _ = auth::setup_token(&paths);
+    }
 
     // Warm workload inventory off the request path and run background samplers
     let warmer_state = state.clone();

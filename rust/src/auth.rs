@@ -9,7 +9,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -293,9 +292,13 @@ pub fn suggested_setup_username(cfg: &ConfigStore) -> String {
 }
 
 pub fn valid_username(username: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$").unwrap());
-    re.is_match(username)
+    let b = username.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b[1..]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'@' | b'+' | b'-'))
 }
 
 pub fn session_epoch(cfg: &ConfigStore, username: &str) -> u64 {
@@ -896,5 +899,21 @@ impl FromRequestParts<AppState> for OptionalPeerAddr {
             .get::<axum::extract::ConnectInfo<SocketAddr>>()
             .map(|c| c.0);
         Ok(Self(addr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_username_enforces_ascii_bounds() {
+        assert!(valid_username("admin"));
+        assert!(valid_username("user_1.test+dev@local-01"));
+        assert!(!valid_username(""));
+        assert!(!valid_username("-admin"));
+        assert!(!valid_username("_admin"));
+        assert!(!valid_username("admin space"));
+        assert!(!valid_username(&"a".repeat(65)));
     }
 }

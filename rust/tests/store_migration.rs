@@ -310,3 +310,120 @@ scripts:
 
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn upgrades_v1_json_metrics_table_to_v2_columnar_losslessly() {
+    let dir = temp_root("v1-to-v2");
+    let paths = ServerHubPaths::from_root(&dir);
+    let now = chrono::Utc::now().timestamp();
+    let hour_base = ((now / 3600) * 3600) - 3600;
+    let raw_ts = hour_base + 120;
+
+    // Seed a legacy v1 SQLite DB whose `metrics` table stores JSON `payload` TEXT.
+    {
+        let conn = rusqlite::Connection::open(paths.db_file()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE metrics (
+                 tier TEXT NOT NULL,
+                 ts INTEGER NOT NULL,
+                 payload TEXT NOT NULL,
+                 PRIMARY KEY (tier, ts)
+             );
+             INSERT INTO schema_meta (key, value) VALUES ('migrated_metrics_raw', '1');
+             INSERT INTO schema_meta (key, value) VALUES ('migrated_metrics_5m', '1');
+             INSERT INTO schema_meta (key, value) VALUES ('migrated_metrics_1h', '1');",
+        )
+        .unwrap();
+        let raw_payload = json!({
+            "t": raw_ts,
+            "load1": 2.5,
+            "cpu_used_pct": 25.0,
+            "mem_used_pct": 60,
+            "gpu_util_pct": null,
+            "custom_metric": 7.5
+        })
+        .to_string();
+        let m5_payload = json!({
+            "t": hour_base,
+            "n": 2,
+            "load1": 2.0,
+            "load1_max": 3.0,
+            "cpu_used_pct": 20.0,
+            "cpu_used_pct_max": 30.0
+        })
+        .to_string();
+        let m1h_payload = json!({
+            "t": hour_base,
+            "n": 4,
+            "load1": 1.8,
+            "load1_max": 4.2
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO metrics (tier, ts, payload) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["raw", raw_ts, raw_payload],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO metrics (tier, ts, payload) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["5m", hour_base, m5_payload],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO metrics (tier, ts, payload) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["1h", hour_base, m1h_payload],
+        )
+        .unwrap();
+    }
+
+    let store = StateStore::for_paths(&paths);
+    assert_eq!(store.metrics_count(), 1);
+
+    // Inspect schema directly to verify v2 columnar layout + auto_vacuum = INCREMENTAL (2).
+    {
+        let conn = rusqlite::Connection::open(paths.db_file()).unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(metrics)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(!cols.iter().any(|c| c == "payload"));
+        assert!(cols.iter().any(|c| c == "load1"));
+        assert!(cols.iter().any(|c| c == "cpu_used_pct_max"));
+        assert!(cols.iter().any(|c| c == "extra"));
+        let auto_vacuum: i64 = conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2);
+    }
+
+    let raw = store.query_metrics("raw", raw_ts - 10, raw_ts + 10);
+    assert_eq!(raw.len(), 1);
+    assert_eq!(raw[0]["load1"], json!(2.5));
+    assert_eq!(raw[0]["mem_used_pct"], json!(60));
+    assert_eq!(raw[0]["custom_metric"], json!(7.5));
+    assert!(raw[0].get("gpu_util_pct").is_none());
+
+    let latest = store.latest_metric().unwrap();
+    assert_eq!(latest["t"], json!(raw_ts));
+
+    // Subsequent insert merges cleanly into migrated 5m & 1h buckets.
+    store.insert_metric_raw(
+        hour_base + 180,
+        &json!({ "t": hour_base + 180, "load1": 5.0, "cpu_used_pct": 50.0 }),
+    );
+    let r5 = store.query_metrics("5m", hour_base, hour_base + 300);
+    assert_eq!(r5.len(), 1);
+    assert_eq!(r5[0]["n"], json!(3));
+    assert_eq!(r5[0]["load1"], json!(3.0));
+    assert_eq!(r5[0]["load1_max"], json!(5.0));
+
+    let r1h = store.query_metrics("1h", hour_base, hour_base + 3600);
+    assert_eq!(r1h.len(), 1);
+    assert_eq!(r1h[0]["n"], json!(5));
+    assert_eq!(r1h[0]["load1_max"], json!(5.0));
+
+    let _ = fs::remove_dir_all(dir);
+}

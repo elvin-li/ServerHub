@@ -7,12 +7,11 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -32,11 +31,66 @@ struct CspCache {
 
 static CSP_CACHE: Mutex<Option<CspCache>> = Mutex::new(None);
 
+fn has_src_attr(attrs: &str) -> bool {
+    let lower = attrs.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find("src") {
+        let idx = pos + rel;
+        let boundary_before = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
+        if boundary_before {
+            let mut after = idx + 3;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if after < bytes.len() && bytes[after] == b'=' {
+                return true;
+            }
+        }
+        pos = idx + 1;
+    }
+    false
+}
+
+fn extract_inline_scripts(text: &str) -> Vec<&str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.len() != text.len() {
+        // Fallback safety in case non-ASCII char changes byte length under case folding
+        // (to_ascii_lowercase preserves byte lengths 1:1 on UTF-8, so this never triggers).
+        return Vec::new();
+    }
+    let bytes = lower.as_bytes();
+    let mut bodies = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find("<script") {
+        let tag_start = pos + rel;
+        let after_kw = tag_start + "<script".len();
+        if after_kw < bytes.len() && !(bytes[after_kw] == b'>' || bytes[after_kw].is_ascii_whitespace()) {
+            pos = after_kw;
+            continue;
+        }
+        let Some(gt_rel) = lower[after_kw..].find('>') else {
+            break;
+        };
+        let gt = after_kw + gt_rel;
+        let attrs = &text[after_kw..gt];
+        let body_start = gt + 1;
+        let Some(close_rel) = lower[body_start..].find("</script>") else {
+            break;
+        };
+        let close = body_start + close_rel;
+        if !has_src_attr(attrs) {
+            let body = &text[body_start..close];
+            if !body.trim().is_empty() {
+                bodies.push(body);
+            }
+        }
+        pos = close + "</script>".len();
+    }
+    bodies
+}
+
 fn inline_script_hashes(static_dir: &std::path::Path) -> Vec<String> {
-    static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
-    static SRC_ATTR_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<script([^>]*)>(.*?)</script>").unwrap());
-    let src_re = SRC_ATTR_RE.get_or_init(|| Regex::new(r"(?i)(?:^|\s)src\s*=").unwrap());
     let index_path = static_dir.join("index.html");
     let Ok(meta) = fs::metadata(&index_path) else {
         return Vec::new();
@@ -49,15 +103,7 @@ fn inline_script_hashes(static_dir: &std::path::Path) -> Vec<String> {
     };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for cap in re.captures_iter(&text) {
-        let attrs = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-        if src_re.is_match(attrs) {
-            continue;
-        }
-        let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-        if body.trim().is_empty() {
-            continue;
-        }
+    for body in extract_inline_scripts(&text) {
         let digest = Sha256::digest(body.as_bytes());
         let expr = format!("'sha256-{}'", B64.encode(digest));
         if seen.insert(expr.clone()) {
@@ -256,5 +302,26 @@ fn attach_headers(
         set_if_missing(h, "cache-control", "no-store");
     } else if *method == Method::GET && path.starts_with("/api/") {
         set_if_missing(h, "cache-control", "private, max-age=3");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_script_scanner_ignores_external_src_and_preserves_inline() {
+        let html = r#"
+<script type="module" src="/assets/index.js"></script>
+<script SRC = "/assets/other.js"></script>
+<SCRIPT data-src="ignored">window.__THEME__ = 1;</SCRIPT>
+<script>   </script>
+<scripting>ignore</scripting>
+"#;
+        let bodies = extract_inline_scripts(html);
+        assert_eq!(bodies, vec!["window.__THEME__ = 1;"]);
+        assert!(has_src_attr(r#" type="module" src="/a.js""#));
+        assert!(has_src_attr(r#" SRC = "/a.js""#));
+        assert!(!has_src_attr(r#" data-src="ignored""#));
     }
 }
