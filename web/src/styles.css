@@ -2231,9 +2231,9 @@ pre.log,
   padding: 5px 10px;
   font-size: 12px;
 }
-[data-theme="macos"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
+[data-theme="macos"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist):not(.plain-btn),
 [data-theme="macos"] .btn:not(.tiny),
-[data-theme="macos-dark"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
+[data-theme="macos-dark"] button:not(.tiny):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist):not(.plain-btn),
 [data-theme="macos-dark"] .btn:not(.tiny) {
   min-height: var(--control-h);
   padding: 4px 12px;
@@ -2262,9 +2262,9 @@ pre.log,
    scored (0,5,1) against those rules' (0,3,0) and painted over all of them, so
    the Services status filter rendered its selected chip identically to the
    unselected ones. */
-[data-theme="macos"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
+[data-theme="macos"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist):not(.plain-btn),
 [data-theme="macos"] .btn:not(.primary):not(.danger),
-[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
+[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist):not(.plain-btn),
 [data-theme="macos-dark"] .btn:not(.primary):not(.danger) {
   /* White (elevated) fill on gray canvas — gray-on-gray --btn looked inert. */
   background: #fff;
@@ -2272,7 +2272,7 @@ pre.log,
   color: var(--txt);
   box-shadow: 0 0.5px 0.5px rgba(0, 0, 0, 0.06);
 }
-[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist),
+[data-theme="macos-dark"] button:not(.primary):not(.danger):not(.mac-switch):not(.hamburger):not(.chip):not(.act-btn):not(.assist-launch):not(.logout-btn):not(.fab-top):not(.host-assist):not(.plain-btn),
 [data-theme="macos-dark"] .btn:not(.primary):not(.danger) {
   background: #3a3a3c;
   border-color: #48484a;

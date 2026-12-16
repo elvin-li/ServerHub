@@ -1,6 +1,8 @@
 /**
  * Process telemetry strip, group ordering, RSS/CPU sorting & MicroSparkline tests.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
@@ -139,5 +141,27 @@ describe('Services telemetry & sorting', () => {
     expect(flat.find('svg').attributes('aria-hidden')).toBe('true')
     expect(flat.find('polyline').attributes('points')).toContain(',')
     flat.unmount()
+  })
+
+  it('marks custom telemetry and sort buttons with plain-btn so macOS push-button rules do not repaint them', async () => {
+    api.getServices.mockResolvedValue(TELEMETRY_STATUS)
+    const w = mount(Services, MOUNT)
+    await flushPromises()
+
+    for (const sel of ['.svc-stacked-seg', '.svc-legend-item', '.svc-top-item', 'thead button.th-sort']) {
+      const nodes = w.findAll(sel)
+      expect(nodes.length, `expected ${sel} to render`).toBeGreaterThan(0)
+      for (const n of nodes) {
+        expect(n.classes(), `${sel} must carry plain-btn`).toContain('plain-btn')
+      }
+    }
+    w.unmount()
+
+    const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const macPushRules = css.match(/\[data-theme="macos(?:-dark)?"\] button:not\([^\n]+/g) || []
+    expect(macPushRules.length).toBeGreaterThanOrEqual(4)
+    for (const line of macPushRules) {
+      expect(line).toContain(':not(.plain-btn)')
+    }
   })
 })

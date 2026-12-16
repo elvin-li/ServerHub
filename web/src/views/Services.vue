@@ -97,7 +97,7 @@
               v-for="seg in groupMemoryBars"
               :key="seg.group"
               type="button"
-              class="svc-stacked-seg"
+              class="plain-btn svc-stacked-seg"
               :class="{ active: groupF === seg.group, dimmed: groupF && groupF !== seg.group }"
               :style="{ flex: Math.max(seg.pct, 4), '--seg-color': seg.color }"
               :title="`${displayGroup(seg.group)} · ${formatMem(seg.rss_bytes)} (${seg.pct.toFixed(0)}%)`"
@@ -111,7 +111,7 @@
               v-for="seg in groupMemoryBars"
               :key="seg.group"
               type="button"
-              class="svc-legend-item"
+              class="plain-btn svc-legend-item"
               :class="{ active: groupF === seg.group }"
               :aria-pressed="groupF === seg.group"
               @click="groupF = groupF === seg.group ? '' : seg.group"
@@ -129,7 +129,7 @@
               v-for="item in topMemoryRows"
               :key="item.id"
               type="button"
-              class="svc-top-item"
+              class="plain-btn svc-top-item"
               @click="openDetailById(item.id)"
             >
               <span class="svc-top-name">{{ finiteText(item.name) }}</span>
@@ -221,43 +221,43 @@
             <tr>
               <th v-if="canManage" scope="col" class="col-check"><input type="checkbox" :checked="allSelected" :aria-label="t('common.select_all')" @change="toggleSelectAll" /></th>
               <th scope="col" :aria-sort="ariaSort('state')">
-                <button type="button" class="th-sort" :aria-label="t('services.sort_state')" @click="toggleSort('state')">
+                <button type="button" class="plain-btn th-sort" :aria-label="t('services.sort_state')" @click="toggleSort('state')">
                   <span class="sr-only">{{ t('common.status_led') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('state') }}</span>
                 </button>
               </th>
               <th scope="col" :aria-sort="ariaSort('name')">
-                <button type="button" class="th-sort" @click="toggleSort('name')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('name')">
                   <span>{{ t('common.name') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('name') }}</span>
                 </button>
               </th>
               <th scope="col" class="col-hide-m" :aria-sort="ariaSort('group')">
-                <button type="button" class="th-sort" @click="toggleSort('group')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('group')">
                   <span>{{ t('services.group') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('group') }}</span>
                 </button>
               </th>
               <th scope="col" class="col-hide-m" :aria-sort="ariaSort('kind')">
-                <button type="button" class="th-sort" @click="toggleSort('kind')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('kind')">
                   <span>{{ t('services.kind') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('kind') }}</span>
                 </button>
               </th>
               <th scope="col" :aria-sort="ariaSort('port')">
-                <button type="button" class="th-sort" @click="toggleSort('port')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('port')">
                   <span>{{ t('services.port') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('port') }}</span>
                 </button>
               </th>
               <th scope="col" class="col-hide-m" :aria-sort="ariaSort('rss')">
-                <button type="button" class="th-sort" @click="toggleSort('rss')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('rss')">
                   <span>{{ t('services.col_rss') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('rss') }}</span>
                 </button>
               </th>
               <th scope="col" class="col-hide-m" :aria-sort="ariaSort('cpu')">
-                <button type="button" class="th-sort" @click="toggleSort('cpu')">
+                <button type="button" class="plain-btn th-sort" @click="toggleSort('cpu')">
                   <span>{{ t('services.col_cpu') }}</span>
                   <span class="sort-ind" aria-hidden="true">{{ sortArrow('cpu') }}</span>
                 </button>
@@ -1197,43 +1197,55 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 .svc-kpi-pill { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .svc-kpi-k { color: var(--sub); font-size: 11px; }
 .svc-telemetry-body {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line);
+  display: grid; grid-template-columns: minmax(260px, 1.15fr) minmax(240px, 1fr);
+  align-items: start; gap: 16px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line);
 }
 .svc-sub-label { font-size: 11px; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
 .svc-stacked-bar {
-  display: flex; gap: 2px; height: 10px; border-radius: 5px; overflow: hidden;
-  background: var(--bar-track); margin-bottom: 8px;
+  display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden;
+  background: var(--bar-track); margin-bottom: 10px;
 }
 .svc-stacked-seg {
-  border: none; padding: 0; min-height: 10px; cursor: pointer;
-  background: var(--seg-color, var(--accent)); transition: opacity .15s;
+  appearance: none; border: none; border-radius: 0; padding: 0; margin: 0;
+  min-width: 6px; min-height: 0; height: 100%; box-shadow: none; cursor: pointer;
+  background: var(--seg-color, var(--accent)); transition: opacity .15s, filter .15s;
 }
+.svc-stacked-seg:hover { border: none; filter: brightness(1.08); }
+.svc-stacked-seg:active { transform: none; }
 .svc-stacked-seg.dimmed { opacity: 0.35; }
-.svc-dist-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.svc-dist-legend { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .svc-legend-item {
-  display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent;
-  padding: 2px 4px; border-radius: 4px; font-size: 11px; color: var(--txt); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent;
+  background: transparent; box-shadow: none; min-height: 0; padding: 3px 7px;
+  border-radius: 6px; font-size: 11.5px; line-height: 1.3; color: var(--txt); cursor: pointer;
+  transition: background .12s, border-color .12s;
 }
-.svc-legend-item.active { background: var(--accent-wash); color: var(--on-accent-wash); }
+.svc-legend-item:hover { background: var(--table-hover); border-color: var(--line); filter: none; }
+.svc-legend-item.active {
+  background: var(--accent-wash);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--on-accent-wash);
+}
 .svc-legend-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .svc-legend-val { color: var(--sub); font-size: 10.5px; }
 .svc-top-list { display: flex; flex-direction: column; gap: 4px; }
 .svc-top-item {
   display: grid; grid-template-columns: minmax(90px, 1.3fr) 1fr auto; align-items: center;
-  gap: 8px; border: none; background: transparent; padding: 2px 4px; border-radius: 4px;
-  cursor: pointer; text-align: left; color: var(--txt); font-size: 11.5px;
+  gap: 8px; border: none; background: transparent; box-shadow: none; min-height: 0;
+  padding: 3px 6px; border-radius: 6px; cursor: pointer; text-align: left;
+  color: var(--txt); font-size: 11.5px; line-height: 1.3;
 }
-.svc-top-item:hover { background: var(--table-hover); }
+.svc-top-item:hover { background: var(--table-hover); border: none; filter: none; }
 .svc-top-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svc-top-track { height: 6px; border-radius: 3px; background: var(--bar-track); overflow: hidden; }
 .svc-top-fill { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .svc-top-val { font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums; }
 .th-sort {
-  display: inline-flex; align-items: center; gap: 4px; min-height: 24px;
-  padding: 0 2px; border: none; background: transparent; color: inherit; font: inherit;
-  cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 4px; min-height: 22px;
+  padding: 0 2px; border: none; background: transparent; box-shadow: none;
+  color: inherit; font: inherit; cursor: pointer; white-space: nowrap;
 }
+.th-sort:hover { color: var(--txt); border: none; filter: none; }
 .th-sort:focus-visible,
 .svc-stacked-seg:focus-visible,
 .svc-legend-item:focus-visible,
@@ -1346,6 +1358,9 @@ useDismissable(uninstallModal, () => { uninstallModal.value = null }, uninstallP
 .reconcile-msg { font-size: 12px; color: var(--txt); }
 .reconcile-ops { display: flex; gap: 6px; flex-wrap: wrap; }
 
+@media (max-width: 760px) {
+  .svc-telemetry-body { grid-template-columns: 1fr; }
+}
 @media (max-width: 640px) {
   .detail-cell { max-width: 100px; }
   .svc-toolbar .search { min-width: 0; flex: 1 1 140px; }
